@@ -1,13 +1,15 @@
 //! Proserunner: a fast, customizable prose linter.
 //!
 //! ```text
-//! walk → read → scan → lint → policy → report → format
-//!  I/O    I/O   pure   pure    pure      pure     I/O
+//! walk → read → [scan → lint → policy] → report → format
+//!  I/O    I/O    pure   pure    pure       pure     I/O
+//!                └──────── check ───────┘
 //! ```
 //!
-//! `scan`, `lint`, `policy` and `report` do no I/O, so editors and other
-//! tools can use them directly. `config` and `ignores` read and
-//! write settings; `ctx` says where.
+//! `scan`, `lint`, `policy`, `check` and `report` do no I/O, so editors
+//! and other tools can use them directly. `check` connects scan, lint and
+//! policy for one document. `config` and `ignores` read and write
+//! settings; `ctx` says where.
 //!
 //! # Example
 //!
@@ -17,25 +19,27 @@
 //! ```
 //! use std::path::Path;
 //!
+//! use proserunner::check::{Checker, RunSettings};
 //! use proserunner::config::Config;
 //! use proserunner::format::{self, Output};
 //! use proserunner::ignores::Ignores;
-//! use proserunner::lint;
 //! use proserunner::policy::Policy;
-//! use proserunner::report::{self, Document};
+//! use proserunner::report;
 //! use proserunner::rules::{self, RuleSet};
-//! use proserunner::scan::{Format, Options};
+//! use proserunner::scan::Format;
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let compiled = RuleSet::compile(rules::builtin());
 //! assert!(compiled.errors.is_empty());
 //! let rules = compiled.rules;
-//! let policy = Policy::try_new(&Config::default(), &rules, Ignores::default())?;
+//! let config = Config::default();
+//! let policy = Policy::try_new(&config, &rules, Ignores::default())?;
+//! let settings = RunSettings::try_new(&config)?;
+//! let checker = Checker::new(&rules, &policy, &settings);
 //!
 //! let source = "We utilize the the tools.\n";
-//! let linted = lint::document(&rules, Format::Markdown, source, Options::default());
-//! let applied = policy.apply(None, source, linted)?;
-//! let documents = [Document::new("notes.md".into(), None, source.into(), applied.issues)];
+//! let checked = checker.check("notes.md".into(), None, Format::Markdown, source.into())?;
+//! let documents = [checked.document];
 //! let report = report::build(&rules, &documents);
 //!
 //! let mut out = Vec::new();
@@ -49,6 +53,7 @@
 //! # }
 //! ```
 
+pub mod check;
 pub mod config;
 #[doc(hidden)]
 pub mod contain;

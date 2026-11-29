@@ -3,13 +3,15 @@
 ## How it fits together
 
 ```text
-walk → read → scan → lint → policy → report → format
- I/O    I/O   pure   pure    pure      pure     I/O
+walk → read → [scan → lint → policy] → report → format
+ I/O    I/O    pure   pure    pure       pure     I/O
+               └──────── check ───────┘
 ```
 
 | Module | Does |
 | --- | --- |
 | `walk` | Finds the files to check |
+| `check` | Connects scan, lint and policy for one document, with the settings a run reads documents with |
 | `scan` | Turns a document into prose blocks and inline control directives, one scanner per format |
 | `rules` | Reads rule files and compiles them into one matcher for all of them |
 | `lint` | Matches every rule against each block in one pass |
@@ -20,8 +22,8 @@ walk → read → scan → lint → policy → report → format
 | `config`, `ignores`, `ctx` | Settings, and where they live |
 | `migrate` | Converts 0.8's EDN files |
 
-`scan`, `lint`, `policy` and `report` do no I/O, so other tools can use
-them as a library. `scan` doesn't depend on `rules`: a block's `Scope`
+`scan`, `lint`, `policy`, `check` and `report` do no I/O, so other tools
+can use them as a library. `scan` doesn't depend on `rules`: a block's `Scope`
 belongs to the scanner. Errors are one `Error` enum, and only `main`
 turns them into messages and exit statuses.
 

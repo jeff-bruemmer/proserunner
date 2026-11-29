@@ -7,16 +7,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use proserunner::check::{Checked, Checker, RunSettings};
 use proserunner::config;
 use proserunner::ctx::Ctx;
 use proserunner::format::Output;
 use proserunner::ignores;
-use proserunner::lint::Exhausted;
-use proserunner::report::{self, Document, LineIndex, Position, Report};
+use proserunner::report::{self, Report};
 use proserunner::rules::{Level, RuleIndex, RuleSet};
-use proserunner::scan::{Format, Mask, Options};
+use proserunner::scan::Format;
 use proserunner::walk::{self, Filters, FormatOf, Input};
-use proserunner::{Error, Result, lint};
+use proserunner::{Error, Result};
 use proserunner::{english, format};
 
 use super::last_run;
@@ -71,26 +71,10 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     setup.policy.set_keep_suppressed(args.show_suppressed);
     let only = only_rules(&setup.rules, &args.rules)?;
     let config = &setup.config;
-    let mask = Mask::try_new(config.mask.iter().map(|m| &m.value)).map_err(Error::Usage)?;
-    let mut options = Options::default();
-    options.quoted_text = cli::switch(
-        args.quoted_text,
-        args.no_quoted_text,
-        config.quoted_text.value,
-    );
-    options.code_blocks = cli::switch(
-        args.code_blocks,
-        args.no_code_blocks,
-        config.code_blocks.value,
-    );
-    options.mask = Some(&mask);
-    let front_matter: Vec<&str> = config
-        .front_matter
-        .value
-        .iter()
-        .map(String::as_str)
-        .collect();
-    options.front_matter = &front_matter;
+    let mut settings = RunSettings::try_new(config)?;
+    settings.quoted_text = cli::switch(args.quoted_text, args.no_quoted_text, settings.quoted_text);
+    settings.code_blocks = cli::switch(args.code_blocks, args.no_code_blocks, settings.code_blocks);
+    settings.only = only;
 
     let excluded = |p: &Path| config.exclude.is_match(&ctx.absolute(p));
     let format_of = |p: &Path| config.format_of(&ctx.absolute(p));
@@ -110,11 +94,9 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
 
     let lint = Lint {
         ctx,
-        setup: &setup,
+        checker: Checker::new(&setup.rules, &setup.policy, &settings),
         stdin: &stdin,
-        options,
         named: &walk.named,
-        only: only.as_ref(),
     };
     let read: Vec<Read> = walk
         .inputs
@@ -124,11 +106,11 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     let mut documents = Vec::with_capacity(read.len());
     for r in read {
         match r {
-            Read::Linted(document, warnings) => {
-                for w in &warnings {
+            Read::Linted(checked) => {
+                for w in &checked.warnings {
                     console::warn(w);
                 }
-                documents.push(document);
+                documents.push(checked.document);
             }
             Read::Skipped(why) => console::warn(&why),
         }
@@ -144,7 +126,7 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
             numbers.as_deref(),
             last,
             last_run::shown(&setup.rules, &documents),
-            only.as_ref(),
+            settings.only.as_ref(),
         )?;
         for document in &mut documents {
             setup.policy.hide(document, &just_ignored);
@@ -344,10 +326,9 @@ fn stdin_as(ctx: &Ctx, args: &CheckArgs, format_of: FormatOf<'_>) -> Result<Stdi
     })
 }
 
-/// A file read and linted, with any warnings about it, or skipped with
-/// the reason.
+/// A file read and checked, or skipped with the reason.
 enum Read {
-    Linted(Document, Vec<String>),
+    Linted(Checked),
     Skipped(String),
 }
 
@@ -366,35 +347,22 @@ fn read_text(path: &Path, named: bool) -> Result<Result<String, String>> {
     }
 }
 
-/// What reading and linting each input needs.
+/// What reading and checking each input needs.
 struct Lint<'run> {
     ctx: &'run Ctx,
-    setup: &'run Setup,
+    checker: Checker<'run>,
     stdin: &'run Stdin,
-    options: Options<'run>,
     /// The files named on the command line, absolute.
     named: &'run HashSet<PathBuf>,
-    /// The rules `--rule` keeps, if it was given.
-    only: Option<&'run HashSet<RuleIndex>>,
 }
 
 impl Lint<'_> {
-    /// Whether `--rule` keeps `rule`'s issues.
-    fn keeps(&self, rule: RuleIndex) -> bool {
-        self.only.is_none_or(|only| only.contains(&rule))
-    }
-
-    /// Reads, lints and applies the policy to one input.
+    /// Reads one input, and checks it.
     fn read(&self, input: &Input) -> Result<Read> {
         use std::io::Read as _;
 
         let Lint {
-            ctx,
-            setup,
-            stdin,
-            options,
-            named,
-            ..
+            ctx, stdin, named, ..
         } = *self;
         let (display, path, source, format) = match input {
             Input::Stdin => {
@@ -425,74 +393,8 @@ impl Lint<'_> {
                 (ctx.display(path), Some(absolute), source, *format)
             }
         };
-        let linted = lint::document(&setup.rules, format, &source, options);
-        let mut applied = setup
-            .policy
-            .apply(path.as_deref(), &source, linted)
-            .map_err(|e| {
-                let at = LineIndex::new(&source).position(&source, e.at);
-                Error::Control {
-                    origin: format!("{display}:{}:{}", at.line, at.column),
-                    message: e.message,
-                }
-            })?;
-        if self.only.is_some() {
-            applied.issues.retain(|i| self.keeps(i.rule));
-            applied.exhausted.retain(|e| self.keeps(e.rule));
-            applied.suppressed.retain(|s| self.keeps(s.issue.rule));
-        }
-        let warnings = exhausted_warnings(&setup.rules, &display, &source, &applied.exhausted);
-        let mut document = Document::new(display, path, source, applied.issues);
-        document.suppressed = applied.suppressed;
-        Ok(Read::Linted(document, warnings))
+        self.checker
+            .check(display, path, format, source)
+            .map(Read::Linted)
     }
-}
-
-/// One warning for each pattern that gave up in a file, at the first block
-/// where it did.
-fn exhausted_warnings(
-    rules: &RuleSet,
-    display: &str,
-    source: &str,
-    exhausted: &[Exhausted],
-) -> Vec<String> {
-    if exhausted.is_empty() {
-        return Vec::new();
-    }
-    // Each pattern's first block, and how many more.
-    let mut patterns: Vec<(&Exhausted, usize)> = Vec::new();
-    for e in exhausted {
-        match patterns
-            .iter_mut()
-            .find(|(p, _)| (p.rule, p.entry, p.tag) == (e.rule, e.entry, e.tag))
-        {
-            Some((first, more)) => {
-                *more += 1;
-                if e.at < first.at {
-                    *first = e;
-                }
-            }
-            None => patterns.push((e, 0)),
-        }
-    }
-    let lines = LineIndex::new(source);
-    let mut warnings = Vec::with_capacity(patterns.len());
-    for (e, more) in patterns {
-        let Some(rule) = rules.get(e.rule) else {
-            continue;
-        };
-        let Some(pattern) = rule.pattern(e.entry, e.tag) else {
-            continue;
-        };
-        let Position { line, column, .. } = lines.position(source, e.at);
-        let others = match more {
-            0 => String::new(),
-            n => format!(" and {}", english::count(n, "other block")),
-        };
-        warnings.push(format!(
-            "{display}:{line}:{column}: `{}` gave up on the pattern `{pattern}` in this block{others} (too much backtracking), so it may have missed issues there",
-            rule.id
-        ));
-    }
-    warnings
 }

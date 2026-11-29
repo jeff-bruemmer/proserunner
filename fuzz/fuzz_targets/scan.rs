@@ -1,7 +1,8 @@
-//! Any text, in every format, scans and lints without panicking, and every
-//! span it reports lies on character boundaries of the source. Sentences
-//! lie on character boundaries of their block, in order, and only
-//! headings have a level. Checkstyle output parses as XML.
+//! Any text, in every format, scans and checks (lint and policy) without
+//! panicking, and every span it reports, hidden or not, lies on character
+//! boundaries of the source. Sentences lie on character boundaries of
+//! their block, in order, and only headings have a level. Checkstyle
+//! output parses as XML.
 //!
 //! The first byte picks the options (bit 2 quoted text, bit 3 code
 //! blocks) and the format: bits 0–1, then 4–7, index `Format::all()`.
@@ -15,11 +16,15 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use libfuzzer_sys::fuzz_target;
+use proserunner::check::{Checker, RunSettings};
+use proserunner::config::Config;
 use proserunner::format::{self, Output};
-use proserunner::report::{self, Document};
+use proserunner::ignores::Ignores;
+use proserunner::policy::Policy;
+use proserunner::report;
 use proserunner::rules::{self, RuleSet, RuleSource};
 use proserunner::scan::{self, Format, Options, Scope};
-use proserunner::{contain, lint, prose};
+use proserunner::{contain, prose};
 
 /// The built-in rules, and one that matches every word, so that spans all
 /// over each document get checked.
@@ -30,6 +35,14 @@ static RULES: LazyLock<RuleSet> = LazyLock::new(|| {
         "schema = 1\nmessage = \"{match}\"\npatterns = ['\\w+']\nrepeat = true",
     ));
     RuleSet::compile(sources).rules
+});
+
+/// The default config's policy, keeping what it hides, so hidden issues
+/// get checked too.
+static POLICY: LazyLock<Policy> = LazyLock::new(|| {
+    let mut policy = Policy::try_new(&Config::default(), &RULES, Ignores::default()).unwrap();
+    policy.set_keep_suppressed(true);
+    policy
 });
 
 fn on_boundaries(source: &str, start: usize, end: usize) {
@@ -80,16 +93,21 @@ fuzz_target!(init: contain::quiet_hook(), |data: &[u8]| {
         on_boundaries(source, d.end, d.end);
     }
 
-    let linted = lint::document(&RULES, format, source, options);
-    for issue in &linted.issues {
+    let mut settings = RunSettings::try_new(&Config::default()).unwrap();
+    settings.quoted_text = options.quoted_text;
+    settings.code_blocks = options.code_blocks;
+    let checker = Checker::new(&RULES, &POLICY, &settings);
+    // A comment that turns off a rule no one has is an error, as it is in
+    // a run.
+    let Ok(checked) = checker.check("fuzz".into(), None, format, source.to_owned()) else {
+        return;
+    };
+    let document = checked.document;
+    let hidden = document.suppressed.iter().map(|s| &s.issue);
+    for issue in document.issues.iter().chain(hidden) {
         on_boundaries(source, issue.span.start, issue.span.end);
     }
-    let documents = [Document::new(
-        "fuzz".into(),
-        None,
-        source.to_owned(),
-        linted.issues,
-    )];
+    let documents = [document];
     let report = report::build(&RULES, &documents);
     for output in Output::all() {
         format::write(&mut io::sink(), &report, output, Path::new("/")).unwrap();
