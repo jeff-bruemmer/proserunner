@@ -365,7 +365,13 @@ mod tests {
         ];
         let numbered: Vec<(usize, &str, &str)> = super::numbered(&rules, &documents)
             .iter()
-            .map(|n| (n.number, n.document.display.as_str(), n.issue.matched.as_str()))
+            .map(|n| {
+                (
+                    n.number,
+                    n.document.display.as_str(),
+                    n.issue.matched.as_str(),
+                )
+            })
             .collect();
         let built: Vec<(usize, &str, &str)> = super::build(&rules, &documents)
             .issues

@@ -18,7 +18,8 @@ use std::process;
 use std::time::SystemTime;
 
 use proserunner::ctx::Ctx;
-use proserunner::report::Report;
+use proserunner::report::{self, Document};
+use proserunner::rules::RuleSet;
 use proserunner::walk;
 use serde::{Deserialize, Serialize};
 
@@ -101,17 +102,16 @@ struct KeptFile {
     issues: Vec<(String, String)>,
 }
 
-/// The issues of `report`, as it numbers them.
-pub(crate) fn shown(report: &Report<'_>) -> Vec<Shown> {
-    report
-        .issues
+/// The issues of `documents`, as a report of them numbers them.
+pub(crate) fn shown(rules: &RuleSet, documents: &[Document]) -> Vec<Shown> {
+    report::numbered(rules, documents)
         .iter()
-        .map(|i| Shown {
-            number: i.number,
-            path: i.path.map(Path::to_path_buf),
-            file: i.file.to_owned(),
-            rule: i.rule.id.clone(),
-            matched: i.shown().into_owned(),
+        .map(|n| Shown {
+            number: n.number,
+            path: n.document.path.clone(),
+            file: n.document.display.clone(),
+            rule: n.rule.id.clone(),
+            matched: n.shown().into_owned(),
         })
         .collect()
 }
@@ -150,16 +150,16 @@ fn numbered(files: Vec<KeptFile>) -> Vec<Shown> {
     shown
 }
 
-/// Keeps `report`'s numbers as the last run of `key`, if it can, and
+/// Keeps the numbers `shown` as the last run of `key`, if it can, and
 /// drops all but the [`KEPT`] most recent runs.
-pub(crate) fn save(ctx: &Ctx, key: &Key, report: &Report<'_>) {
+pub(crate) fn save(ctx: &Ctx, key: &Key, shown: Vec<Shown>) {
     let Some(cache) = &ctx.cache_dir else {
         return;
     };
     let kept = Kept {
         version: VERSION,
         key: key.clone(),
-        files: kept(shown(report)),
+        files: kept(shown),
     };
     let dir = cache.join(DIR);
     if let Ok(json) = serde_json::to_string(&kept)

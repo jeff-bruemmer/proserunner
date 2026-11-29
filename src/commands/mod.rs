@@ -6,6 +6,7 @@ mod config;
 mod console;
 mod guide;
 mod ignore;
+mod ignore_by_number;
 mod init;
 mod last_run;
 mod migrate;

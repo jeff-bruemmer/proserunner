@@ -4,14 +4,13 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use proserunner::config;
 use proserunner::ctx::Ctx;
 use proserunner::format::Output;
-use proserunner::ignores::{self, Entry};
+use proserunner::ignores;
 use proserunner::lint::Exhausted;
 use proserunner::report::{self, Document, LineIndex, Position, Report};
 use proserunner::rules::{Level, RuleIndex, RuleSet};
@@ -20,10 +19,10 @@ use proserunner::walk::{self, Filters, FormatOf, Input};
 use proserunner::{Error, Result, lint};
 use proserunner::{english, format};
 
-use super::last_run::{self, Shown};
+use super::last_run;
 use super::setup::{self, Setup};
-use super::{EXIT_ERROR, EXIT_ISSUES, EXIT_OK, console, ignore};
-use crate::cli::{self, CheckArgs, ScopeArgs};
+use super::{EXIT_ERROR, EXIT_ISSUES, EXIT_OK, console, ignore_by_number};
+use crate::cli::{self, CheckArgs};
 
 const STDIN_NAME: &str = "<stdin>";
 
@@ -137,20 +136,23 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     let key = last_run::Key::new(ctx, &paths, args.stdin_filename.as_deref());
 
     if ignoring {
-        let report = report::build(&setup.rules, &documents);
         let last = numbers.as_ref().and_then(|_| last_run::load(ctx, &key));
-        let chosen = Chosen {
-            numbers: numbers.as_deref(),
+        let just_ignored = ignore_by_number::ignore_reported(
+            ctx,
+            &setup,
+            args.scope,
+            numbers.as_deref(),
             last,
-            only: only.as_ref(),
-        };
-        let ignored = ignore_reported(ctx, &setup, args.scope, &report, chosen)?;
-        drop(report);
-        drop_ignored(&setup.rules, &mut documents, &ignored);
+            last_run::shown(&setup.rules, &documents),
+            only.as_ref(),
+        )?;
+        for document in &mut documents {
+            setup.policy.hide(document, &just_ignored);
+        }
     }
 
     let report = report::build(&setup.rules, &documents);
-    last_run::save(ctx, &key, &report);
+    last_run::save(ctx, &key, last_run::shown(&setup.rules, &documents));
     if output.has_styles() && console::wants_styles() {
         console::styled_stdout(|out| format::write_styled(out, &report, output, &ctx.cwd))?;
     } else {
@@ -493,189 +495,4 @@ fn exhausted_warnings(
         ));
     }
     warnings
-}
-
-/// Which issues `--ignore-issues` and `--ignore-all` ignore.
-struct Chosen<'run> {
-    /// `--ignore-issues`' numbers; `None` for `--ignore-all`.
-    numbers: Option<&'run [RangeInclusive<usize>]>,
-    /// The issues the last run of these paths numbered, if one was kept.
-    last: Option<Vec<Shown>>,
-    /// The rules `--rule` keeps, if it was given.
-    only: Option<&'run HashSet<RuleIndex>>,
-}
-
-/// `--ignore-issues` and `--ignore-all`: adds the chosen issues to an
-/// ignore list, and returns them. `--ignore-issues` takes the numbers of
-/// the last run of these paths when one was kept, so they name what that
-/// run showed, even after the files changed; otherwise, this run's.
-fn ignore_reported(
-    ctx: &Ctx,
-    setup: &Setup,
-    scope: ScopeArgs,
-    report: &Report<'_>,
-    chosen: Chosen<'_>,
-) -> Result<Vec<Shown>> {
-    let current = last_run::shown(report);
-    let numbers = chosen.numbers;
-    let chosen = match numbers {
-        None => current,
-        Some(numbers) => {
-            let (numbered, run) = match chosen.last {
-                Some(last) => (last, "the last run"),
-                None => {
-                    console::status(
-                        ctx,
-                        "No earlier run of these paths from here was kept, so the numbers are this run's.",
-                    );
-                    (current.clone(), "this run")
-                }
-            };
-            in_range(numbers, numbered.len(), run)?;
-            let picked = numbered
-                .into_iter()
-                .filter(|s| numbers.iter().any(|r| r.contains(&s.number)));
-            // An issue the last run showed may be gone: fixed since. Or
-            // `--rule` may leave out its rule, so this run can't tell.
-            let kept: Option<HashSet<&str>> = chosen.only.map(|only| {
-                only.iter()
-                    .filter_map(|&rule| setup.rules.get(rule))
-                    .map(|rule| rule.id.as_str())
-                    .collect()
-            });
-            let (here, missing): (Vec<Shown>, Vec<Shown>) =
-                picked.partition(|s| current.iter().any(|c| same_issue(c, s)));
-            for s in &missing {
-                let why = if kept.as_ref().is_some_and(|k| !k.contains(s.rule.as_str())) {
-                    "isn't ignored: --rule leaves its rule out of this run"
-                } else {
-                    "isn't there any more"
-                };
-                console::status(ctx, &format!("[{}] {} {why}.", s.number, described(s)));
-            }
-            here
-        }
-    };
-    if chosen.is_empty() {
-        console::status(ctx, "No issues to ignore.");
-        return Ok(chosen);
-    }
-
-    let scope = setup::write_scope(setup.project.as_deref(), scope)?;
-    if !setup.config.inherited.includes(&scope) {
-        let flag = if numbers.is_some() {
-            "--ignore-issues"
-        } else {
-            "--ignore-all"
-        };
-        return Err(Error::Usage(format!(
-            "{flag}: config sets `inherit = false`, which leaves {} out of this run, so ignores there would never apply",
-            ignore::list_name(&scope)
-        )));
-    }
-    let entries: Vec<Entry> = chosen
-        .iter()
-        .filter_map(|s| {
-            Some(Entry::new(
-                ignores::file_for(ctx, &scope, s.path.as_deref()?),
-                Some(s.rule.clone()),
-                s.matched.clone(),
-            ))
-        })
-        .collect();
-    let added = ignores::edit(ctx, &scope, |store| {
-        let mut added = 0;
-        for entry in entries {
-            if store.add_issue(entry) {
-                added += 1;
-            }
-        }
-        Ok(added)
-    })?;
-    let list = format!(
-        "{} ({})",
-        ignore::list_name(&scope),
-        ctx.display(&ignores::path(ctx, &scope)?)
-    );
-    let ignored = english::count(chosen.len(), "issue");
-    if numbers.is_some() {
-        console::status(
-            ctx,
-            &format!("Ignored {ignored} in {list}, each wherever its match is in its file:"),
-        );
-        for s in chosen.iter().take(LISTED) {
-            console::status(ctx, &format!("  [{}] {}", s.number, described(s)));
-        }
-        if chosen.len() > LISTED {
-            console::status(
-                ctx,
-                &format!("  and {} more.", english::number(chosen.len() - LISTED)),
-            );
-        }
-    } else {
-        console::status(ctx, &format!("Ignored {ignored} in {list}."));
-    }
-    if added < chosen.len() {
-        console::status(
-            ctx,
-            &format!(
-                "{} already had an ignore.",
-                english::count(chosen.len() - added, "issue")
-            ),
-        );
-    }
-    Ok(chosen)
-}
-
-/// How many issues `--ignore-issues` lists by name.
-const LISTED: usize = 20;
-
-/// An error unless every number is one of the `total` that `run` found.
-fn in_range(numbers: &[RangeInclusive<usize>], total: usize, run: &str) -> Result<()> {
-    let past_end = numbers
-        .iter()
-        .find(|r| *r.end() > total)
-        .map(|r| (*r.start()).max(total + 1));
-    match past_end {
-        None => Ok(()),
-        Some(n) => Err(Error::Usage(match total {
-            0 => format!("--ignore-issues: {run} found no issues"),
-            1 => format!("--ignore-issues: there's no issue {n}; {run} found 1"),
-            _ => format!("--ignore-issues: there's no issue {n}; {run} found {total} (1-{total})"),
-        })),
-    }
-}
-
-/// An issue as `--ignore-issues` names it: `"utilize" in a.md (rule)`.
-fn described(s: &Shown) -> String {
-    format!("\"{}\" in {} ({})", s.matched, s.file, s.rule)
-}
-
-/// Whether two issues are the same to an ignore list: one rule's match,
-/// compared as ignores compare it, in one file.
-fn same_issue(a: &Shown, b: &Shown) -> bool {
-    a.path == b.path && a.rule == b.rule && ignores::key(&a.matched) == ignores::key(&b.matched)
-}
-
-/// Takes the issues just ignored out of `documents`, as the next run's
-/// ignore list will.
-fn drop_ignored(rules: &RuleSet, documents: &mut [Document], ignored: &[Shown]) {
-    for doc in documents {
-        let here: Vec<&Shown> = ignored
-            .iter()
-            .filter(|s| s.path.is_some() && s.path == doc.path)
-            .collect();
-        if here.is_empty() {
-            continue;
-        }
-        doc.issues.retain(|issue| {
-            let Some(rule) = rules.get(issue.rule) else {
-                return true;
-            };
-            let matched = ignores::key(&issue.matched);
-            !here
-                .iter()
-                .any(|s| s.rule == rule.id && ignores::key(&s.matched) == matched)
-        });
-    }
 }
