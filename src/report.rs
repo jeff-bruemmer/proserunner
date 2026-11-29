@@ -204,11 +204,60 @@ pub struct Report<'report> {
     pub suppressed: Vec<Reported<'report>>,
 }
 
+/// An issue as [`build`] numbers it, without the work of placing and
+/// wording it.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct Numbered<'report> {
+    /// From 1, as in [`Reported::number`].
+    pub number: usize,
+    /// The document it's in.
+    pub document: &'report Document,
+    /// The rule that found it.
+    pub rule: &'report Rule,
+    /// The issue.
+    pub issue: &'report Issue,
+}
+
+impl<'report> Numbered<'report> {
+    /// The match as people read it, as in [`Reported::shown`].
+    pub fn shown(&self) -> Cow<'report, str> {
+        shown(&self.issue.matched)
+    }
+}
+
+/// The issues [`build`] would number, with the same numbers, for a caller
+/// that needs only those.
+#[must_use]
+pub fn numbered<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Vec<Numbered<'a>> {
+    let mut out = Vec::new();
+    for document in in_order(documents) {
+        for issue in &document.issues {
+            if let Some(rule) = rules.get(issue.rule) {
+                out.push(Numbered {
+                    number: out.len() + 1,
+                    document,
+                    rule,
+                    issue,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The documents in the order a report numbers their issues: by path as
+/// shown.
+fn in_order(documents: &[Document]) -> Vec<&Document> {
+    let mut files: Vec<&Document> = documents.iter().collect();
+    files.sort_by(|a, b| a.display.cmp(&b.display));
+    files
+}
+
 /// Numbers every issue in file, then source, order.
 #[must_use]
 pub fn build<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Report<'a> {
-    let mut files: Vec<&Document> = documents.iter().collect();
-    files.sort_by(|a, b| a.display.cmp(&b.display));
+    let files = in_order(documents);
 
     let mut issues = Vec::new();
     let mut suppressed = Vec::new();
@@ -297,7 +346,35 @@ fn reason(why: &Suppression, doc: &Document, index: &LineIndex) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{LineIndex, Position};
+    use super::{Document, LineIndex, Position};
+    use crate::lint;
+    use crate::rules::{self, RuleSet};
+    use crate::scan::{Format, Options};
+
+    #[test]
+    fn numbered_gives_the_numbers_build_does() {
+        let rules = RuleSet::compile(rules::builtin()).rules;
+        let document = |display: &str, source: &str| {
+            let linted = lint::document(&rules, Format::Markdown, source, Options::default());
+            Document::new(display.into(), None, source.into(), linted.issues)
+        };
+        // Out of order, so both sort them.
+        let documents = [
+            document("b.md", "We utilize it.\n"),
+            document("a.md", "Utilize the the synergy.\n"),
+        ];
+        let numbered: Vec<(usize, &str, &str)> = super::numbered(&rules, &documents)
+            .iter()
+            .map(|n| (n.number, n.document.display.as_str(), n.issue.matched.as_str()))
+            .collect();
+        let built: Vec<(usize, &str, &str)> = super::build(&rules, &documents)
+            .issues
+            .iter()
+            .map(|i| (i.number, i.file, i.matched))
+            .collect();
+        assert_eq!(numbered, built);
+        assert_eq!(numbered.first().map(|n| n.1), Some("a.md"));
+    }
 
     #[test]
     fn positions_count_characters() {

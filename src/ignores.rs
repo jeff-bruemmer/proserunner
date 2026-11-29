@@ -429,6 +429,26 @@ pub struct Ignored {
     pub origin: String,
 }
 
+impl Ignored {
+    /// `entry`, from the list `origin` (as shown), as a run applies it.
+    pub fn new(entry: &Entry, origin: String) -> Self {
+        Ignored {
+            rule: entry.rule.clone(),
+            matched: key(&entry.matched),
+            line: entry.line,
+            origin,
+        }
+    }
+
+    /// Whether this entry hides a match of `rule` with key `key` (see
+    /// [`key`]) on `line`. `line` is called only when the entry has one.
+    pub fn hides(&self, rule: &str, key: &str, line: impl FnOnce() -> Option<usize>) -> bool {
+        self.matched == key
+            && self.rule.as_deref().is_none_or(|r| r == rule)
+            && self.line.is_none_or(|n| Some(n) == line())
+    }
+}
+
 /// The lists of `scopes`, merged.
 pub fn load(ctx: &Ctx, scopes: &[ListScope]) -> Result<Ignores> {
     let mut ignores = Ignores::default();
@@ -445,12 +465,7 @@ pub fn load(ctx: &Ctx, scopes: &[ListScope]) -> Result<Ignores> {
                 .issues
                 .entry(resolve(ctx, scope, &e.file))
                 .or_default()
-                .push(Ignored {
-                    rule: e.rule,
-                    matched: key(&e.matched),
-                    line: e.line,
-                    origin: origin.clone(),
-                });
+                .push(Ignored::new(&e, origin.clone()));
         }
     }
     Ok(ignores)
@@ -658,6 +673,30 @@ mod tests {
             resolve(&ctx, &ListScope::Global, "~/n.md"),
             Path::new("/home/me/n.md")
         );
+    }
+
+    #[test]
+    fn an_ignore_hides_its_rules_match_on_its_line() {
+        let ignored = |rule: Option<&str>, line| {
+            let mut e = entry("a.md", "Due  to");
+            e.rule = rule.map(str::to_owned);
+            e.line = line;
+            Ignored::new(&e, "ignores.toml".into())
+        };
+        let on = |n| move || Some(n);
+        let any_rule = ignored(None, None);
+        assert!(any_rule.hides("default/jargon", "due to", on(1)));
+        assert!(any_rule.hides("default/hedging", "due to", on(1)));
+        assert!(!any_rule.hides("default/jargon", "due", on(1)));
+        let one_rule = ignored(Some("default/jargon"), None);
+        assert!(one_rule.hides("default/jargon", "due to", on(1)));
+        assert!(!one_rule.hides("default/hedging", "due to", on(1)));
+        let one_line = ignored(Some("default/jargon"), Some(3));
+        assert!(one_line.hides("default/jargon", "due to", on(3)));
+        assert!(!one_line.hides("default/jargon", "due to", on(4)));
+        assert!(!one_line.hides("default/jargon", "due to", || None));
+        // Without a line, the entry never asks for one.
+        assert!(one_rule.hides("default/jargon", "due to", || unreachable!()));
     }
 
     #[test]

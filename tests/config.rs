@@ -487,6 +487,22 @@ fn ignore_issues_by_number_and_all() {
     assert_eq!(r.code, 2);
 }
 
+/// The run that ignores an issue shows it as the next run does: hidden by
+/// the ignore list, with `--show-suppressed`.
+#[test]
+fn ignore_issues_shows_the_issue_as_the_next_run_does() {
+    let env = Env::new();
+    env.write(".proserunner/config.toml", "schema = 1\n");
+    env.write("a.md", "We utilize synergy.\n");
+    let args = ["a.md", "--show-suppressed", "-o", "plain"];
+    let r = run(env.cmd().args(args).args(["--ignore-issues", "1"]));
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    let hidden = "a.md:1:4: [hidden] \"utilize\" -> Prefer: use. \
+                  (default/needless-variants; ignored in .proserunner/ignores.toml)\n";
+    assert!(r.stdout.ends_with(hidden), "{}", r.stdout);
+    assert_eq!(run(env.cmd().args(args)).stdout, r.stdout);
+}
+
 /// Numbers are the ones the last run of the same paths showed, so fixing
 /// one issue and then ignoring others by number ignores the ones shown,
 /// though fixing it moved every number after it.

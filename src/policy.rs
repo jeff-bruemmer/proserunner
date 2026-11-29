@@ -12,7 +12,7 @@ use crate::english;
 use crate::error::{Error, Result};
 use crate::ignores::{self, Ignored, Ignores};
 use crate::lint::{Exhausted, Issue, Linted};
-use crate::report::LineIndex;
+use crate::report::{Document, LineIndex};
 use crate::rules::{self, Level, RuleIndex, RuleSet};
 use crate::scan::{Control, ControlError};
 use crate::typo;
@@ -335,15 +335,73 @@ impl Policy {
         if let Some(origin) = self.accepted_by(here, r, &k) {
             return Some(HiddenBy::Accepted(origin));
         }
-        let id = self.ids.ids.get(r.as_usize()).map(String::as_str);
+        // An index from another set has no id, so only an ignore for
+        // every rule hides its issue.
+        let id = self.ids.ids.get(r.as_usize()).map_or("", String::as_str);
         ignored
             .iter()
-            .find(|g| {
-                g.matched == k
-                    && g.rule.as_deref().is_none_or(|rule| Some(rule) == id)
-                    && g.line.is_none_or(|n| Some(n) == line())
-            })
+            .find(|g| g.hides(id, &k, line))
             .map(|g| HiddenBy::Ignored(&g.origin))
+    }
+
+    /// Hides, in a document already applied, the issues that `extra`
+    /// ignores: it moves them to `suppressed` when the policy keeps
+    /// suppressed issues, and drops them when it doesn't. So a run that
+    /// adds to an ignore list shows what the next run, which reads it,
+    /// will.
+    pub fn hide(&self, document: &mut Document, extra: &Ignores) {
+        let ignored: &[Ignored] = document
+            .path
+            .as_deref()
+            .and_then(|p| extra.issues.get(p))
+            .map_or(&[], Vec::as_slice);
+        if extra.accept.is_empty() && ignored.is_empty() {
+            return;
+        }
+        let source = &document.source;
+        let lines = ignored
+            .iter()
+            .any(|g| g.line.is_some())
+            .then(|| LineIndex::new(source));
+        let mut hidden = Vec::new();
+        let mut kept = Vec::with_capacity(document.issues.len());
+        for issue in document.issues.drain(..) {
+            let k = ignores::key(&issue.matched);
+            let id = self
+                .ids
+                .ids
+                .get(issue.rule.as_usize())
+                .map_or("", String::as_str);
+            let line = || {
+                lines
+                    .as_ref()
+                    .map(|l| l.position(source, issue.span.start).line)
+            };
+            let why =
+                match extra.accept.get(&k) {
+                    Some(origin) => Some(Suppression::Accepted {
+                        origin: origin.clone(),
+                    }),
+                    None => ignored.iter().find(|g| g.hides(id, &k, line)).map(|g| {
+                        Suppression::Ignored {
+                            origin: g.origin.clone(),
+                        }
+                    }),
+                };
+            match why {
+                None => kept.push(issue),
+                Some(why) if self.keep_suppressed => hidden.push(Suppressed { issue, why }),
+                Some(_) => {}
+            }
+        }
+        document.issues = kept;
+        if !hidden.is_empty() {
+            document.suppressed.extend(hidden);
+            // In source order, as `apply` leaves them.
+            document
+                .suppressed
+                .sort_by_key(|s| (s.issue.span.start, s.issue.rule));
+        }
     }
 
     /// What survives in the file at `path` (absolute; `None` for standard
@@ -837,6 +895,79 @@ mod tests {
             [("leverage".into(), Level::Warning)]
         );
         assert_eq!(found(&r, &p, "/p/b.md", source).len(), 3);
+    }
+
+    #[test]
+    fn hide_shows_what_the_next_run_would() {
+        let entry = ignores::Entry::new(
+            "a.md".into(),
+            Some("default/jargon".into()),
+            "Synergy".into(),
+        );
+        let mut extra = Ignores::default();
+        extra.issues.insert(
+            "/p/a.md".into(),
+            vec![Ignored::new(&entry, "ignores.toml".into())],
+        );
+        let (r, mut p) = policy("schema = 1\naccept = [\"leverage\"]", Ignores::default()).unwrap();
+        let document = |p: &Policy| {
+            let linted = lint::document(&r, Format::Markdown, TEXT, Options::default());
+            let applied = p.apply(Some(Path::new("/p/a.md")), TEXT, linted).unwrap();
+            let mut document = Document::new(
+                "a.md".into(),
+                Some("/p/a.md".into()),
+                TEXT.into(),
+                applied.issues,
+            );
+            document.suppressed = applied.suppressed;
+            document
+        };
+        let matched = |issues: &[Issue]| -> Vec<String> {
+            issues.iter().map(|i| i.matched.clone()).collect()
+        };
+
+        let mut dropped = document(&p);
+        p.hide(&mut dropped, &extra);
+        assert_eq!(matched(&dropped.issues), ["I think"]);
+        assert!(dropped.suppressed.is_empty());
+
+        p.set_keep_suppressed(true);
+        let mut kept = document(&p);
+        p.hide(&mut kept, &extra);
+        assert_eq!(matched(&kept.issues), ["I think"]);
+        let hidden: Vec<(&str, &Suppression)> = kept
+            .suppressed
+            .iter()
+            .map(|s| (s.issue.matched.as_str(), &s.why))
+            .collect();
+        // In source order, with what `apply` hid.
+        assert_eq!(
+            hidden,
+            [
+                (
+                    "synergy",
+                    &Suppression::Ignored {
+                        origin: "ignores.toml".into()
+                    }
+                ),
+                (
+                    "leverage",
+                    &Suppression::Accepted {
+                        origin: "config.toml".into()
+                    }
+                ),
+            ]
+        );
+
+        // Another file's ignores hide nothing.
+        let mut other = Document::new(
+            "b.md".into(),
+            Some("/p/b.md".into()),
+            TEXT.into(),
+            document(&p).issues,
+        );
+        p.hide(&mut other, &extra);
+        assert_eq!(other.issues.len(), 2);
     }
 
     #[test]
