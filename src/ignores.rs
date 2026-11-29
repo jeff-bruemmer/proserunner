@@ -700,6 +700,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "the ranges `parse_numbers` gives, not a range's numbers"
+    )]
     fn issue_numbers() {
         assert_eq!(parse_numbers("3,1,2-4").unwrap(), [1..=4]);
         assert_eq!(parse_numbers(" 5 ").unwrap(), [5..=5]);

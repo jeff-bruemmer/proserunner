@@ -161,7 +161,10 @@ impl<'a> Scanner<'_, 'a> {
             .find_map(|c| match c.kind() {
                 K::Ident => Some(c.get().leaf_text().to_string()),
                 // `table.cell`: the field.
-                K::FieldAccess => c.children().last().map(|f| f.get().leaf_text().to_string()),
+                K::FieldAccess => c
+                    .children()
+                    .next_back()
+                    .map(|f| f.get().leaf_text().to_string()),
                 _ => None,
             })
             .unwrap_or_default();
@@ -179,7 +182,7 @@ impl<'a> Scanner<'_, 'a> {
                     let mut parts = n.children();
                     let ident = parts.next()?;
                     (ident.get().leaf_text() == key)
-                        .then(|| parts.last())
+                        .then(|| parts.next_back())
                         .flatten()
                 })
         };
