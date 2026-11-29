@@ -16,11 +16,12 @@ use proserunner::report::{self, Report};
 use proserunner::rules::{Level, RuleIndex, RuleSet};
 use proserunner::scan::Format;
 use proserunner::walk::{self, Filters, FormatOf, Input};
+use proserunner::workspace::{UseIgnores, Workspace};
 use proserunner::{Error, Result};
 use proserunner::{english, format};
 
 use super::last_run;
-use super::setup::{self, Setup};
+use super::setup;
 use super::{EXIT_ERROR, EXIT_ISSUES, EXIT_OK, console, ignore_by_number};
 use crate::cli::{self, CheckArgs};
 
@@ -56,21 +57,23 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         .iter()
         .chain(&args.stdin_filename)
         .map(PathBuf::as_path);
-    let mut setup = setup::setup(
-        ctx,
-        ctx.project_for(checked)?,
-        config_file,
-        !args.no_ignores,
-    )?;
-    let output = args.output.unwrap_or(setup.config.output.value);
+    let ignores = if args.no_ignores {
+        UseIgnores::No
+    } else {
+        UseIgnores::Yes
+    };
+    let mut workspace = setup::workspace(ctx, ctx.project_for(checked)?, config_file, ignores)?;
+    let output = args
+        .output
+        .unwrap_or(workspace.settings.config.output.value);
     if args.show_suppressed && !SHOWS_SUPPRESSED.contains(&output) {
         return Err(Error::Usage(format!(
             "--show-suppressed works with -o group, plain and json, not -o {output}"
         )));
     }
-    setup.policy.set_keep_suppressed(args.show_suppressed);
-    let only = only_rules(&setup.rules, &args.rules)?;
-    let config = &setup.config;
+    workspace.policy.set_keep_suppressed(args.show_suppressed);
+    let only = only_rules(&workspace.rules, &args.rules)?;
+    let config = &workspace.settings.config;
     let mut settings = RunSettings::try_new(config)?;
     settings.quoted_text = cli::switch(args.quoted_text, args.no_quoted_text, settings.quoted_text);
     settings.code_blocks = cli::switch(args.code_blocks, args.no_code_blocks, settings.code_blocks);
@@ -94,7 +97,7 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
 
     let lint = Lint {
         ctx,
-        checker: Checker::new(&setup.rules, &setup.policy, &settings),
+        checker: Checker::new(&workspace.rules, &workspace.policy, &settings),
         stdin: &stdin,
         named: &walk.named,
     };
@@ -121,20 +124,20 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         let last = numbers.as_ref().and_then(|_| last_run::load(ctx, &key));
         let just_ignored = ignore_by_number::ignore_reported(
             ctx,
-            &setup,
+            &workspace,
             args.scope,
             numbers.as_deref(),
             last,
-            last_run::shown(&setup.rules, &documents),
+            last_run::shown(&workspace.rules, &documents),
             settings.only.as_ref(),
         )?;
         for document in &mut documents {
-            setup.policy.hide(document, &just_ignored);
+            workspace.policy.hide(document, &just_ignored);
         }
     }
 
-    let report = report::build(&setup.rules, &documents);
-    last_run::save(ctx, &key, last_run::shown(&setup.rules, &documents));
+    let report = report::build(&workspace.rules, &documents);
+    last_run::save(ctx, &key, last_run::shown(&workspace.rules, &documents));
     if output.has_styles() && console::wants_styles() {
         console::styled_stdout(|out| format::write_styled(out, &report, output, &ctx.cwd))?;
     } else {
@@ -152,7 +155,7 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         );
     }
 
-    if broken_rules(&setup) {
+    if broken_rules(&workspace) {
         return Ok(EXIT_ERROR);
     }
     let fail_on = args.fail_on.unwrap_or(config.fail_on.value);
@@ -183,14 +186,14 @@ fn only_rules(rules: &RuleSet, queries: &[String]) -> Result<Option<HashSet<Rule
 
 /// Whether rule files didn't load, which makes the run an error, saying
 /// so when they didn't.
-fn broken_rules(setup: &Setup) -> bool {
-    if setup.broken_rules > 0 {
+fn broken_rules(workspace: &Workspace) -> bool {
+    if workspace.broken_rules > 0 {
         console::warn(&format!(
             "{} didn't load (see above)",
-            english::count(setup.broken_rules, "rule file")
+            english::count(workspace.broken_rules, "rule file")
         ));
     }
-    setup.broken_rules > 0
+    workspace.broken_rules > 0
 }
 
 /// From this many issues, the summary names the rules and files that

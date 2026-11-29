@@ -8,8 +8,9 @@
 //!
 //! `scan`, `lint`, `policy`, `check` and `report` do no I/O, so editors
 //! and other tools can use them directly. `check` connects scan, lint and
-//! policy for one document. `config` and `ignores` read and write
-//! settings; `ctx` says where.
+//! policy for one document. `workspace` reads settings and rules for a
+//! command. `config` and `ignores` read and write settings; `ctx` says
+//! where.
 //!
 //! # Example
 //!
@@ -52,6 +53,44 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! # A project's settings
+//!
+//! [`workspace::Workspace`] loads what `proserunner check` does for a
+//! project: its config layers, rules, overrides and ignore lists, which
+//! `Config::default()` and `Ignores::default()` leave out. Here the
+//! project accepts "utilize":
+//!
+//! ```
+//! use std::fs;
+//!
+//! use proserunner::check::{Checker, RunSettings};
+//! use proserunner::ctx::Ctx;
+//! use proserunner::scan::Format;
+//! use proserunner::workspace::{UseIgnores, Workspace};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let dir = tempfile::tempdir()?;
+//! let root = dir.path().join("notes");
+//! fs::create_dir_all(root.join(".proserunner"))?;
+//! fs::write(
+//!     root.join(".proserunner/ignores.toml"),
+//!     "schema = 1\naccept = [\"utilize\"]\n",
+//! )?;
+//! let ctx = Ctx::new(root.clone(), Some(dir.path().join("home")), None, true);
+//!
+//! let workspace = Workspace::load(&ctx, ctx.project(), None, UseIgnores::Yes)?;
+//! let settings = RunSettings::try_new(&workspace.settings.config)?;
+//! let checker = Checker::new(&workspace.rules, &workspace.policy, &settings);
+//!
+//! let source = "We utilize the the tools.\n";
+//! let path = root.join("a.md");
+//! let checked = checker.check("a.md".into(), Some(path), Format::Markdown, source.into())?;
+//! let matched: Vec<&str> = checked.document.issues.iter().map(|i| i.matched.as_str()).collect();
+//! assert_eq!(matched, ["the the"]);
+//! # Ok(())
+//! # }
+//! ```
 
 pub mod check;
 pub mod config;
@@ -79,6 +118,7 @@ pub mod scan;
 mod settings;
 mod typo;
 pub mod walk;
+pub mod workspace;
 
 #[cfg(test)]
 mod json_schemas;

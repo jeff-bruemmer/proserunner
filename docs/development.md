@@ -19,12 +19,15 @@ walk → read → [scan → lint → policy] → report → format
 | `policy` | Applies inline control, levels, `accept`, overrides and ignores to each file's issues |
 | `report` | Orders and numbers the issues |
 | `format` | Writes them in each output format |
+| `workspace` | Reads a command's settings and rules: migration, config layers, rules, which ignore lists apply and which one a command can write, and the policy |
 | `config`, `ignores`, `ctx` | Settings, and where they live |
 | `migrate` | Converts 0.8's EDN files |
 
 `scan`, `lint`, `policy`, `check` and `report` do no I/O, so other tools
-can use them as a library. `scan` doesn't depend on `rules`: a block's `Scope`
-belongs to the scanner. Errors are one `Error` enum, and only `main`
+can use them as a library. The binary's commands load with `workspace`
+and print what it returns; only `src/commands/console.rs` prints.
+`scan` doesn't depend on `rules`: a block's `Scope` belongs to the
+scanner. Errors are one `Error` enum, and only `main`
 turns them into messages and exit statuses.
 
 **Scanners** adapt an established parser for each format, and none reads

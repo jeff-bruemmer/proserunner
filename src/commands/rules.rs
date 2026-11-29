@@ -7,27 +7,22 @@ use proserunner::config::{self, Setting};
 use proserunner::ctx::Ctx;
 use proserunner::english;
 use proserunner::explain::{self, List};
-use proserunner::ignores;
 use proserunner::rules::{self, DEFAULT_SOURCE, RuleSet};
+use proserunner::workspace::{self, UseIgnores, Wins};
 use proserunner::{Error, Result, examples};
 
 use super::{EXIT_ISSUES, EXIT_OK, console, setup};
 use crate::cli::{RulesCommand, ScopeArgs};
 
 pub(crate) fn explain_command(ctx: &Ctx, query: &str, config_file: Option<&Path>) -> Result<u8> {
-    let setup = setup::setup(ctx, ctx.project(), config_file, /*use_ignores=*/ false)?;
-    let rule = setup.rules.find(query).map_err(Error::Usage)?;
-    let mut read = Vec::new();
-    for scope in setup::applied_scopes(ctx, &setup.config, setup.project.as_deref()) {
-        if let Some(file) = ignores::read(ctx, &scope)? {
-            read.push((ctx.display(&ignores::path(ctx, &scope)?), file));
-        }
-    }
+    let workspace = setup::workspace(ctx, ctx.project(), config_file, UseIgnores::No)?;
+    let rule = workspace.rules.find(query).map_err(Error::Usage)?;
+    let read = workspace.settings.ignore_lists(ctx)?;
     let lists: Vec<List<'_>> = read
         .iter()
         .map(|(path, file)| List::new(path, file))
         .collect();
-    let text = explain::render(rule, &setup.config, &lists);
+    let text = explain::render(rule, &workspace.settings.config, &lists);
     console::stdout(|out| out.write_all(text.as_bytes()))?;
     Ok(EXIT_OK)
 }
@@ -39,12 +34,15 @@ pub(crate) fn rules_command(
 ) -> Result<u8> {
     match command {
         None | Some(RulesCommand::List) => {
-            let setup = setup::setup(ctx, ctx.project(), config_file, /*use_ignores=*/ false)?;
-            let rules = setup.rules.rules();
+            let workspace = setup::workspace(ctx, ctx.project(), config_file, UseIgnores::No)?;
+            let rules = workspace.rules.rules();
             let width = rules.iter().map(|r| r.id.len()).max().unwrap_or(0);
             console::stdout(|out| {
                 rules.iter().try_for_each(|r| {
-                    let level = setup.policy.level(r.index).map_or("off", |l| l.as_str());
+                    let level = workspace
+                        .policy
+                        .level(r.index)
+                        .map_or("off", |l| l.as_str());
                     writeln!(out, "{:<width$}  {level:<7}  {}", r.id, r.name)
                 })
             })?;
@@ -52,9 +50,8 @@ pub(crate) fn rules_command(
         }
         Some(RulesCommand::Test { dirs }) => {
             let (rules, broken) = if dirs.is_empty() {
-                let setup =
-                    setup::setup(ctx, ctx.project(), config_file, /*use_ignores=*/ false)?;
-                (setup.rules, setup.broken_rules)
+                let workspace = setup::workspace(ctx, ctx.project(), config_file, UseIgnores::No)?;
+                (workspace.rules, workspace.broken_rules)
             } else {
                 let mut sources = Vec::new();
                 for dir in &dirs {
@@ -62,9 +59,13 @@ pub(crate) fn rules_command(
                     let prefix = path
                         .file_name()
                         .map_or_else(|| "rules".to_owned(), |n| n.to_string_lossy().into_owned());
-                    sources.extend(setup::dir_rules(ctx, &path, &prefix, "rules test")?);
+                    sources.extend(workspace::dir_rules(ctx, &path, &prefix, "rules test")?);
                 }
-                setup::compile(sources)?
+                let loaded = workspace::compile(sources)?;
+                for w in &loaded.warnings {
+                    console::warn(w);
+                }
+                (loaded.rules, loaded.broken)
             };
             let failures = examples::run(&rules);
             console::stdout(|out| {
@@ -102,38 +103,32 @@ fn set(
     scope: ScopeArgs,
     config_file: Option<&Path>,
 ) -> Result<u8> {
-    let setup = setup::setup(ctx, ctx.project(), config_file, /*use_ignores=*/ false)?;
-    let id = rule_key(&setup.rules, query)?;
-    let target = setup::write_scope(setup.project.as_deref(), scope)?;
-    let changed = config::set_rule_level(ctx, &target, &id, level)?;
+    let workspace = setup::workspace(ctx, ctx.project(), config_file, UseIgnores::No)?;
+    let id = rule_key(&workspace.rules, query)?;
+    let project = workspace.settings.project.as_deref();
+    let target = workspace::chosen_scope(project, scope.choice())?;
+    let change = workspace.set_rule_level(ctx, &target, &id, level)?;
     let path = ctx.display(&target.dir(ctx)?.join(config::FILE));
-    if changed {
+    if change.changed {
         console::status(ctx, &format!("Set {id} to {level} in {path}."));
     } else {
         console::status(ctx, &format!("{id} is already {level} in {path}."));
     }
-    let config = config::load(ctx, setup.project.as_deref(), config_file)?;
-    match config.rule_settings(&id).level {
-        Some(set) if set.value == level => {}
-        Some(set) => console::warn(&format!(
+    match change.wins {
+        Wins::Other(set) => console::warn(&format!(
             "{} sets {id} to {}, and wins over {path}",
             set.origin, set.value
         )),
-        None => console::warn(&format!(
+        Wins::LeftOut => console::warn(&format!(
             "config here sets `inherit = false`, which leaves {path} out"
         )),
+        _ => {}
     }
-    // A rule's own level wins over its source's pattern, in any file.
-    if let Some(source) = config::pattern_source(&id) {
-        for rule in setup.rules.find_source(source).unwrap_or_default() {
-            let own = config.rule.get(&rule.id).and_then(|s| s.level.as_ref());
-            if let Some(own) = own.filter(|own| own.value != level) {
-                console::warn(&format!(
-                    "{} sets {} to {}, and its own level wins over {id}",
-                    own.origin, rule.id, own.value
-                ));
-            }
-        }
+    for (rule, own) in &change.own_levels {
+        console::warn(&format!(
+            "{} sets {rule} to {}, and its own level wins over {id}",
+            own.origin, own.value
+        ));
     }
     Ok(EXIT_OK)
 }

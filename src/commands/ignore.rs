@@ -3,57 +3,61 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use proserunner::config;
 use proserunner::ctx::{Ctx, ListScope};
 use proserunner::english;
 use proserunner::ignores::{self, Entry, IgnoreFile, Store};
 use proserunner::prose;
+use proserunner::workspace::{self, LeftOut};
 use proserunner::{Error, Result};
 
 use super::{EXIT_ISSUES, EXIT_OK, console, setup};
-use crate::cli::IgnoreCommand;
+use crate::cli::{IgnoreCommand, ScopeArgs};
 
 pub(crate) fn ignore_command(
     ctx: &Ctx,
     command: IgnoreCommand,
     config_file: Option<&Path>,
 ) -> Result<u8> {
-    let project = setup::prepare(ctx, ctx.project())?;
-    let project = project.as_deref();
+    let project = ctx.project();
+    // The list the flags choose, for a command that reads no config.
+    let chosen = |args: ScopeArgs| -> Result<ListScope> {
+        let project = setup::migrate(ctx, project.clone())?;
+        workspace::chosen_scope(project.as_deref(), args.choice())
+    };
     match command {
         IgnoreCommand::Add { words, scope: args } => {
-            let scope = setup::write_scope(project, args)?;
             // Only `--config` can leave out the list written by default.
-            if let Some(file) = config_file.filter(|_| !args.given()) {
-                let config = config::load(ctx, project, Some(file))?;
-                if !config.inherited.includes(&scope) {
-                    return Err(Error::Usage(format!(
-                        "{} sets `inherit = false`, which leaves {} out of runs with it, so ignores there wouldn't apply; pass --{} to add them anyway",
-                        file.display(),
-                        list_name(&scope),
-                        scope.name()
-                    )));
+            let scope = match config_file.filter(|_| !args.given()) {
+                None => chosen(args)?,
+                Some(file) => {
+                    let settings = setup::settings(ctx, project, Some(file))?;
+                    match settings.writable_scope(args.choice())? {
+                        Ok(scope) => scope,
+                        Err(LeftOut { scope, .. }) => {
+                            return Err(Error::Usage(format!(
+                                "{} sets `inherit = false`, which leaves {} out of runs with it, so ignores there wouldn't apply; pass --{} to add them anyway",
+                                file.display(),
+                                list_name(&scope),
+                                scope.name()
+                            )));
+                        }
+                    }
                 }
-            }
+            };
             add(ctx, &scope, &words)
         }
-        IgnoreCommand::Remove { words, scope } => {
-            remove(ctx, &setup::write_scope(project, scope)?, &words)
-        }
+        IgnoreCommand::Remove { words, scope } => remove(ctx, &chosen(scope)?, &words),
         IgnoreCommand::List { scope } => {
             let scopes = if scope.given() {
-                vec![setup::write_scope(project, scope)?]
+                vec![chosen(scope)?]
             } else {
-                let config = config::load(ctx, project, config_file)?;
-                setup::applied_scopes(ctx, &config, project)
+                setup::settings(ctx, project, config_file)?.applied_scopes(ctx)
             };
             list(ctx, &scopes)
         }
-        IgnoreCommand::Clear { force, scope } => {
-            clear(ctx, &setup::write_scope(project, scope)?, force)
-        }
-        IgnoreCommand::Audit { scope } => audit(ctx, &setup::write_scope(project, scope)?),
-        IgnoreCommand::Clean { scope } => clean(ctx, &setup::write_scope(project, scope)?),
+        IgnoreCommand::Clear { force, scope } => clear(ctx, &chosen(scope)?, force),
+        IgnoreCommand::Audit { scope } => audit(ctx, &chosen(scope)?),
+        IgnoreCommand::Clean { scope } => clean(ctx, &chosen(scope)?),
     }
 }
 

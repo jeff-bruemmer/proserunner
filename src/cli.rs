@@ -8,6 +8,7 @@ use proserunner::config::Setting;
 use proserunner::format::Output;
 use proserunner::rules::Level;
 use proserunner::scan::Format;
+use proserunner::workspace::ScopeChoice;
 
 const EXAMPLES: &str = "\
 Examples:
@@ -282,6 +283,15 @@ pub(crate) fn switch(on: bool, off: bool, default: bool) -> bool {
 impl ScopeArgs {
     pub(crate) fn given(self) -> bool {
         self.global || self.project
+    }
+
+    /// The list the flags choose.
+    pub(crate) fn choice(self) -> ScopeChoice {
+        match (self.global, self.project) {
+            (true, _) => ScopeChoice::Global,
+            (_, true) => ScopeChoice::Project,
+            _ => ScopeChoice::Default,
+        }
     }
 }
 

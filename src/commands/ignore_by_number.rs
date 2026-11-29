@@ -11,10 +11,10 @@ use std::ops::RangeInclusive;
 use proserunner::ctx::{Ctx, ListScope};
 use proserunner::ignores::{self, Entry, Ignored, Ignores};
 use proserunner::rules::RuleIndex;
+use proserunner::workspace::{LeftOut, Workspace};
 use proserunner::{Error, Result, english};
 
 use super::last_run::Shown;
-use super::setup::{self, Setup};
 use super::{console, ignore};
 use crate::cli::ScopeArgs;
 
@@ -125,7 +125,7 @@ fn described(s: &Shown) -> String {
 /// given.
 pub(crate) fn ignore_reported(
     ctx: &Ctx,
-    setup: &Setup,
+    workspace: &Workspace,
     scope: ScopeArgs,
     numbers: Option<&[RangeInclusive<usize>]>,
     last: Option<Vec<Shown>>,
@@ -134,7 +134,7 @@ pub(crate) fn ignore_reported(
 ) -> Result<Ignores> {
     let kept_rules: Option<HashSet<String>> = only.map(|only| {
         only.iter()
-            .filter_map(|&rule| setup.rules.get(rule))
+            .filter_map(|&rule| workspace.rules.get(rule))
             .map(|rule| rule.id.clone())
             .collect()
     });
@@ -161,18 +161,20 @@ pub(crate) fn ignore_reported(
         return Ok(Ignores::default());
     }
 
-    let scope = setup::write_scope(setup.project.as_deref(), scope)?;
-    if !setup.config.inherited.includes(&scope) {
-        let flag = if numbers.is_some() {
-            "--ignore-issues"
-        } else {
-            "--ignore-all"
-        };
-        return Err(Error::Usage(format!(
-            "{flag}: config sets `inherit = false`, which leaves {} out of this run, so ignores there would never apply",
-            ignore::list_name(&scope)
-        )));
-    }
+    let scope = match workspace.settings.writable_scope(scope.choice())? {
+        Ok(scope) => scope,
+        Err(LeftOut { scope, .. }) => {
+            let flag = if numbers.is_some() {
+                "--ignore-issues"
+            } else {
+                "--ignore-all"
+            };
+            return Err(Error::Usage(format!(
+                "{flag}: config sets `inherit = false`, which leaves {} out of this run, so ignores there would never apply",
+                ignore::list_name(&scope)
+            )));
+        }
+    };
     let entries: Vec<Entry> = chosen
         .iter()
         .filter_map(|s| Some(entry(s, ignores::file_for(ctx, &scope, s.path.as_deref()?))))
