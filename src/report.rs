@@ -231,12 +231,12 @@ impl<'report> Numbered<'report> {
 #[must_use]
 pub fn numbered<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Vec<Numbered<'a>> {
     let mut out = Vec::new();
-    for document in in_order(documents) {
-        for issue in &document.issues {
+    for group in numbering(rules, documents) {
+        for (number, issue) in group.issues {
             if let Some(rule) = rules.get(issue.rule) {
                 out.push(Numbered {
-                    number: out.len() + 1,
-                    document,
+                    number,
+                    document: group.document,
                     rule,
                     issue,
                 });
@@ -244,6 +244,40 @@ pub fn numbered<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Vec<Number
         }
     }
     out
+}
+
+/// One document's numbered issues, in source order, with the lines of its
+/// source.
+struct Numbering<'a> {
+    document: &'a Document,
+    index: LineIndex,
+    issues: Vec<(usize, &'a Issue)>,
+}
+
+/// Numbers every issue a report shows, in file, then source, order,
+/// leaving out issues whose rule isn't in `rules`.
+fn numbering<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Vec<Numbering<'a>> {
+    let mut count = 0;
+    in_order(documents)
+        .into_iter()
+        .map(|document| {
+            let index = LineIndex::new(&document.source);
+            let issues = document
+                .issues
+                .iter()
+                .filter(|issue| rules.get(issue.rule).is_some())
+                .map(|issue| {
+                    count += 1;
+                    (count, issue)
+                })
+                .collect();
+            Numbering {
+                document,
+                index,
+                issues,
+            }
+        })
+        .collect()
 }
 
 /// The documents in the order a report numbers their issues: by path as
@@ -257,21 +291,21 @@ fn in_order(documents: &[Document]) -> Vec<&Document> {
 /// Numbers every issue in file, then source, order.
 #[must_use]
 pub fn build<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Report<'a> {
-    let files = in_order(documents);
-
+    let mut files = Vec::new();
     let mut issues = Vec::new();
     let mut suppressed = Vec::new();
-    for &doc in &files {
-        let index = LineIndex::new(&doc.source);
-        for issue in &doc.issues {
-            if let Some(mut r) = reported(rules, doc, &index, issue) {
-                r.number = issues.len() + 1;
+    for group in numbering(rules, documents) {
+        let doc = group.document;
+        files.push(doc);
+        for (number, issue) in group.issues {
+            if let Some(mut r) = reported(rules, doc, &group.index, issue) {
+                r.number = number;
                 issues.push(r);
             }
         }
         for s in &doc.suppressed {
-            if let Some(mut r) = reported(rules, doc, &index, &s.issue) {
-                let reason = reason(&s.why, doc, &index);
+            if let Some(mut r) = reported(rules, doc, &group.index, &s.issue) {
+                let reason = reason(&s.why, doc, &group.index);
                 r.hidden = Some(Hidden {
                     why: &s.why,
                     reason,
@@ -348,7 +382,8 @@ fn reason(why: &Suppression, doc: &Document, index: &LineIndex) -> String {
 mod tests {
     use super::{Document, LineIndex, Position};
     use crate::lint;
-    use crate::rules::{self, RuleSet};
+    use crate::policy::{Suppressed, Suppression};
+    use crate::rules::{self, RuleIndex, RuleSet};
     use crate::scan::{Format, Options};
 
     #[test]
@@ -380,6 +415,49 @@ mod tests {
             .collect();
         assert_eq!(numbered, built);
         assert_eq!(numbered.first().map(|n| n.1), Some("a.md"));
+    }
+
+    #[test]
+    fn suppressed_issues_and_unknown_rules_number_the_same_both_ways() {
+        let rules = RuleSet::compile(rules::builtin()).rules;
+        let source = "We utilize the the synergy.\n";
+        let mut issues =
+            lint::document(&rules, Format::Markdown, source, Options::default()).issues;
+        let hidden = issues.pop().unwrap();
+        // Neither entry point numbers an issue whose rule isn't in `rules`.
+        issues[0].rule = RuleIndex::new(rules.len());
+        let document = Document {
+            display: "a.md".into(),
+            path: None,
+            source: source.into(),
+            issues,
+            suppressed: vec![Suppressed {
+                issue: hidden,
+                why: Suppression::Off {
+                    origin: "config".into(),
+                },
+            }],
+        };
+        let documents = [document];
+        let numbered: Vec<(usize, &str, &str)> = super::numbered(&rules, &documents)
+            .iter()
+            .map(|n| {
+                (
+                    n.number,
+                    n.document.display.as_str(),
+                    n.issue.matched.as_str(),
+                )
+            })
+            .collect();
+        let report = super::build(&rules, &documents);
+        let built: Vec<(usize, &str, &str)> = report
+            .issues
+            .iter()
+            .map(|i| (i.number, i.file, i.matched))
+            .collect();
+        assert_eq!(numbered, built);
+        assert_eq!(numbered.first().map(|n| n.0), Some(1));
+        assert_eq!(report.suppressed.len(), 1);
     }
 
     #[test]
