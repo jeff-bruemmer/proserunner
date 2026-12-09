@@ -1,0 +1,23 @@
+schema = 1
+name = "Skunked terms"
+message = "Skunked term: rephrase to avoid it."
+explain = "Words with controversial correct usage that are best avoided."
+level = "hint"
+
+words = [
+    "bona fides",
+    "deceptively",
+    "decimate",
+    "effete",
+    "fulsome",
+    "hopefully",
+    "impassionate",
+    "thankfully,",
+    "inflammable",
+    "bimonthly",
+    "biweekly",
+    "nonplussed",
+]
+
+[examples]
+bad = ["Example: bona fides."]

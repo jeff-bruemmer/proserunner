@@ -1,127 +1,159 @@
-# P R O S E R U N N E R
+# Proserunner
 
-Fast prose linter. Finds writing issues, lets you ignore what you don't care about.
+[![CI](https://github.com/jeff-bruemmer/proserunner/actions/workflows/ci.yml/badge.svg)](https://github.com/jeff-bruemmer/proserunner/actions/workflows/ci.yml)
 
-## Example
+A fast prose linter that bends to your house style. It checks Markdown,
+MDX, Org, HTML, AsciiDoc, Typst and plain text, numbers every issue, and
+lets you ignore what you don't care about by number.
 
-```bash
+```console
 $ proserunner document.md
-```
 
-```
 document.md
-[1]   3:13  "quick as lightning"  -> A tired phrase.
-[2]   7:15  "software program"    -> Pleonastic phrase.
-[3]  11:49  "hopefully"           -> Skunked term: consider rephrasing.
-[4]  13:8   "Female booksalesman" -> Sexist or ridiculous term.
-```
+[1]   3:14  warning  "quick as lightning"  -> Cliché: say it in your own words.        default/cliches
+[2]   7:16  warning  "software program"    -> Redundant: “program” says it.            default/redundancies
+[3]  11:50  hint     "hopefully"           -> Skunked term: rephrase to avoid it.      default/skunked-terms
+[4]  18:9   warning  "Female booksalesman" -> Gendered term: use a neutral one.        default/sexism
+[5]  22:14  error    "FIX THIS"            -> Draft note: resolve it, then remove it.  default/annotations
+Checked 1 file and found 5 issues: 1 error, 3 warnings and 1 hint.
 
-Fix what matters, ignore the rest by number:
-
-```bash
 $ proserunner document.md --ignore-issues 2,3
-```
+Ignored 2 issues in the global ignore list (~/.config/proserunner/ignores.toml), each wherever its match is in its file:
+  [2] "software program" in document.md (default/redundancies)
+  [3] "hopefully" in document.md (default/skunked-terms)
 
-```
 document.md
-[1]   3:13  "quick as lightning"  -> A tired phrase.
-[2]  13:8   "Female booksalesman" -> Sexist or ridiculous term.
+[1]   3:14  warning  "quick as lightning"  -> Cliché: say it in your own words.        default/cliches
+[2]  18:9   warning  "Female booksalesman" -> Gendered term: use a neutral one.        default/sexism
+[3]  22:14  error    "FIX THIS"            -> Draft note: resolve it, then remove it.  default/annotations
+Checked 1 file and found 3 issues: 1 error and 2 warnings.
 ```
 
-## Quick start
+The numbers are the last run's, so fixing an issue first doesn't change
+what they name.
 
-Clone the repo, `cd` into it, then pick one:
+## Install
 
-```bash
-# Option 1: native binary (needs Babashka, Clojure CLI, and GraalVM; fastest startup)
-bb install                          # Installs to ~/.local/bin (open a new shell if it wasn't on your PATH)
-proserunner document.md             # Check a file, from anywhere
-proserunner docs/ README.md         # Check several paths
-proserunner init                    # Set up project config
-
-# Option 2: Babashka only (no build, no Java); run from the repo
-bb lint /path/to/document.md        # Same flags as proserunner
-
-# Option 3: Clojure CLI (needs Java and Clojure CLI, slower startup); run from the repo
-clojure -M:run /path/to/document.md
+```console
+$ cargo install --path .
 ```
 
-Options 2 and 3 resolve relative paths from the repo directory, so pass an absolute path to your file.
+This needs Rust 1.92 or later. The result is one binary with the rules
+built in. It needs no config and never uses the network.
 
-See [installation](docs/installation.md) for details.
+## Use
 
-In CI, the exit status does the work: `0` means no issues, `1` means issues were found, `2` means something went wrong.
-
-```bash
-proserunner docs/ -o plain   # Fails the build on issues; one issue per line in the log
+```console
+$ proserunner docs/ README.md           # Check files and directories
+$ proserunner docs/ -o plain            # One issue per line, for editors and grep
+$ proserunner --stdin-filename docs/a.md < draft   # Check standard input as docs/a.md
+$ proserunner docs/ --rule hedging      # Only one rule's issues
+$ proserunner docs/ --show-suppressed   # Also what config and ignores hide, and why
+$ proserunner explain hedging           # What a rule matches, and what changes it
+$ proserunner rules                     # Every rule and its level
+$ proserunner config                    # The merged config, and where each value came from
+$ proserunner init                      # Start a project config in .proserunner/
 ```
 
-## Why it's useful
+Directories skip hidden files, files over 10 MB, and files listed in
+`.proserunnerignore`, `.ignore`, or git's ignore files. A file you name
+is checked anyway, unless you pass `--force-exclude`. Results go to
+standard output, and the summary and errors to standard error.
+`NO_COLOR` turns color off, and `CLICOLOR_FORCE` keeps it in a pipe.
 
-- **Numbered issues** - Ignore specific problems by number: `--ignore-issues 1,3,5`. Numbers are for the current run.
-- **Pipes** - `proserunner -` checks standard input, so it fits after pandoc or your clipboard.
-- **Customizable** - Add checks as EDN files. Toggle them on/off without touching code.
-- **Fast** - Parallel processing, smart caching.
-- **Flexible** - Output formats: grouped, plain (one issue per line), table, JSON, EDN, verbose.
-- **Smart ignores** - Run it, fix what matters, ignore the rest by number. Ignores remember location.
-- **Project friendly** - Commit ignore files and custom checks. Everyone sees the same issues.
+| Exit status | Meaning |
+| --- | --- |
+| `0` | No issues at `--fail-on` (default `warning`) or above |
+| `1` | Issues at `--fail-on` or above |
+| `2` | An error, such as bad flags, a missing file or a broken config |
 
-## What it checks
+Phrases match across line breaks and inline markup. Markup and link
+targets are never checked, and code and quoted text only with
+`--code-blocks` and `--quoted-text`. See [File formats](docs/formats.md).
 
-Ships with 22 checks (run `proserunner checks` to see yours):
+## Rules
 
-| Name               | Kind        | Explanation                                                                                     |
-| ------------------ | ----------- | ----------------------------------------------------------------------------------------------- |
-| Annotations        | Case        | Typical markers used to signal problem sites in the text.                                       |
-| Archaisms          | Existence   | Outmoded word or phrase.                                                                        |
-| Clichés            | Existence   | An overused phrase or opinion that betrays a lack of original thought.                          |
-| Compression        | Recommender | Compressing common phrases. From Style: Toward Clarity and Grace by Joseph M. Williams.         |
-| Corporate-speak    | Existence   | Words and phrases that make you sound like an automaton.                                        |
-| Hedging            | Existence   | Say, or say not. There is no hedging.                                                           |
-| Jargon             | Existence   | Phrases infected with bureaucracy.                                                              |
-| Meta-discourse     | Existence   | Self-referential phrases that add no value.                                                     |
-| Needless-variant   | Recommender | Prefer the more common term.                                                                    |
-| Nominalization     | Recommender | Convert weak noun phrases back to strong verbs.                                                 |
-| Non-words          | Recommender | Identifies sequences of letters masquerading as words, and suggests an actual word.             |
-| Not the negative.  | Recommender | Prefer the word to the negation of the word's opposite.                                         |
-| Overused-adverbs   | Existence   | Use of adverbs that are weak or redundant. Consider using a stronger verb instead.              |
-| Oxymorons          | Existence   | Avoid contradictory terms (that aren't funny).                                                  |
-| Phrasal adjectives | Recommender | Hyphenate phrasal adjectives.                                                                   |
-| Pompous-diction    | Recommender | Pompous diction: use simpler words. From Style: Toward Clarity and Grace by Joseph M. Williams. |
-| Redundancies       | Existence   | Avoid phrases that say the same thing more than once.                                           |
-| Regex              | Regex       | Raw regular expressions.                                                                        |
-| Repetition         | Repetition  | Catches consecutive repetition of words, like _the the_.                                        |
-| Sexism             | Existence   | Sexist or ridiculous terms (like _mail person_ instead of _mail carrier_).                      |
-| Skunked-terms      | Existence   | Words with controversial correct usage that are best avoided.                                   |
-| Weasel-words       | Existence   | Vague phrases that avoid commitment and precision.                                              |
+The built-in rules find clichés, redundancies, jargon, hedging,
+gendered terms, repeated words and more, and they're pinned to the
+release. `proserunner rules` lists them with their levels, and
+`proserunner explain NAME` shows what one matches. Errors are
+near-certain mistakes, hints are style advice that doesn't make a run
+exit 1, and the rest are warnings.
 
-[See check definitions →](https://github.com/jeff-bruemmer/proserunner-default-checks)
+## Make it yours
 
-## Customizing checks
+- **Config:** turn rules off, change their levels, and accept words,
+  for a project or some of its paths ([Config](docs/config.md)).
+  `proserunner rules set hedging off` writes it for you. A config can
+  `extends` a team's shared one.
 
-**Turn off checks** - Edit `~/.config/proserunner/config.edn` (or `$XDG_CONFIG_HOME/proserunner/`):
+  ```toml
+  # .proserunner/config.toml
+  schema = 1
+  accept = ["Kubernetes"]
 
-```clojure
-{:checks
- [{:name "default"
-   :directory "default"
-   :files ["cliches"
-           ;; "jargon"      ; disabled
-           "corporate-speak"]}]}
+  [rule."default/hedging"]
+  level = "off"
+  ```
+
+- **Your own rules:** words, patterns and terms, and checks for mixed
+  spellings, long sentences, heading case, undefined acronyms and
+  readability ([Rules](docs/rules.md)).
+
+  ```toml
+  # .proserunner/rules/house-style.toml  →  id "project/house-style"
+  schema = 1
+  message = "House style: “{suggestion}”, not “{match}”."
+  words = [{ match = "e-mail", suggest = ["email"] }]
+
+  [examples]
+  bad = ["Send an e-mail."]
+  good = ["Send an email."]
+  ```
+
+- **In a document:** a comment turns rules off
+  ([Inline control](docs/formats.md#inline-control)).
+
+  ```markdown
+  <!-- proserunner-disable-next-line default/cliches -- quoting the brief -->
+  ```
+
+- **Ignores:** by number (`--ignore-issues 1,3`), all at once
+  (`--ignore-all`), or a word everywhere (`proserunner ignore add
+  hopefully`). See [Ignores](docs/config.md#ignores).
+
+Mistakes are never silent: a typo in config, a rule file or a directive
+is an error that names the file and line and suggests the closest match,
+and the run exits 2.
+
+## Editors and CI
+
+`-o plain` prints one issue per line, for Vim's quickfix, Emacs compile
+mode and grep. `json` ([format](docs/formats.md#json-output)), `sarif`,
+`github` (Actions annotations) and `checkstyle` (reviewdog, Jenkins) are
+for programs and CI, and `table` and `verbose` write Markdown reports.
+
+For [pre-commit](https://pre-commit.com), this repository is a hook:
+
+```yaml
+- repo: https://github.com/jeff-bruemmer/proserunner
+  rev: v1.0.0
+  hooks:
+    - id: proserunner
 ```
 
-**Add custom checks** - Drop `.edn` files in:
-
-- Global: `~/.config/proserunner/custom/`
-- Project: `.proserunner/checks/`
-
-Or use: `proserunner checks add ~/my-checks`
-
-See [Usage docs](docs/usage.md#custom-checks) for check examples.
+`proserunner schema config` (or `rule`, or `ignores`) prints a JSON
+Schema that editors use to check and complete the files
+([Editor support](docs/config.md#editor-support)).
 
 ## Docs
 
-- [Installation](docs/installation.md) - Build and install
-- [Usage](docs/usage.md) - Commands, checks, config, ignores
-- [Upgrading from 0.7](docs/usage.md#upgrading-from-07) - Commands replaced the action flags, and config moved to `~/.config/proserunner`
-- [Architecture](docs/architecture.md) - How it works
+`proserunner guide TOPIC` prints each of these for the version you have.
+
+- [Config](docs/config.md): layers, settings, extends, overrides, ignores
+- [Rules](docs/rules.md): writing and testing rules
+- [File formats](docs/formats.md): what counts as prose, inline control, JSON and Checkstyle output
+- [Upgrading from 0.8](docs/upgrading.md)
+- [Development](docs/development.md)
+- [Agent skill](.agents/skills/proserunner/SKILL.md): how an agent checks prose and handles issues
+- [Changelog](CHANGELOG.md)

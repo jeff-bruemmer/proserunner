@@ -1,0 +1,17 @@
+schema = 1
+name = "Jargon"
+message = "Jargon: say it plainly."
+explain = "Phrases infected with bureaucracy."
+
+words = [
+    "in the affirmative",
+    "in the negative",
+    "agendize",
+    "per your order",
+    "per your request",
+    "disincentivize",
+    "it is imperative that",
+]
+
+[examples]
+bad = ["Example: in the affirmative."]

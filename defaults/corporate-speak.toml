@@ -1,0 +1,54 @@
+schema = 1
+name = "Corporate speak"
+message = "Avoid corporate-speak."
+explain = "Words and phrases that make you sound like an automaton."
+
+words = [
+    "hit the ground running",
+    "get the ball rolling",
+    "low-hanging fruit",
+    "thrown under the bus",
+    "think outside the box",
+    "let's touch base",
+    "get my manager's blessing",
+    "it's on my radar",
+    "ping me",
+    "i don't have the bandwidth",
+    "no brainer",
+    "bang for your buck",
+    "synergy",
+    "move the goal post",
+    "apples to apples",
+    "win-win",
+    "circle back around",
+    "all hands on deck",
+    "take this offline",
+    "elephant in the room",
+    "on my plate",
+    "blue-sky thinking",
+    "boil the ocean",
+    "circle the wagons",
+    "deep dive",
+    "drink the Kool-Aid",
+    "herding cats",
+    "ideation",
+    "make it actionable",
+    "mission-critical",
+    "paradigm shift",
+    "peel the onion",
+    "right-size",
+    "run it up the flagpole",
+    "skin in the game",
+    "solutioning",
+    "thought leader{,s}",
+    "touchpoint",
+    "value-add",
+    "wheelhouse",
+    "learnings",
+    "circling back",
+    "circle back",
+    "level set",
+]
+
+[examples]
+bad = ["Example: thought leader."]

@@ -1,0 +1,9 @@
+schema = 1
+name = "Repetition"
+message = "Repeated word: delete one."
+explain = "Catches consecutive repetition of words, like _the the_."
+level = "error"
+repeat = true
+
+[examples]
+bad = ["This is is a test."]
