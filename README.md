@@ -1,5 +1,7 @@
 # Proserunner
 
+[![CI](https://github.com/jeff-bruemmer/proserunner/actions/workflows/ci.yml/badge.svg)](https://github.com/jeff-bruemmer/proserunner/actions/workflows/ci.yml)
+
 A fast prose linter that bends to your house style. It checks Markdown,
 MDX, Org, HTML, AsciiDoc, Typst and plain text, numbers every issue, and
 lets you ignore what you don't care about by number.
@@ -153,4 +155,5 @@ Schema that editors use to check and complete the files
 - [File formats](docs/formats.md): what counts as prose, inline control, JSON and Checkstyle output
 - [Upgrading from 0.8](docs/upgrading.md)
 - [Development](docs/development.md)
+- [Agent skill](.agents/skills/proserunner/SKILL.md): how an agent checks prose and handles issues
 - [Changelog](CHANGELOG.md)

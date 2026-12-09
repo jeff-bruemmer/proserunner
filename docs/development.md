@@ -104,7 +104,8 @@ $ cargo check --manifest-path fuzz/Cargo.toml --bins
 
 `cargo test` covers neither doc links nor the fuzz targets. `unwrap`,
 `expect` and `panic!` are denied outside tests. Each black-box test gets
-its own home, config and cache directories.
+its own home, config and cache directories. CI runs these checks, and
+`cargo package --locked`, on each pull request and each push to `main`.
 
 Run the binary by hand with a scratch home too, since every command
 first converts any 0.8 settings in `~/.config/proserunner/`:
