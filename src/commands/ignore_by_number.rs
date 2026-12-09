@@ -11,7 +11,7 @@ use std::ops::RangeInclusive;
 use proserunner::ctx::{Ctx, ListScope};
 use proserunner::ignores::{self, Entry, Ignored, Ignores};
 use proserunner::rules::RuleIndex;
-use proserunner::workspace::{LeftOut, Workspace};
+use proserunner::workspace::{Workspace, Writer};
 use proserunner::{Error, Result, english};
 
 use super::last_run::Shown;
@@ -161,20 +161,12 @@ pub(crate) fn ignore_reported(
         return Ok(Ignores::default());
     }
 
-    let scope = match workspace.settings.writable_scope(scope.choice())? {
-        Ok(scope) => scope,
-        Err(LeftOut { scope, .. }) => {
-            let flag = if numbers.is_some() {
-                "--ignore-issues"
-            } else {
-                "--ignore-all"
-            };
-            return Err(Error::Usage(format!(
-                "{flag}: config sets `inherit = false`, which leaves {} out of this run, so ignores there would never apply",
-                ignore::list_name(&scope)
-            )));
-        }
+    let writer = if numbers.is_some() {
+        Writer::Issues
+    } else {
+        Writer::All
     };
+    let scope = workspace.settings.target(scope.choice(), writer)?;
     let entries: Vec<Entry> = chosen
         .iter()
         .filter_map(|s| Some(entry(s, ignores::file_for(ctx, &scope, s.path.as_deref()?))))

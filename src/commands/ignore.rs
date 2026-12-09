@@ -7,11 +7,11 @@ use proserunner::ctx::{Ctx, ListScope};
 use proserunner::english;
 use proserunner::ignores::{self, Entry, IgnoreFile, Store};
 use proserunner::prose;
-use proserunner::workspace::{self, LeftOut};
+use proserunner::workspace::{self, Writer};
 use proserunner::{Error, Result};
 
 use super::{EXIT_ISSUES, EXIT_OK, console, setup};
-use crate::cli::{IgnoreCommand, ScopeArgs};
+use crate::cli::IgnoreCommand;
 
 pub(crate) fn ignore_command(
     ctx: &Ctx,
@@ -19,45 +19,41 @@ pub(crate) fn ignore_command(
     config_file: Option<&Path>,
 ) -> Result<u8> {
     let project = ctx.project();
-    // The list the flags choose, for a command that reads no config.
-    let chosen = |args: ScopeArgs| -> Result<ListScope> {
-        let project = setup::migrate(ctx, project.clone())?;
-        workspace::chosen_scope(project.as_deref(), args.choice())
-    };
     match command {
         IgnoreCommand::Add { words, scope: args } => {
-            // Only `--config` can leave out the list written by default.
-            let scope = match config_file.filter(|_| !args.given()) {
-                None => chosen(args)?,
-                Some(file) => {
-                    let settings = setup::settings(ctx, project, Some(file))?;
-                    match settings.writable_scope(args.choice())? {
-                        Ok(scope) => scope,
-                        Err(LeftOut { scope, .. }) => {
-                            return Err(Error::Usage(format!(
-                                "{} sets `inherit = false`, which leaves {} out of runs with it, so ignores there wouldn't apply; pass --{} to add them anyway",
-                                file.display(),
-                                list_name(&scope),
-                                scope.name()
-                            )));
-                        }
-                    }
-                }
-            };
+            let settings = setup::settings(ctx, project, config_file)?;
+            let scope = settings.target(args.choice(), Writer::Add)?;
             add(ctx, &scope, &words)
         }
-        IgnoreCommand::Remove { words, scope } => remove(ctx, &chosen(scope)?, &words),
+        IgnoreCommand::Remove { words, scope } => {
+            let settings = setup::settings(ctx, project, config_file)?;
+            remove(
+                ctx,
+                &settings.target(scope.choice(), Writer::Remove)?,
+                &words,
+            )
+        }
         IgnoreCommand::List { scope } => {
             let scopes = if scope.given() {
-                vec![chosen(scope)?]
+                let project = setup::migrate(ctx, project.clone())?;
+                vec![workspace::chosen_scope(project.as_deref(), scope.choice())?]
             } else {
                 setup::settings(ctx, project, config_file)?.applied_scopes(ctx)
             };
             list(ctx, &scopes)
         }
-        IgnoreCommand::Clear { force, scope } => clear(ctx, &chosen(scope)?, force),
-        IgnoreCommand::Audit { scope } => audit(ctx, &chosen(scope)?),
-        IgnoreCommand::Clean { scope } => clean(ctx, &chosen(scope)?),
+        IgnoreCommand::Clear { force, scope } => {
+            let settings = setup::settings(ctx, project, config_file)?;
+            clear(ctx, &settings.target(scope.choice(), Writer::Clear)?, force)
+        }
+        IgnoreCommand::Audit { scope } => {
+            let settings = setup::settings(ctx, project, config_file)?;
+            audit(ctx, &settings.target(scope.choice(), Writer::Audit)?)
+        }
+        IgnoreCommand::Clean { scope } => {
+            let settings = setup::settings(ctx, project, config_file)?;
+            clean(ctx, &settings.target(scope.choice(), Writer::Clean)?)
+        }
     }
 }
 

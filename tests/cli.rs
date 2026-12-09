@@ -1368,6 +1368,31 @@ fn urls_and_inch_marks_hide_nothing() {
     );
 }
 
+/// A `--config` file with `inherit = false` leaves every ignore list
+/// out, so no ignore command writes one that runs with it never read.
+#[test]
+fn an_explicit_config_protects_every_ignore_writer() {
+    let env = Env::new();
+    env.write(".proserunner/config.toml", "schema = 1\n");
+    env.write("strict.toml", "schema = 1\ninherit = false\n");
+    env.write("dirty.md", DIRTY);
+    for command in [
+        vec!["ignore", "remove", "synergy"],
+        vec!["ignore", "clear", "--force"],
+        vec!["ignore", "audit"],
+        vec!["ignore", "clean"],
+    ] {
+        let r = run(env.cmd().args(["-c", "strict.toml"]).args(&command));
+        assert_eq!(r.code, 2, "{command:?}: {}", r.stderr);
+        assert!(
+            r.stderr.contains("leaves the project ignore list out"),
+            "{command:?}: {}",
+            r.stderr
+        );
+    }
+    assert!(!env.path(".proserunner/ignores.toml").exists());
+}
+
 #[test]
 fn huge_issue_ranges_cost_nothing() {
     let env = Env::new();
