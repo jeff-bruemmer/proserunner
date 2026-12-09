@@ -2,16 +2,16 @@
 //! `--ignore-issues` and `--ignore-all`, which ignore what a check finds.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use proserunner::check::{Checked, Checker, RunSettings};
+use proserunner::check::{Checked, Checker, RunSettings, Warning};
 use proserunner::config;
 use proserunner::ctx::Ctx;
 use proserunner::format::Output;
-use proserunner::ignores;
+use proserunner::ignores::{self, Ignores};
+use proserunner::reading;
 use proserunner::report::{self, Report};
 use proserunner::rules::{Level, RuleIndex, RuleSet};
 use proserunner::scan::Format;
@@ -24,8 +24,6 @@ use super::last_run;
 use super::setup;
 use super::{EXIT_ERROR, EXIT_ISSUES, EXIT_OK, console, ignore_by_number};
 use crate::cli::{self, CheckArgs};
-
-const STDIN_NAME: &str = "<stdin>";
 
 pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> Result<u8> {
     use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
@@ -78,6 +76,7 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     settings.quoted_text = cli::switch(args.quoted_text, args.no_quoted_text, settings.quoted_text);
     settings.code_blocks = cli::switch(args.code_blocks, args.no_code_blocks, settings.code_blocks);
     settings.only = only;
+    workspace.policy.set_only(settings.only.clone());
 
     let excluded = |p: &Path| config.exclude.is_match(&ctx.absolute(p));
     let format_of = |p: &Path| config.format_of(&ctx.absolute(p));
@@ -95,27 +94,29 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         eprintln!("Reading from standard input; press Ctrl-D to finish.");
     }
 
+    let reader = reading::Files::new(ctx, &stdin, &walk.named);
+    let checker = Checker::new(&workspace.rules, &workspace.policy, &settings);
     let lint = Lint {
-        ctx,
-        checker: Checker::new(&workspace.rules, &workspace.policy, &settings),
-        stdin: &stdin,
-        named: &walk.named,
+        reading: &reader,
+        checker: &checker,
     };
-    let read: Vec<Read> = walk
+    let read: Vec<CheckedInput> = walk
         .inputs
         .par_iter()
-        .map(|input| lint.read(input))
+        .map(|input| lint.check(input))
         .collect::<Result<_>>()?;
     let mut documents = Vec::with_capacity(read.len());
+    let mut formats = Vec::with_capacity(read.len());
     for r in read {
         match r {
-            Read::Linted(checked) => {
+            CheckedInput::Linted(checked, format) => {
                 for w in &checked.warnings {
-                    console::warn(w);
+                    console::warn(&warning_text(w));
                 }
                 documents.push(checked.document);
+                formats.push(format);
             }
-            Read::Skipped(why) => console::warn(&why),
+            CheckedInput::Skipped(why) => console::warn(&why),
         }
     }
     let key = last_run::Key::new(ctx, &paths, args.stdin_filename.as_deref());
@@ -131,8 +132,25 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
             last_run::shown(&workspace.rules, &documents),
             settings.only.as_ref(),
         )?;
-        for document in &mut documents {
-            workspace.policy.hide(document, &just_ignored);
+        // Check again with the ignores this run wrote, so one pass of the
+        // policy hides them as the next run will.
+        for (document, format) in documents.iter_mut().zip(&formats) {
+            let affected = !just_ignored.accept.is_empty()
+                || document
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| just_ignored.issues.contains_key(p));
+            if !affected {
+                continue;
+            }
+            let checked = lint.checker.check(
+                document.display.clone(),
+                document.path.clone(),
+                *format,
+                document.source.clone(),
+                &just_ignored,
+            )?;
+            *document = checked.document;
         }
     }
 
@@ -165,6 +183,19 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
 
 /// The output formats that show hidden issues.
 const SHOWS_SUPPRESSED: [Output; 3] = [Output::Group, Output::Plain, Output::Json];
+
+/// `w` as one line, saying where its pattern gave up and how many other
+/// blocks it did too.
+fn warning_text(w: &Warning) -> String {
+    let others = match w.others {
+        0 => String::new(),
+        n => format!(" and {}", english::count(n, "other block")),
+    };
+    format!(
+        "{}:{}:{}: `{}` gave up on the pattern `{}` in this block{others} (too much backtracking), so it may have missed issues there",
+        w.display, w.position.line, w.position.column, w.rule, w.pattern
+    )
+}
 
 /// The rules whose issues `--rule` keeps, or `None` to keep every rule's.
 /// Each is an id, a name only one rule has, or `source/*`.
@@ -295,23 +326,15 @@ fn paths(args: &CheckArgs) -> Result<Vec<PathBuf>> {
     }
 }
 
-/// How standard input is checked and shown.
-struct Stdin {
-    display: String,
-    /// `--stdin-filename`, absolute, so config and ignores apply.
-    path: Option<PathBuf>,
-    format: Format,
-}
-
 /// Standard input as `--stdin-filename` and `--stdin-format` say: the
 /// format given, else the file name's, else Markdown.
-fn stdin_as(ctx: &Ctx, args: &CheckArgs, format_of: FormatOf<'_>) -> Result<Stdin> {
+fn stdin_as(ctx: &Ctx, args: &CheckArgs, format_of: FormatOf<'_>) -> Result<reading::Stdin> {
     let Some(name) = &args.stdin_filename else {
-        return Ok(Stdin {
-            display: STDIN_NAME.into(),
-            path: None,
-            format: args.stdin_format.unwrap_or(Format::Markdown),
-        });
+        return Ok(reading::Stdin::new(
+            reading::STDIN_NAME,
+            None,
+            args.stdin_format.unwrap_or(Format::Markdown),
+        ));
     };
     let format = args
         .stdin_format
@@ -322,82 +345,127 @@ fn stdin_as(ctx: &Ctx, args: &CheckArgs, format_of: FormatOf<'_>) -> Result<Stdi
                 Error::Unsupported(name.clone())
             ))
         })?;
-    Ok(Stdin {
-        display: ctx.display(name),
-        path: Some(ctx.absolute(name)),
+    Ok(reading::Stdin::new(
+        ctx.display(name),
+        Some(ctx.absolute(name)),
         format,
-    })
+    ))
 }
 
-/// A file read and checked, or skipped with the reason.
-enum Read {
-    Linted(Checked),
+/// An input checked, or skipped with the reason.
+enum CheckedInput {
+    Linted(Checked, Format),
     Skipped(String),
-}
-
-/// A file's text. One that isn't UTF-8 is an error when it was named, and
-/// skipped when it was found in a directory, like one that's too large.
-fn read_text(path: &Path, named: bool) -> Result<Result<String, String>> {
-    let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
-    match String::from_utf8(bytes) {
-        Ok(text) => Ok(Ok(text)),
-        Err(_) if named => Err(Error::NotText(path.to_path_buf())),
-        Err(_) => Ok(Err(format!(
-            "{}: skipped, {}",
-            path.display(),
-            Error::NOT_TEXT
-        ))),
-    }
 }
 
 /// What reading and checking each input needs.
 struct Lint<'run> {
-    ctx: &'run Ctx,
-    checker: Checker<'run>,
-    stdin: &'run Stdin,
-    /// The files named on the command line, absolute.
-    named: &'run HashSet<PathBuf>,
+    /// How each input's text is read.
+    reading: &'run dyn reading::Reading,
+    checker: &'run Checker<'run>,
 }
 
 impl Lint<'_> {
-    /// Reads one input, and checks it.
-    fn read(&self, input: &Input) -> Result<Read> {
-        use std::io::Read as _;
+    /// Reads one input, and checks its text.
+    fn check(&self, input: &Input) -> Result<CheckedInput> {
+        match self.reading.read(input)? {
+            reading::Read::Text {
+                display,
+                path,
+                format,
+                source,
+            } => {
+                let checked =
+                    self.checker
+                        .check(display, path, format, source, &Ignores::default())?;
+                Ok(CheckedInput::Linted(checked, format))
+            }
+            reading::Read::Skipped(why) => Ok(CheckedInput::Skipped(why)),
+        }
+    }
+}
 
-        let Lint {
-            ctx, stdin, named, ..
-        } = *self;
-        let (display, path, source, format) = match input {
-            Input::Stdin => {
-                // A byte past the limit is enough to know it's too large.
-                let mut bytes = Vec::new();
-                io::stdin()
-                    .take(walk::MAX_FILE_BYTES + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|e| Error::io(STDIN_NAME, e))?;
-                if bytes.len() as u64 > walk::MAX_FILE_BYTES {
-                    return Err(Error::TooLarge(STDIN_NAME.into()));
-                }
-                let source =
-                    String::from_utf8(bytes).map_err(|_| Error::NotText(STDIN_NAME.into()))?;
-                (
-                    stdin.display.clone(),
-                    stdin.path.clone(),
-                    source,
-                    stdin.format,
-                )
+#[cfg(test)]
+mod tests {
+    use proserunner::policy::Policy;
+    use proserunner::rules::{self, RuleSet};
+
+    use super::*;
+
+    /// What the fake reader gives back.
+    #[derive(Clone, Copy)]
+    enum Answer {
+        Text,
+        Skipped,
+        Error,
+    }
+
+    struct Fake(Answer);
+
+    impl reading::Reading for Fake {
+        fn read(&self, _: &Input) -> Result<reading::Read> {
+            match self.0 {
+                Answer::Text => Ok(reading::Read::Text {
+                    display: "a.md".into(),
+                    path: None,
+                    format: Format::Markdown,
+                    source: "Clean text.\n".into(),
+                }),
+                Answer::Skipped => Ok(reading::Read::Skipped(
+                    "a.md: skipped, not UTF-8 text".into(),
+                )),
+                Answer::Error => Err(Error::NotText("a.md".into())),
             }
-            Input::File { path, format } => {
-                let absolute = ctx.absolute(path);
-                let source = match read_text(path, named.contains(&absolute))? {
-                    Ok(source) => source,
-                    Err(why) => return Ok(Read::Skipped(why)),
-                };
-                (ctx.display(path), Some(absolute), source, *format)
-            }
+        }
+    }
+
+    #[test]
+    fn a_fake_reader_decides_what_lint_skips() {
+        let compiled = RuleSet::compile(rules::builtin());
+        assert!(compiled.errors.is_empty());
+        let rules = compiled.rules;
+        let config = config::Config::default();
+        let policy = Policy::try_new(&config, &rules, Ignores::default()).unwrap();
+        let settings = RunSettings::try_new(&config).unwrap();
+        let checker = Checker::new(&rules, &policy, &settings);
+        let input = Input::File {
+            path: PathBuf::from("a.md"),
+            format: Format::Markdown,
         };
-        self.checker
-            .check(display, path, format, source)
-            .map(Read::Linted)
+
+        let text = Fake(Answer::Text);
+        let lint = Lint {
+            reading: &text,
+            checker: &checker,
+        };
+        match lint.check(&input).unwrap() {
+            CheckedInput::Linted(checked, format) => {
+                assert_eq!(format, Format::Markdown);
+                assert!(checked.document.issues.is_empty());
+            }
+            CheckedInput::Skipped(why) => panic!("read {why}"),
+        }
+
+        let skipped = Fake(Answer::Skipped);
+        let lint = Lint {
+            reading: &skipped,
+            checker: &checker,
+        };
+        match lint.check(&input).unwrap() {
+            CheckedInput::Skipped(why) => {
+                assert_eq!(why, "a.md: skipped, not UTF-8 text");
+            }
+            CheckedInput::Linted(..) => panic!("checked a skipped input"),
+        }
+
+        let error = Fake(Answer::Error);
+        let lint = Lint {
+            reading: &error,
+            checker: &checker,
+        };
+        assert!(matches!(
+            lint.check(&input),
+            Err(Error::NotText(p)) if p.as_path() == Path::new("a.md")
+        ));
     }
 }

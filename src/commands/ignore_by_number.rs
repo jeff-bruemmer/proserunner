@@ -9,9 +9,9 @@ use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
 use proserunner::ctx::{Ctx, ListScope};
-use proserunner::ignores::{self, Entry, Ignored, Ignores};
+use proserunner::ignores::{self, Entry, Ignores};
 use proserunner::rules::RuleIndex;
-use proserunner::workspace::{LeftOut, Workspace};
+use proserunner::workspace::{Workspace, Writer};
 use proserunner::{Error, Result, english};
 
 use super::last_run::Shown;
@@ -68,7 +68,12 @@ pub(crate) fn select(
         .into_iter()
         .filter(|s| numbers.iter().any(|r| r.contains(&s.number)));
     for s in picked {
-        if current.iter().any(|c| ignore_hides(&s, c)) {
+        let written = written(&s);
+        if current.iter().any(|c| {
+            c.path
+                .as_deref()
+                .is_some_and(|path| written.hides_issue(&c.rule, &ignores::key(&c.matched), path))
+        }) {
             chosen.push(s);
         } else if kept_rules.is_some_and(|kept| !kept.contains(&s.rule)) {
             missing.push((s, Missing::LeftOutByRule));
@@ -83,11 +88,15 @@ pub(crate) fn select(
     })
 }
 
-/// Whether the ignore written for `shown` hides `issue`, as a run applies
-/// it: so `shown` is still there if it hides an issue of this run.
-fn ignore_hides(shown: &Shown, issue: &Shown) -> bool {
-    let ignored = Ignored::new(&entry(shown, shown.file.clone()), String::new());
-    shown.path == issue.path && ignored.hides(&issue.rule, &ignores::key(&issue.matched), || None)
+/// The ignore written for `shown`, as a run applies it: filed under the
+/// file it names, so `shown` is still there if it hides an issue of this
+/// run.
+fn written(shown: &Shown) -> Ignores {
+    let mut written = Ignores::default();
+    if let Some(path) = &shown.path {
+        written.insert_at(path.clone(), entry(shown, shown.file.clone()), "");
+    }
+    written
 }
 
 /// The `[[issue]]` written for `s`, naming its file as `file`.
@@ -161,20 +170,12 @@ pub(crate) fn ignore_reported(
         return Ok(Ignores::default());
     }
 
-    let scope = match workspace.settings.writable_scope(scope.choice())? {
-        Ok(scope) => scope,
-        Err(LeftOut { scope, .. }) => {
-            let flag = if numbers.is_some() {
-                "--ignore-issues"
-            } else {
-                "--ignore-all"
-            };
-            return Err(Error::Usage(format!(
-                "{flag}: config sets `inherit = false`, which leaves {} out of this run, so ignores there would never apply",
-                ignore::list_name(&scope)
-            )));
-        }
+    let writer = if numbers.is_some() {
+        Writer::Issues
+    } else {
+        Writer::All
     };
+    let scope = workspace.settings.target(scope.choice(), writer)?;
     let entries: Vec<Entry> = chosen
         .iter()
         .filter_map(|s| Some(entry(s, ignores::file_for(ctx, &scope, s.path.as_deref()?))))
@@ -223,12 +224,7 @@ pub(crate) fn ignore_reported(
 /// `entries` of the list at `scope`, as a run that reads it has them.
 fn as_read(ctx: &Ctx, scope: &ListScope, origin: &str, entries: Vec<Entry>) -> Ignores {
     let mut read = Ignores::default();
-    for e in entries {
-        read.issues
-            .entry(ignores::resolve(ctx, scope, &e.file))
-            .or_default()
-            .push(Ignored::new(&e, origin.to_owned()));
-    }
+    read.insert(ctx, scope, origin, entries);
     read
 }
 
@@ -341,6 +337,31 @@ mod tests {
                 numbered_now: false,
             }
         );
+    }
+
+    #[test]
+    fn a_newly_written_entry_hides_the_issue_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(
+            dir.path().join("work"),
+            Some(dir.path().join("home")),
+            None,
+            true,
+        );
+        let scope = ListScope::Global;
+        let e = Entry::new(
+            "~/a.md".into(),
+            Some("default/jargon".into()),
+            "Due  To".into(),
+        );
+        let read = as_read(&ctx, &scope, "ignores.toml", vec![e]);
+        let file = dir.path().join("home/a.md");
+        assert!(read.hides_issue("default/jargon", &ignores::key("due to"), &file));
+        assert!(!read.hides_issue(
+            "default/jargon",
+            &ignores::key("due to"),
+            &dir.path().join("work/a.md")
+        ));
     }
 
     #[test]

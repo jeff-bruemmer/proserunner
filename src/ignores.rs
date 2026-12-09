@@ -34,10 +34,10 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
 use crate::ctx::{self, Ctx, ListScope};
 use crate::error::{Error, Result};
-use crate::fsutil;
 use crate::prose;
 use crate::scan;
 use crate::settings;
+use crate::store;
 
 /// An ignore list's name, in the user config directory and in
 /// `.proserunner/`.
@@ -45,9 +45,6 @@ pub const FILE: &str = "ignores.toml";
 
 /// The only ignore-file format this version reads.
 pub const SCHEMA: u32 = 1;
-
-/// The lock file that serializes edits: see [`lock`].
-const LOCK: &str = ".lock";
 
 const NEW_FILE: &str = "\
 # Written by `proserunner ignore` and `--ignore-issues`. Comments you add
@@ -236,25 +233,13 @@ pub struct Store {
 /// if `f` changed it.
 pub fn edit<T>(ctx: &Ctx, scope: &ListScope, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
     let path = path(ctx, scope)?;
-    let _lock = lock(ctx, scope)?;
+    let _lock = store::lock(ctx, scope)?;
     let mut store = Store::open(&path, &ctx.display(&path))?;
     let out = f(&mut store)?;
     if store.changed {
-        fsutil::write_atomic(&store.path, &store.doc.to_string())?;
+        store::write(&store.path, &store.doc.to_string())?;
     }
     Ok(out)
-}
-
-/// Waits for the lock that serializes edits to `scope`'s settings. It's
-/// in the global config directory, so a project gets no lock file, unless
-/// that directory can't be written (a read-only home): then a project's
-/// edits lock in its own.
-pub(crate) fn lock(ctx: &Ctx, scope: &ListScope) -> Result<fsutil::Lock> {
-    let own = || fsutil::lock(&scope.dir(ctx)?.join(LOCK));
-    match (scope, &ctx.config_dir) {
-        (ListScope::Project(_), Some(dir)) => fsutil::lock(&dir.join(LOCK)).or_else(|_| own()),
-        _ => own(),
-    }
 }
 
 impl Store {
@@ -449,6 +434,41 @@ impl Ignored {
     }
 }
 
+impl Ignores {
+    /// Adds `entries`, from the list at `scope` shown as `origin`, to what
+    /// applies to a run.
+    pub fn insert(
+        &mut self,
+        ctx: &Ctx,
+        scope: &ListScope,
+        origin: &str,
+        entries: impl IntoIterator<Item = Entry>,
+    ) {
+        for entry in entries {
+            let path = resolve(ctx, scope, &entry.file);
+            self.insert_at(path, entry, origin);
+        }
+    }
+
+    /// Adds `entry`, filed under `path`, the absolute path it applies to,
+    /// from the list shown as `origin`.
+    #[doc(hidden)]
+    pub fn insert_at(&mut self, path: PathBuf, entry: Entry, origin: &str) {
+        self.issues
+            .entry(path)
+            .or_default()
+            .push(Ignored::new(&entry, origin.to_owned()));
+    }
+
+    /// Whether any ignore for `path` hides a match of `rule` with key `key`
+    /// (see [`key`]).
+    pub fn hides_issue(&self, rule: &str, key: &str, path: &Path) -> bool {
+        self.issues
+            .get(path)
+            .is_some_and(|entries| entries.iter().any(|e| e.hides(rule, key, || None)))
+    }
+}
+
 /// The lists of `scopes`, merged.
 pub fn load(ctx: &Ctx, scopes: &[ListScope]) -> Result<Ignores> {
     let mut ignores = Ignores::default();
@@ -460,13 +480,7 @@ pub fn load(ctx: &Ctx, scopes: &[ListScope]) -> Result<Ignores> {
         ignores
             .accept
             .extend(list.accept.iter().map(|a| (key(a), origin.clone())));
-        for e in list.issue {
-            ignores
-                .issues
-                .entry(resolve(ctx, scope, &e.file))
-                .or_default()
-                .push(Ignored::new(&e, origin.clone()));
-        }
+        ignores.insert(ctx, scope, &origin, list.issue);
     }
     Ok(ignores)
 }
@@ -518,6 +532,8 @@ pub fn parse_numbers(s: &str) -> Result<Vec<RangeInclusive<usize>>, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use super::*;
 
     fn ctx(dir: &Path) -> Ctx {
@@ -629,6 +645,33 @@ mod tests {
             let list = parse(&fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(list.issue.len(), after, "{text}");
         }
+    }
+
+    #[test]
+    fn a_written_entry_reads_back_to_the_same_ignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ctx(dir.path());
+        let scope = ListScope::Global;
+        let path = path(&ctx, &scope).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        edit(&ctx, &scope, |s| {
+            assert!(s.add_accept("Utilize"));
+            assert!(s.add_issue(entry("~/a.md", "Leverage")));
+            Ok(())
+        })
+        .unwrap();
+
+        let ignores = load(&ctx, slice::from_ref(&scope)).unwrap();
+        assert!(ignores.accept.contains_key(&key("utilize")));
+        let file = dir.path().join("home/a.md");
+        assert!(ignores.hides_issue("default/jargon", &key("leverage"), &file));
+        assert!(!ignores.hides_issue("default/other", &key("leverage"), &file));
+        assert!(!ignores.hides_issue(
+            "default/jargon",
+            &key("leverage"),
+            &dir.path().join("home/b.md")
+        ));
     }
 
     #[test]
