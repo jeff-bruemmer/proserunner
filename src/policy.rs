@@ -384,13 +384,14 @@ impl Policy {
     ///
     /// `extra` holds ignores this run has just written, which apply after
     /// config and the loaded lists. [`Policy::set_only`] limits what it
-    /// keeps.
+    /// keeps. `index` places an issue for an ignore that gives a line.
     pub fn apply(
         &self,
         path: Option<&Path>,
         source: &str,
         linted: Linted,
         extra: &Ignores,
+        index: &LineIndex,
     ) -> Result<Applied, ControlError> {
         let control = Control::try_new(&linted.directives, source, |id| self.ids.find(id))?;
         let here: Vec<&Scoped> = match path {
@@ -412,13 +413,6 @@ impl Policy {
             extra,
             extra_ignored,
         };
-        let lines = ignored
-            .loaded
-            .iter()
-            .chain(ignored.extra_ignored)
-            .any(|g| g.line.is_some())
-            .then(|| LineIndex::new(source));
-
         let exhausted: Vec<Exhausted> = linted
             .exhausted
             .into_iter()
@@ -434,11 +428,7 @@ impl Policy {
             if !self.keeps(issue.rule) {
                 continue;
             }
-            let line = || {
-                lines
-                    .as_ref()
-                    .map(|l| l.position(source, issue.span.start).line)
-            };
+            let line = || Some(index.position(source, issue.span.start).line);
             let setting = self.setting_here(&here, issue.rule);
             let hidden_by = self.hidden_by(&issue, setting, &control, &here, &ignored, &line);
             if hidden_by.is_some() && !self.keep_suppressed {
@@ -591,7 +581,13 @@ mod tests {
     fn found(rules: &RuleSet, policy: &Policy, path: &str, source: &str) -> Vec<(String, Level)> {
         let linted = lint::document(rules, Format::Markdown, source, Options::default());
         policy
-            .apply(Some(Path::new(path)), source, linted, &Ignores::default())
+            .apply(
+                Some(Path::new(path)),
+                source,
+                linted,
+                &Ignores::default(),
+                &LineIndex::new(source),
+            )
             .unwrap()
             .issues
             .into_iter()
@@ -801,6 +797,7 @@ mod tests {
                     source,
                     linted,
                     &Ignores::default(),
+                    &LineIndex::new(source),
                 )
                 .unwrap();
             assert!(applied.issues.is_empty());
@@ -852,7 +849,15 @@ mod tests {
         .unwrap();
         p.set_keep_suppressed(true);
         let linted = lint::document(&r, Format::Markdown, TEXT, Options::default());
-        let applied = p.apply(None, TEXT, linted, &Ignores::default()).unwrap();
+        let applied = p
+            .apply(
+                None,
+                TEXT,
+                linted,
+                &Ignores::default(),
+                &LineIndex::new(TEXT),
+            )
+            .unwrap();
         let hidden: Vec<(&str, Level)> = applied
             .suppressed
             .iter()
@@ -909,7 +914,14 @@ mod tests {
         let (r, mut p) = policy("schema = 1\naccept = [\"leverage\"]", Ignores::default()).unwrap();
         let apply = |p: &Policy, path: &str, extra: &Ignores| {
             let linted = lint::document(&r, Format::Markdown, TEXT, Options::default());
-            p.apply(Some(Path::new(path)), TEXT, linted, extra).unwrap()
+            p.apply(
+                Some(Path::new(path)),
+                TEXT,
+                linted,
+                extra,
+                &LineIndex::new(TEXT),
+            )
+            .unwrap()
         };
         let matched = |issues: &[Issue]| -> Vec<String> {
             issues.iter().map(|i| i.matched.clone()).collect()
@@ -984,7 +996,14 @@ mod tests {
                     at: 0,
                 },
             ];
-            p.apply(None, TEXT, linted, &Ignores::default()).unwrap()
+            p.apply(
+                None,
+                TEXT,
+                linted,
+                &Ignores::default(),
+                &LineIndex::new(TEXT),
+            )
+            .unwrap()
         };
 
         let all = apply(&p);
@@ -1053,7 +1072,7 @@ mod tests {
         let lines: Vec<usize> = {
             let index = LineIndex::new(source);
             let linted = lint::document(&r, Format::Markdown, source, Options::default());
-            p.apply(None, source, linted, &Ignores::default())
+            p.apply(None, source, linted, &Ignores::default(), &index)
                 .unwrap()
                 .issues
                 .iter()
@@ -1076,7 +1095,13 @@ mod tests {
                 at,
             }];
             policy
-                .apply(None, source, linted, &Ignores::default())
+                .apply(
+                    None,
+                    source,
+                    linted,
+                    &Ignores::default(),
+                    &LineIndex::new(source),
+                )
                 .unwrap()
                 .exhausted
                 .len()
@@ -1101,7 +1126,13 @@ mod tests {
         .unwrap();
         let apply = |source: &str| {
             let linted = lint::document(&r, Format::Markdown, source, Options::default());
-            p.apply(None, source, linted, &Ignores::default())
+            p.apply(
+                None,
+                source,
+                linted,
+                &Ignores::default(),
+                &LineIndex::new(source),
+            )
         };
         let e = apply("<!-- proserunner-disable default/jargn -->").unwrap_err();
         assert_eq!(
@@ -1152,7 +1183,13 @@ mod tests {
         let linted = lint::document(&rules, Format::Markdown, source, Options::default());
         assert_eq!(
             policy
-                .apply(None, source, linted, &Ignores::default())
+                .apply(
+                    None,
+                    source,
+                    linted,
+                    &Ignores::default(),
+                    &LineIndex::new(source)
+                )
                 .unwrap()
                 .issues
                 .len(),
@@ -1163,7 +1200,13 @@ mod tests {
         let linted = lint::document(&rules, Format::Markdown, source, Options::default());
         assert!(
             policy
-                .apply(None, source, linted, &Ignores::default())
+                .apply(
+                    None,
+                    source,
+                    linted,
+                    &Ignores::default(),
+                    &LineIndex::new(source)
+                )
                 .is_err()
         );
     }

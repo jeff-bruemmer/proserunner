@@ -27,18 +27,28 @@ pub struct Document {
     /// [`Policy::set_keep_suppressed`](crate::policy::Policy::set_keep_suppressed)).
     /// Empty from [`Document::new`].
     pub suppressed: Vec<Suppressed>,
+    /// The source's line starts, for placing offsets in it.
+    index: LineIndex,
 }
 
 impl Document {
     /// A checked document; see the fields for each part.
     pub fn new(display: String, path: Option<PathBuf>, source: String, issues: Vec<Issue>) -> Self {
+        let index = LineIndex::new(&source);
         Document {
             display,
             path,
             source,
             issues,
             suppressed: Vec::new(),
+            index,
         }
+    }
+
+    /// The source's line starts.
+    #[must_use]
+    pub fn index(&self) -> &LineIndex {
+        &self.index
     }
 }
 
@@ -250,7 +260,6 @@ pub fn numbered<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Vec<Number
 /// source.
 struct Numbering<'a> {
     document: &'a Document,
-    index: LineIndex,
     issues: Vec<(usize, &'a Issue)>,
 }
 
@@ -261,7 +270,6 @@ fn numbering<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Vec<Numbering
     in_order(documents)
         .into_iter()
         .map(|document| {
-            let index = LineIndex::new(&document.source);
             let issues = document
                 .issues
                 .iter()
@@ -271,11 +279,7 @@ fn numbering<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Vec<Numbering
                     (count, issue)
                 })
                 .collect();
-            Numbering {
-                document,
-                index,
-                issues,
-            }
+            Numbering { document, issues }
         })
         .collect()
 }
@@ -298,14 +302,14 @@ pub fn build<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Report<'a> {
         let doc = group.document;
         files.push(doc);
         for (number, issue) in group.issues {
-            if let Some(mut r) = reported(rules, doc, &group.index, issue) {
+            if let Some(mut r) = reported(rules, doc, doc.index(), issue) {
                 r.number = number;
                 issues.push(r);
             }
         }
         for s in &doc.suppressed {
-            if let Some(mut r) = reported(rules, doc, &group.index, &s.issue) {
-                let reason = reason(&s.why, doc, &group.index);
+            if let Some(mut r) = reported(rules, doc, doc.index(), &s.issue) {
+                let reason = reason(&s.why, doc, doc.index());
                 r.hidden = Some(Hidden {
                     why: &s.why,
                     reason,
@@ -426,18 +430,13 @@ mod tests {
         let hidden = issues.pop().unwrap();
         // Neither entry point numbers an issue whose rule isn't in `rules`.
         issues[0].rule = RuleIndex::new(rules.len());
-        let document = Document {
-            display: "a.md".into(),
-            path: None,
-            source: source.into(),
-            issues,
-            suppressed: vec![Suppressed {
-                issue: hidden,
-                why: Suppression::Off {
-                    origin: "config".into(),
-                },
-            }],
-        };
+        let mut document = Document::new("a.md".into(), None, source.into(), issues);
+        document.suppressed = vec![Suppressed {
+            issue: hidden,
+            why: Suppression::Off {
+                origin: "config".into(),
+            },
+        }];
         let documents = [document];
         let numbered: Vec<(usize, &str, &str)> = super::numbered(&rules, &documents)
             .iter()
@@ -458,6 +457,17 @@ mod tests {
         assert_eq!(numbered, built);
         assert_eq!(numbered.first().map(|n| n.0), Some(1));
         assert_eq!(report.suppressed.len(), 1);
+    }
+
+    #[test]
+    fn a_document_carries_its_line_index() {
+        let src = "first\nnaïve test\n";
+        let document = Document::new("a.md".into(), None, src.into(), Vec::new());
+        let at = |offset| {
+            let Position { line, column } = document.index().position(&document.source, offset);
+            (line, column)
+        };
+        assert_eq!(at(src.find("test").unwrap()), (2, 7));
     }
 
     #[test]
