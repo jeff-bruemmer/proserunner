@@ -39,7 +39,13 @@
 //! let checker = Checker::new(&rules, &policy, &settings);
 //!
 //! let source = "We utilize the the tools.\n";
-//! let checked = checker.check("notes.md".into(), None, Format::Markdown, source.into())?;
+//! let checked = checker.check(
+//!     "notes.md".into(),
+//!     None,
+//!     Format::Markdown,
+//!     source.into(),
+//!     &Ignores::default(),
+//! )?;
 //! let documents = [checked.document];
 //! let report = report::build(&rules, &documents);
 //!
@@ -66,6 +72,7 @@
 //!
 //! use proserunner::check::{Checker, RunSettings};
 //! use proserunner::ctx::Ctx;
+//! use proserunner::ignores::Ignores;
 //! use proserunner::scan::Format;
 //! use proserunner::workspace::{UseIgnores, Workspace};
 //!
@@ -85,7 +92,13 @@
 //!
 //! let source = "We utilize the the tools.\n";
 //! let path = root.join("a.md");
-//! let checked = checker.check("a.md".into(), Some(path), Format::Markdown, source.into())?;
+//! let checked = checker.check(
+//!     "a.md".into(),
+//!     Some(path),
+//!     Format::Markdown,
+//!     source.into(),
+//!     &Ignores::default(),
+//! )?;
 //! let matched: Vec<&str> = checked.document.issues.iter().map(|i| i.matched.as_str()).collect();
 //! assert_eq!(matched, ["the the"]);
 //! # Ok(())

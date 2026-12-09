@@ -11,7 +11,7 @@ use proserunner::check::{Checked, Checker, RunSettings};
 use proserunner::config;
 use proserunner::ctx::Ctx;
 use proserunner::format::Output;
-use proserunner::ignores;
+use proserunner::ignores::{self, Ignores};
 use proserunner::report::{self, Report};
 use proserunner::rules::{Level, RuleIndex, RuleSet};
 use proserunner::scan::Format;
@@ -78,6 +78,7 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     settings.quoted_text = cli::switch(args.quoted_text, args.no_quoted_text, settings.quoted_text);
     settings.code_blocks = cli::switch(args.code_blocks, args.no_code_blocks, settings.code_blocks);
     settings.only = only;
+    workspace.policy.set_only(settings.only.clone());
 
     let excluded = |p: &Path| config.exclude.is_match(&ctx.absolute(p));
     let format_of = |p: &Path| config.format_of(&ctx.absolute(p));
@@ -107,13 +108,15 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         .map(|input| lint.read(input))
         .collect::<Result<_>>()?;
     let mut documents = Vec::with_capacity(read.len());
+    let mut formats = Vec::with_capacity(read.len());
     for r in read {
         match r {
-            Read::Linted(checked) => {
+            Read::Linted(checked, format) => {
                 for w in &checked.warnings {
                     console::warn(w);
                 }
                 documents.push(checked.document);
+                formats.push(format);
             }
             Read::Skipped(why) => console::warn(&why),
         }
@@ -131,8 +134,25 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
             last_run::shown(&workspace.rules, &documents),
             settings.only.as_ref(),
         )?;
-        for document in &mut documents {
-            workspace.policy.hide(document, &just_ignored);
+        // Check again with the ignores this run wrote, so one pass of the
+        // policy hides them as the next run will.
+        for (document, format) in documents.iter_mut().zip(&formats) {
+            let affected = !just_ignored.accept.is_empty()
+                || document
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| just_ignored.issues.contains_key(p));
+            if !affected {
+                continue;
+            }
+            let checked = lint.checker.check(
+                document.display.clone(),
+                document.path.clone(),
+                *format,
+                document.source.clone(),
+                &just_ignored,
+            )?;
+            *document = checked.document;
         }
     }
 
@@ -331,7 +351,7 @@ fn stdin_as(ctx: &Ctx, args: &CheckArgs, format_of: FormatOf<'_>) -> Result<Stdi
 
 /// A file read and checked, or skipped with the reason.
 enum Read {
-    Linted(Checked),
+    Linted(Checked, Format),
     Skipped(String),
 }
 
@@ -397,7 +417,7 @@ impl Lint<'_> {
             }
         };
         self.checker
-            .check(display, path, format, source)
-            .map(Read::Linted)
+            .check(display, path, format, source, &Ignores::default())
+            .map(|checked| Read::Linted(checked, format))
     }
 }
