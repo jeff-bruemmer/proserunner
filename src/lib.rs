@@ -116,6 +116,7 @@ pub mod report;
 pub mod rules;
 pub mod scan;
 mod settings;
+mod store;
 mod typo;
 pub mod walk;
 pub mod workspace;
