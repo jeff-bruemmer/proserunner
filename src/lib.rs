@@ -125,6 +125,7 @@ pub mod lint;
 pub mod migrate;
 pub mod policy;
 pub mod prose;
+pub mod reading;
 pub mod report;
 pub mod rules;
 pub mod scan;
