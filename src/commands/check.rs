@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use proserunner::check::{Checked, Checker, RunSettings};
+use proserunner::check::{Checked, Checker, RunSettings, Warning};
 use proserunner::config;
 use proserunner::ctx::Ctx;
 use proserunner::format::Output;
@@ -113,7 +113,7 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         match r {
             Read::Linted(checked, format) => {
                 for w in &checked.warnings {
-                    console::warn(w);
+                    console::warn(&warning_text(w));
                 }
                 documents.push(checked.document);
                 formats.push(format);
@@ -185,6 +185,19 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
 
 /// The output formats that show hidden issues.
 const SHOWS_SUPPRESSED: [Output; 3] = [Output::Group, Output::Plain, Output::Json];
+
+/// `w` as one line, saying where its pattern gave up and how many other
+/// blocks it did too.
+fn warning_text(w: &Warning) -> String {
+    let others = match w.others {
+        0 => String::new(),
+        n => format!(" and {}", english::count(n, "other block")),
+    };
+    format!(
+        "{}:{}:{}: `{}` gave up on the pattern `{}` in this block{others} (too much backtracking), so it may have missed issues there",
+        w.display, w.position.line, w.position.column, w.rule, w.pattern
+    )
+}
 
 /// The rules whose issues `--rule` keeps, or `None` to keep every rule's.
 /// Each is an id, a name only one rule has, or `source/*`.

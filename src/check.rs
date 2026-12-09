@@ -9,12 +9,11 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::config::Config;
-use crate::english;
 use crate::error::{Error, Result};
 use crate::ignores::Ignores;
 use crate::lint::{self, Exhausted};
 use crate::policy::Policy;
-use crate::report::{Document, LineIndex, Position};
+use crate::report::{Document, Position};
 use crate::rules::{RuleIndex, RuleSet};
 use crate::scan::{Format, Mask, Options};
 
@@ -59,6 +58,22 @@ pub struct Checker<'run> {
     front_matter: Vec<&'run str>,
 }
 
+/// A pattern that gave up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Warning {
+    /// The document's path as shown.
+    pub display: String,
+    /// The rule whose pattern gave up.
+    pub rule: String,
+    /// The pattern as written.
+    pub pattern: String,
+    /// Where the first block where it gave up starts.
+    pub position: Position,
+    /// How many other blocks it gave up in.
+    pub others: usize,
+}
+
 /// A document checked, and what to warn about.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -66,8 +81,8 @@ pub struct Checked {
     /// The document, with the issues the policy kept, and those it hid
     /// when the policy keeps them.
     pub document: Document,
-    /// One for each pattern that gave up, with `display:line:col`.
-    pub warnings: Vec<String>,
+    /// One for each pattern that gave up.
+    pub warnings: Vec<Warning>,
 }
 
 impl<'run> Checker<'run> {
@@ -104,18 +119,25 @@ impl<'run> Checker<'run> {
         };
 
         let linted = lint::document(self.rules, format, &source, options);
+        let mut document = Document::new(display, path, source, Vec::new());
         let applied = self
             .policy
-            .apply(path.as_deref(), &source, linted, extra)
+            .apply(
+                document.path.as_deref(),
+                &document.source,
+                linted,
+                extra,
+                document.index(),
+            )
             .map_err(|e| {
-                let at = LineIndex::new(&source).position(&source, e.at);
+                let at = document.index().position(&document.source, e.at);
                 Error::Control {
-                    origin: format!("{display}:{}:{}", at.line, at.column),
+                    origin: format!("{}:{}:{}", document.display, at.line, at.column),
                     message: e.message,
                 }
             })?;
-        let warnings = exhausted_warnings(self.rules, &display, &source, &applied.exhausted);
-        let mut document = Document::new(display, path, source, applied.issues);
+        let warnings = exhausted_warnings(self.rules, &document, &applied.exhausted);
+        document.issues = applied.issues;
         document.suppressed = applied.suppressed;
         Ok(Checked { document, warnings })
     }
@@ -125,10 +147,9 @@ impl<'run> Checker<'run> {
 /// block where it did.
 fn exhausted_warnings(
     rules: &RuleSet,
-    display: &str,
-    source: &str,
+    document: &Document,
     exhausted: &[Exhausted],
-) -> Vec<String> {
+) -> Vec<Warning> {
     if exhausted.is_empty() {
         return Vec::new();
     }
@@ -148,7 +169,6 @@ fn exhausted_warnings(
             None => patterns.push((e, 0)),
         }
     }
-    let lines = LineIndex::new(source);
     let mut warnings = Vec::with_capacity(patterns.len());
     for (e, more) in patterns {
         let Some(rule) = rules.get(e.rule) else {
@@ -157,15 +177,13 @@ fn exhausted_warnings(
         let Some(pattern) = rule.pattern(e.entry, e.tag) else {
             continue;
         };
-        let Position { line, column, .. } = lines.position(source, e.at);
-        let others = match more {
-            0 => String::new(),
-            n => format!(" and {}", english::count(n, "other block")),
-        };
-        warnings.push(format!(
-            "{display}:{line}:{column}: `{}` gave up on the pattern `{pattern}` in this block{others} (too much backtracking), so it may have missed issues there",
-            rule.id
-        ));
+        warnings.push(Warning {
+            display: document.display.clone(),
+            rule: rule.id.clone(),
+            pattern: pattern.into_owned(),
+            position: document.index().position(&document.source, e.at),
+            others: more,
+        });
     }
     warnings
 }
@@ -322,9 +340,13 @@ mod tests {
         let checked = check(&config, &settings, &source).unwrap();
         assert_eq!(
             checked.warnings,
-            [
-                "doc.md:3:1: `mine/slow` gave up on the pattern `(a|aa)+\\1b` in this block and 1 other block (too much backtracking), so it may have missed issues there"
-            ]
+            [Warning {
+                display: "doc.md".into(),
+                rule: "mine/slow".into(),
+                pattern: "(a|aa)+\\1b".into(),
+                position: Position { line: 3, column: 1 },
+                others: 1,
+            }]
         );
     }
 }
