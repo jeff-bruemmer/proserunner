@@ -41,20 +41,79 @@ pub enum UseIgnores {
     No,
 }
 
-/// A list that `inherit = false` leaves out of runs here, so ignores
-/// written there would never apply.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The command or flag that writes an ignore list, so a refusal names what
+/// people typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct LeftOut {
-    /// The list.
-    pub scope: ListScope,
+pub enum Writer {
+    /// `ignore add`.
+    Add,
+    /// `ignore remove`.
+    Remove,
+    /// `ignore clear`.
+    Clear,
+    /// `ignore audit`.
+    Audit,
+    /// `ignore clean`.
+    Clean,
+    /// `--ignore-issues`.
+    Issues,
+    /// `--ignore-all`.
+    All,
+}
+
+impl Writer {
+    /// Whether naming a list outright writes to it, even where
+    /// `inherit = false` leaves it out. The `ignore` commands let people
+    /// choose a list; `--ignore-issues` and `--ignore-all` do not.
+    fn names_scope(self) -> bool {
+        !matches!(self, Writer::Issues | Writer::All)
+    }
+
+    /// What an error calls it.
+    fn label(self) -> &'static str {
+        match self {
+            Writer::Add => "ignore add",
+            Writer::Remove => "ignore remove",
+            Writer::Clear => "ignore clear",
+            Writer::Audit => "ignore audit",
+            Writer::Clean => "ignore clean",
+            Writer::Issues => "--ignore-issues",
+            Writer::All => "--ignore-all",
+        }
+    }
+
+    /// Why `scope` can't be written, naming this writer.
+    fn refusal(self, settings: &Settings, scope: &ListScope) -> String {
+        let list = list_name(scope);
+        if matches!(self, Writer::Issues | Writer::All) {
+            return format!(
+                "{}: config sets `inherit = false`, which leaves {list} out of this run, so ignores there would never apply",
+                self.label()
+            );
+        }
+        let origin = settings.explicit.as_deref().map_or_else(
+            || "config here".to_owned(),
+            |file| file.display().to_string(),
+        );
+        if self == Writer::Add {
+            return format!(
+                "{origin} sets `inherit = false`, which leaves {list} out of runs with it, so ignores there wouldn't apply; pass --{} to add them anyway",
+                scope.name()
+            );
+        }
+        format!(
+            "{}: {origin} sets `inherit = false`, which leaves {list} out of runs here, so ignores there wouldn't apply; pass --{} to write there anyway",
+            self.label(),
+            scope.name()
+        )
+    }
 }
 
 /// The list `choice` names, with `project` the project found above the
 /// checked files or the working directory, never the working directory
 /// itself. `--project` outside a project is an error. It doesn't read
-/// config, so it never says a list is left out: see
-/// [`Settings::writable_scope`].
+/// config, so it never says a list is left out: see [`Settings::target`].
 pub fn chosen_scope(project: Option<&Path>, choice: ScopeChoice) -> Result<ListScope> {
     match (choice, project) {
         (ScopeChoice::Global, _) => Ok(ListScope::Global),
@@ -133,17 +192,23 @@ impl Settings {
         Ok(lists)
     }
 
-    /// The list to write ignores to, as [`chosen_scope`] finds it. The
-    /// inner error is a list that `inherit = false` leaves out of runs
-    /// here; each command says so in its own words.
-    pub fn writable_scope(&self, choice: ScopeChoice) -> Result<Result<ListScope, LeftOut>> {
+    /// The ignore list to write, as [`chosen_scope`] finds it. A list
+    /// that `inherit = false` leaves out of runs here is an error that
+    /// names `writer`, unless `writer` chooses the list by name.
+    pub fn target(&self, choice: ScopeChoice, writer: Writer) -> Result<ListScope> {
         let scope = chosen_scope(self.project.as_deref(), choice)?;
-        Ok(if self.config.inherited.includes(&scope) {
+        let named = writer.names_scope() && choice != ScopeChoice::Default;
+        if named || self.config.inherited.includes(&scope) {
             Ok(scope)
         } else {
-            Err(LeftOut { scope })
-        })
+            Err(Error::Usage(writer.refusal(self, &scope)))
+        }
     }
+}
+
+/// What messages call an ignore list.
+fn list_name(scope: &ListScope) -> String {
+    format!("the {} ignore list", scope.name())
 }
 
 /// What a command that checks loads: [`Settings`], the rules, and the
@@ -429,12 +494,12 @@ mod tests {
         let s = t.settings(None);
         assert_eq!(s.applied_scopes(&t.ctx), [ListScope::Global, t.project()]);
         assert_eq!(
-            s.writable_scope(ScopeChoice::Default).unwrap(),
-            Ok(t.project())
+            s.target(ScopeChoice::Default, Writer::Add).unwrap(),
+            t.project()
         );
         assert_eq!(
-            s.writable_scope(ScopeChoice::Global).unwrap(),
-            Ok(ListScope::Global)
+            s.target(ScopeChoice::Global, Writer::Add).unwrap(),
+            ListScope::Global
         );
     }
 
@@ -445,14 +510,14 @@ mod tests {
         let s = t.settings(None);
         assert_eq!(s.applied_scopes(&t.ctx), [t.project()]);
         assert_eq!(
-            s.writable_scope(ScopeChoice::Default).unwrap(),
-            Ok(t.project())
+            s.target(ScopeChoice::Default, Writer::Add).unwrap(),
+            t.project()
         );
         assert_eq!(
-            s.writable_scope(ScopeChoice::Global).unwrap(),
-            Err(LeftOut {
-                scope: ListScope::Global
-            })
+            s.target(ScopeChoice::Global, Writer::Issues)
+                .unwrap_err()
+                .to_string(),
+            "--ignore-issues: config sets `inherit = false`, which leaves the global ignore list out of this run, so ignores there would never apply"
         );
     }
 
@@ -464,8 +529,13 @@ mod tests {
         let s = t.settings(Some(&strict));
         assert!(s.applied_scopes(&t.ctx).is_empty());
         assert_eq!(
-            s.writable_scope(ScopeChoice::Default).unwrap(),
-            Err(LeftOut { scope: t.project() })
+            s.target(ScopeChoice::Default, Writer::Remove)
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "ignore remove: {} sets `inherit = false`, which leaves the project ignore list out of runs here, so ignores there wouldn't apply; pass --project to write there anyway",
+                strict.display()
+            )
         );
     }
 
@@ -474,10 +544,10 @@ mod tests {
         let t = Temp::new();
         let s = t.settings(None);
         assert!(s.project.is_none());
-        assert!(s.writable_scope(ScopeChoice::Project).is_err());
+        assert!(s.target(ScopeChoice::Project, Writer::Add).is_err());
         assert_eq!(
-            s.writable_scope(ScopeChoice::Default).unwrap(),
-            Ok(ListScope::Global)
+            s.target(ScopeChoice::Default, Writer::Add).unwrap(),
+            ListScope::Global
         );
     }
 
