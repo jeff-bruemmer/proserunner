@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use crate::config::Config;
 use crate::english;
 use crate::error::{Error, Result};
+use crate::ignores::Ignores;
 use crate::lint::{self, Exhausted};
 use crate::policy::Policy;
 use crate::report::{Document, LineIndex, Position};
@@ -45,11 +46,6 @@ impl RunSettings {
             front_matter: config.front_matter.value.clone(),
             only: None,
         })
-    }
-
-    /// Whether the run keeps `rule`'s issues.
-    fn keeps(&self, rule: RuleIndex) -> bool {
-        self.only.as_ref().is_none_or(|only| only.contains(&rule))
     }
 }
 
@@ -87,15 +83,17 @@ impl<'run> Checker<'run> {
 
     /// Scans, lints and applies the policy to one document. `display` is
     /// its path as shown, and `path` is absolute, so config and ignores
-    /// for it apply; `None` for standard input. An inline control comment
-    /// that names an unknown rule is an [`Error::Control`] at
-    /// `display:line:col`.
+    /// for it apply; `None` for standard input. `extra` holds ignores this
+    /// run has just written, which apply after every setting it started
+    /// with. An inline control comment that names an unknown rule is an
+    /// [`Error::Control`] at `display:line:col`.
     pub fn check(
         &self,
         display: String,
         path: Option<PathBuf>,
         format: Format,
         source: String,
+        extra: &Ignores,
     ) -> Result<Checked> {
         let settings = self.settings;
         let options = Options {
@@ -106,9 +104,9 @@ impl<'run> Checker<'run> {
         };
 
         let linted = lint::document(self.rules, format, &source, options);
-        let mut applied = self
+        let applied = self
             .policy
-            .apply(path.as_deref(), &source, linted)
+            .apply(path.as_deref(), &source, linted, extra)
             .map_err(|e| {
                 let at = LineIndex::new(&source).position(&source, e.at);
                 Error::Control {
@@ -116,11 +114,6 @@ impl<'run> Checker<'run> {
                     message: e.message,
                 }
             })?;
-        if settings.only.is_some() {
-            applied.issues.retain(|i| settings.keeps(i.rule));
-            applied.exhausted.retain(|e| settings.keeps(e.rule));
-            applied.suppressed.retain(|s| settings.keeps(s.issue.rule));
-        }
         let warnings = exhausted_warnings(self.rules, &display, &source, &applied.exhausted);
         let mut document = Document::new(display, path, source, applied.issues);
         document.suppressed = applied.suppressed;
@@ -214,12 +207,14 @@ mod tests {
     fn check(config: &Config, settings: &RunSettings, source: &str) -> Result<Checked> {
         let rules = rules();
         let mut policy = Policy::try_new(config, &rules, Ignores::default())?;
+        policy.set_only(settings.only.clone());
         policy.set_keep_suppressed(true);
         Checker::new(&rules, &policy, settings).check(
             "doc.md".into(),
             Some("/p/doc.md".into()),
             Format::Markdown,
             source.into(),
+            &Ignores::default(),
         )
     }
 
