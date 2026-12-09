@@ -293,7 +293,7 @@ impl Workspace {
         id: &str,
         level: Setting,
     ) -> Result<LevelChange> {
-        let changed = config::set_rule_level(ctx, scope, id, level)?;
+        let changed = config::edit::write(ctx, scope, id, level)?;
         let settings = &self.settings;
         let config = config::load(
             ctx,
