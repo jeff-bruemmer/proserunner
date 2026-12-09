@@ -20,12 +20,14 @@
 //!
 //! Every value remembers the file it came from, for `proserunner config`.
 
+pub mod edit;
+pub mod render;
+
 #[cfg(test)]
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::fmt::{self, Display, Formatter, Write as _};
+use std::fmt::{self, Formatter};
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
@@ -35,7 +37,6 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
-use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::ctx::{self, Ctx, ListScope, PROJECT_DIR};
 use crate::english;
@@ -45,7 +46,6 @@ use crate::prose;
 use crate::rules::{self, DEFAULT_SOURCE, Level};
 use crate::scan::{self, Format};
 use crate::settings::{self, Problems};
-use crate::store;
 use crate::typo;
 
 /// The only config format this version reads.
@@ -203,12 +203,6 @@ impl Setting {
     }
 }
 
-impl Display for Setting {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.pad(self.as_str())
-    }
-}
-
 /// One `rules` entry: `"default"`, a directory, or a table with `path`
 /// and `prefix` to choose the id prefix (by default the directory name).
 #[derive(Debug, Clone, PartialEq)]
@@ -336,6 +330,17 @@ pub fn parse(text: &str) -> Result<ConfigFile, String> {
     let file: ConfigFile = settings::parse(text)?;
     settings::check_schema(file.schema, SCHEMA)?;
     Ok(file)
+}
+
+/// An error unless every part of `key`'s dotted path has a name.
+fn front_matter_key(key: &str) -> Result<(), String> {
+    if key.split('.').any(str::is_empty) {
+        Err(format!(
+            "invalid front-matter key `{key}`: name each key on its path, as in `params.summary`"
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1145,279 +1150,6 @@ fn globs(ctx: &Ctx, base: &Path, pattern: &str) -> Result<Vec<(String, bool)>, S
     Ok(out)
 }
 
-// ---------------------------------------------------------------------
-// Writing.
-
-/// What a config file that `set_rule_level` makes starts with.
-const NEW_FILE: &str = "\
-# proserunner config. 'proserunner config' shows the merged config, and
-# 'proserunner guide config' every setting.
-schema = 1
-";
-
-/// Sets `[rule."ID"] level` in `scope`'s config file: the user config, or
-/// a project's. `id` is a rule's id or a `source/*` pattern. A file that
-/// doesn't exist yet is made; one that does keeps its comments and
-/// layout, and is never written if it doesn't parse, before or after.
-/// Returns whether the file changed.
-pub fn set_rule_level(ctx: &Ctx, scope: &ListScope, id: &str, level: Setting) -> Result<bool> {
-    let dir = scope.dir(ctx)?;
-    let path = dir.join(FILE);
-    let origin = ctx.display(&path);
-    let _lock = store::lock(ctx, scope)?;
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => NEW_FILE.to_owned(),
-        Err(e) => return Err(Error::io(&path, e)),
-    };
-    let written = parse(&text).map_err(|m| Error::config(&origin, m))?;
-    if written.rule.get(id).and_then(|t| t.level) == Some(level) {
-        return Ok(false);
-    }
-    let mut doc = text
-        .parse::<DocumentMut>()
-        .map_err(|e| Error::config(&origin, e.to_string().trim_end().to_owned()))?;
-    // A new table goes at the very end. Comments there, such as the
-    // examples `init` writes, would otherwise follow it, and a key
-    // uncommented there would land in it.
-    let trailing = doc.trailing().as_str().unwrap_or("").trim_end().to_owned();
-    let not_a_table = |key: &str| Error::config(&origin, format!("`{key}` isn't a table"));
-    let rules = doc
-        .entry("rule")
-        .or_insert_with(|| {
-            // `[rule."…"]` headers, with no `[rule]` of its own.
-            let mut t = Table::new();
-            t.set_implicit(true);
-            Item::Table(t)
-        })
-        .as_table_like_mut()
-        .ok_or_else(|| not_a_table("rule"))?;
-    let moved = rules.get(id).is_none() && !trailing.is_empty();
-    let item = rules.entry(id).or_insert_with(|| {
-        let mut table = Table::new();
-        if moved {
-            table.decor_mut().set_prefix(format!("{trailing}\n\n"));
-        }
-        Item::Table(table)
-    });
-    // An inline table is laid out afresh, or its new key comes out as
-    // `["x"] , level = …`.
-    let inline = item.is_inline_table();
-    let table = item
-        .as_table_like_mut()
-        .ok_or_else(|| not_a_table(&format!("rule.{}", settings::quote(id))))?;
-    match table.get_mut("level") {
-        // In place, so the key's spacing and a comment after the value
-        // stay.
-        Some(Item::Value(old)) => {
-            let decor = old.decor().clone();
-            *old = Value::from(level.as_str());
-            *old.decor_mut() = decor;
-        }
-        _ => {
-            table.insert("level", toml_edit::value(level.as_str()));
-        }
-    }
-    if inline {
-        table.fmt();
-    }
-    if moved {
-        doc.set_trailing("");
-    }
-    let edited = doc.to_string();
-    parse(&edited).map_err(|m| Error::config(&origin, m))?;
-    fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-    store::write(&path, &edited)?;
-    Ok(true)
-}
-
-// ---------------------------------------------------------------------
-// Showing the merged config.
-
-impl Config {
-    /// The effective config as TOML, each value commented with the file it
-    /// came from.
-    #[must_use]
-    pub fn render(&self, ctx: &Ctx) -> String {
-        let mut out = String::new();
-        if self.files.is_empty() {
-            out.push_str("# No config files; every value is a built-in default.\n");
-        } else {
-            let _ = writeln!(out, "# Merged from: {}", self.files.join(", "));
-        }
-        if !self.inherited.global || !self.inherited.project {
-            out.push_str("# inherit = false: lower layers and their ignores are left out.\n");
-        }
-        out.push_str("schema = 1\n");
-
-        let rules: Vec<String> = self
-            .rules
-            .value
-            .iter()
-            .map(|d| match d {
-                RuleDir::Builtin => settings::quote(DEFAULT_SOURCE),
-                RuleDir::Dir { path, prefix } => format!(
-                    "{{ path = {}, prefix = {} }}",
-                    settings::quote(&ctx.display(path)),
-                    settings::quote(prefix)
-                ),
-            })
-            .collect();
-        line(
-            &mut out,
-            "rules",
-            &format!("[{}]", rules.join(", ")),
-            &self.rules.origin,
-        );
-        line(
-            &mut out,
-            "fail-on",
-            &settings::quote(self.fail_on.value.as_str()),
-            &self.fail_on.origin,
-        );
-        list(&mut out, "accept", &self.accept);
-        list(&mut out, "mask", &self.mask);
-
-        out.push_str("\n[check]\n");
-        list(&mut out, "exclude", &self.exclude.written);
-        line(
-            &mut out,
-            "quoted-text",
-            &self.quoted_text.value.to_string(),
-            &self.quoted_text.origin,
-        );
-        line(
-            &mut out,
-            "code-blocks",
-            &self.code_blocks.value.to_string(),
-            &self.code_blocks.origin,
-        );
-        let keys: Vec<String> = self
-            .front_matter
-            .value
-            .iter()
-            .map(|k| settings::quote(k))
-            .collect();
-        line(
-            &mut out,
-            "front-matter",
-            &format!("[{}]", keys.join(", ")),
-            &self.front_matter.origin,
-        );
-        line(
-            &mut out,
-            "output",
-            &settings::quote(self.output.value.as_str()),
-            &self.output.origin,
-        );
-
-        if !self.formats.is_empty() {
-            out.push_str("\n[formats]\n");
-        }
-        for (i, row) in self.formats.iter().enumerate() {
-            // A key can't come twice, so a row whose key comes again is a
-            // comment. It never wins when it matches the same files, but
-            // a key from another config's base still matches its own.
-            let later = &self.formats[i + 1..];
-            let (comment, note) = if later.iter().any(|l| l.paths.globs == row.paths.globs) {
-                ("# ", ", replaced below")
-            } else if later.iter().any(|l| same_patterns(&l.paths, &row.paths)) {
-                ("# ", ", still applies; its key repeats below")
-            } else {
-                ("", "")
-            };
-            for p in &row.paths.written {
-                let _ = writeln!(
-                    out,
-                    "{comment}{} = {}  # {}{note}",
-                    settings::quote(&p.value),
-                    settings::quote(row.format.name()),
-                    p.origin
-                );
-            }
-        }
-
-        for (id, settings) in &self.rule {
-            let _ = writeln!(out, "\n[rule.{}]", settings::quote(id));
-            rule_settings(&mut out, "", settings);
-        }
-        for o in &self.overrides {
-            let _ = writeln!(out, "\n[[overrides]]  # {}", o.origin);
-            let written: Vec<String> = o
-                .paths
-                .written
-                .iter()
-                .map(|p| settings::quote(&p.value))
-                .collect();
-            let _ = writeln!(out, "paths = [{}]", written.join(", "));
-            if !o.accept.is_empty() {
-                let accept: Vec<String> = o.accept.iter().map(|a| settings::quote(a)).collect();
-                let _ = writeln!(out, "accept = [{}]", accept.join(", "));
-            }
-            for (id, settings) in &o.rule {
-                rule_settings(
-                    &mut out,
-                    &format!("rule.{}.", settings::quote(id)),
-                    settings,
-                );
-            }
-        }
-        out
-    }
-}
-
-/// An error unless every part of `key`'s dotted path has a name.
-fn front_matter_key(key: &str) -> Result<(), String> {
-    if key.split('.').any(str::is_empty) {
-        Err(format!(
-            "invalid front-matter key `{key}`: name each key on its path, as in `params.summary`"
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-fn line(out: &mut String, key: &str, value: &str, origin: &str) {
-    let _ = writeln!(out, "{key} = {value}  # {origin}");
-}
-
-/// Whether `a` and `b` are written the same, wherever each was.
-fn same_patterns(a: &Paths, b: &Paths) -> bool {
-    let (a, b) = (&a.written, &b.written);
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.value == y.value)
-}
-
-fn list(out: &mut String, key: &str, items: &[Sourced<String>]) {
-    if items.is_empty() {
-        let _ = writeln!(out, "{key} = []");
-        return;
-    }
-    let _ = writeln!(out, "{key} = [");
-    for item in items {
-        let _ = writeln!(
-            out,
-            "    {},  # {}",
-            settings::quote(&item.value),
-            item.origin
-        );
-    }
-    out.push_str("]\n");
-}
-
-fn rule_settings(out: &mut String, prefix: &str, settings: &RuleSettings) {
-    if let Some(level) = &settings.level {
-        line(
-            out,
-            &format!("{prefix}level"),
-            &settings::quote(level.value.as_str()),
-            &level.origin,
-        );
-    }
-    if !settings.accept.is_empty() {
-        list(out, &format!("{prefix}accept"), &settings.accept);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1758,39 +1490,6 @@ mod tests {
     }
 
     #[test]
-    fn render_shows_where_values_came_from() {
-        let user = layer(
-            LayerKind::User,
-            "/u",
-            "~/.config/proserunner/config.toml",
-            "schema = 1\naccept = [\"Kubernetes\"]\n[rule.\"default/hedging\"]\nlevel = \"off\"\n[[overrides]]\npaths = [\"legal/\"]\nrule.\"default/jargon\".level = \"error\"",
-        );
-        let text = merge(&ctx(), vec![user]).unwrap().render(&ctx());
-        assert!(
-            text.contains("fail-on = \"warning\"  # built-in default"),
-            "{text}"
-        );
-        assert!(
-            text.contains("front-matter = [\"title\", \"subtitle\", \"description\", \"summary\", \"abstract\", \"excerpt\"]  # built-in default"),
-            "{text}"
-        );
-        assert!(
-            text.contains("    \"Kubernetes\",  # ~/.config/proserunner/config.toml"),
-            "{text}"
-        );
-        assert!(
-            text.contains("[rule.\"default/hedging\"]\nlevel = \"off\"  # ~/"),
-            "{text}"
-        );
-        assert!(
-            text.contains("rule.\"default/jargon\".level = \"error\""),
-            "{text}"
-        );
-        // What it prints is a config file this version reads.
-        parse(&text).unwrap();
-    }
-
-    #[test]
     fn formats_rows_apply_in_order_over_extensions() {
         let user = layer(
             LayerKind::User,
@@ -1841,59 +1540,6 @@ mod tests {
     }
 
     #[test]
-    fn render_shows_formats_and_replaced_rows() {
-        let user = layer(
-            LayerKind::User,
-            "/u",
-            "u.toml",
-            "schema = 1\n[formats]\n\"*.mdx\" = \"org\"\n\"docs/*.txt\" = \"org\"",
-        );
-        let project = layer(
-            LayerKind::Project,
-            "/work/proj",
-            "p.toml",
-            "schema = 1\n[formats]\n\"*.mdx\" = \"markdown\"",
-        );
-        let text = merge(&ctx(), vec![user, project]).unwrap().render(&ctx());
-        assert!(
-            text.contains(
-                "\n[formats]\n\
-                 # \"*.mdx\" = \"org\"  # u.toml, replaced below\n\
-                 \"docs/*.txt\" = \"org\"  # u.toml\n\
-                 \"*.mdx\" = \"markdown\"  # p.toml\n"
-            ),
-            "{text}"
-        );
-        assert_eq!(parse(&text).unwrap().formats.len(), 2);
-
-        // The same key from two bases matches different files, so both
-        // apply, but only the last can be a key.
-        let user = layer(
-            LayerKind::User,
-            "/u",
-            "u.toml",
-            "schema = 1\n[formats]\n\"docs/*.txt\" = \"org\"",
-        );
-        let project = layer(
-            LayerKind::Project,
-            "/work/proj",
-            "p.toml",
-            "schema = 1\n[formats]\n\"docs/*.txt\" = \"markdown\"",
-        );
-        let text = merge(&ctx(), vec![user, project]).unwrap().render(&ctx());
-        assert!(
-            text.contains(
-                "# \"docs/*.txt\" = \"org\"  # u.toml, still applies; its key repeats below\n\
-                 \"docs/*.txt\" = \"markdown\"  # p.toml\n"
-            ),
-            "{text}"
-        );
-        assert_eq!(parse(&text).unwrap().formats.len(), 1);
-        let none = merge(&ctx(), vec![]).unwrap().render(&ctx());
-        assert!(!none.contains("[formats]"), "{none}");
-    }
-
-    #[test]
     fn a_project_write_locks_in_the_project_when_the_user_config_cannot() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("proj");
@@ -1905,7 +1551,7 @@ mod tests {
         fs::write(xdg.join(ctx::APP), "").unwrap();
         let ctx = Ctx::new(root.clone(), None, Some(xdg), true);
         let project = ListScope::Project(root.clone());
-        assert!(set_rule_level(&ctx, &project, "default/jargon", Setting::Off).unwrap());
+        assert!(edit::write(&ctx, &project, "default/jargon", Setting::Off).unwrap());
         assert!(root.join(PROJECT_DIR).join(".lock").exists());
     }
 
