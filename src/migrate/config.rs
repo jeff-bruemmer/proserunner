@@ -24,6 +24,7 @@ use crate::fsutil;
 use crate::ignores::{self, Entry};
 use crate::rules::{self, DEFAULT_SOURCE, RuleSet};
 use crate::settings;
+use crate::store;
 
 #[derive(Default)]
 struct Plan {
@@ -96,12 +97,12 @@ pub fn auto(ctx: &Ctx, project: Option<&Path>) -> Result<Vec<String>> {
     // Runs that start together, such as a hook's parallel batches, would
     // each migrate: the first to get the lock does, and the rest find
     // nothing left to do.
-    let _lock = ignores::lock(ctx, &scope)?;
+    let _lock = store::lock(ctx, &scope)?;
     if to_migrate(ctx, project) != (user, root) {
         return Ok(Vec::new());
     }
     for (path, text) in &plan.writes {
-        fsutil::write_atomic(path, text)?;
+        store::write(path, text)?;
     }
     for path in &plan.replaced {
         let backup = path.with_extension("edn.bak");

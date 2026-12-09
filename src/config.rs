@@ -41,12 +41,11 @@ use crate::ctx::{self, Ctx, ListScope, PROJECT_DIR};
 use crate::english;
 use crate::error::{Error, Result};
 use crate::format::Output;
-use crate::fsutil;
-use crate::ignores;
 use crate::prose;
 use crate::rules::{self, DEFAULT_SOURCE, Level};
 use crate::scan::{self, Format};
 use crate::settings::{self, Problems};
+use crate::store;
 use crate::typo;
 
 /// The only config format this version reads.
@@ -1165,7 +1164,7 @@ pub fn set_rule_level(ctx: &Ctx, scope: &ListScope, id: &str, level: Setting) ->
     let dir = scope.dir(ctx)?;
     let path = dir.join(FILE);
     let origin = ctx.display(&path);
-    let _lock = ignores::lock(ctx, scope)?;
+    let _lock = store::lock(ctx, scope)?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => NEW_FILE.to_owned(),
@@ -1228,7 +1227,7 @@ pub fn set_rule_level(ctx: &Ctx, scope: &ListScope, id: &str, level: Setting) ->
     let edited = doc.to_string();
     parse(&edited).map_err(|m| Error::config(&origin, m))?;
     fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-    fsutil::write_atomic(&path, &edited)?;
+    store::write(&path, &edited)?;
     Ok(true)
 }
 
@@ -1892,6 +1891,22 @@ mod tests {
         assert_eq!(parse(&text).unwrap().formats.len(), 1);
         let none = merge(&ctx(), vec![]).unwrap().render(&ctx());
         assert!(!none.contains("[formats]"), "{none}");
+    }
+
+    #[test]
+    fn a_project_write_locks_in_the_project_when_the_user_config_cannot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("proj");
+        fs::create_dir_all(&root).unwrap();
+        // A file where the user config directory would be: locking there
+        // fails, so a project's write locks in its own directory.
+        let xdg = dir.path().join("config");
+        fs::create_dir_all(&xdg).unwrap();
+        fs::write(xdg.join(ctx::APP), "").unwrap();
+        let ctx = Ctx::new(root.clone(), None, Some(xdg), true);
+        let project = ListScope::Project(root.clone());
+        assert!(set_rule_level(&ctx, &project, "default/jargon", Setting::Off).unwrap());
+        assert!(root.join(PROJECT_DIR).join(".lock").exists());
     }
 
     #[test]
