@@ -9,6 +9,7 @@
 //! still succeeds, and without its paths' run `--ignore-issues` numbers
 //! the issues it finds itself.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -18,7 +19,7 @@ use std::process;
 use std::time::SystemTime;
 
 use proserunner::ctx::Ctx;
-use proserunner::report::{self, Document};
+use proserunner::report::{self, Document, Report, Reported};
 use proserunner::rules::RuleSet;
 use proserunner::walk;
 use serde::{Deserialize, Serialize};
@@ -88,18 +89,18 @@ pub(crate) struct Shown {
 /// A run as kept: its issues under their files, in the order it numbered
 /// them, so the numbers and paths aren't written once per issue.
 #[derive(Serialize, Deserialize)]
-struct Kept {
+struct Kept<'run> {
     version: u32,
-    key: Key,
-    files: Vec<KeptFile>,
+    key: Cow<'run, Key>,
+    files: Vec<KeptFile<'run>>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct KeptFile {
-    path: Option<PathBuf>,
-    file: String,
+struct KeptFile<'run> {
+    path: Option<Cow<'run, Path>>,
+    file: Cow<'run, str>,
     /// Each issue's rule and match.
-    issues: Vec<(String, String)>,
+    issues: Vec<(Cow<'run, str>, Cow<'run, str>)>,
 }
 
 /// The issues of `documents`, as a report of them numbers them.
@@ -118,15 +119,16 @@ pub(crate) fn shown(rules: &RuleSet, documents: &[Document]) -> Vec<Shown> {
 
 /// Issues in number order, under their files. A report numbers each
 /// file's issues in a row, so this keeps every number.
-fn kept(shown: Vec<Shown>) -> Vec<KeptFile> {
-    let mut files: Vec<KeptFile> = Vec::new();
-    for s in shown {
+fn kept<'run>(issues: &[Reported<'run>]) -> Vec<KeptFile<'run>> {
+    let mut files: Vec<KeptFile<'run>> = Vec::new();
+    for i in issues {
+        let issue = (Cow::Borrowed(i.rule.id.as_str()), i.shown());
         match files.last_mut() {
-            Some(f) if f.file == s.file => f.issues.push((s.rule, s.matched)),
+            Some(f) if f.file == i.file => f.issues.push(issue),
             _ => files.push(KeptFile {
-                path: s.path,
-                file: s.file,
-                issues: vec![(s.rule, s.matched)],
+                path: i.path.map(Cow::Borrowed),
+                file: Cow::Borrowed(i.file),
+                issues: vec![issue],
             }),
         }
     }
@@ -134,46 +136,47 @@ fn kept(shown: Vec<Shown>) -> Vec<KeptFile> {
 }
 
 /// Kept issues, numbered again from 1.
-fn numbered(files: Vec<KeptFile>) -> Vec<Shown> {
+fn numbered(files: Vec<KeptFile<'_>>) -> Vec<Shown> {
     let mut shown = Vec::new();
     for f in files {
         for (rule, matched) in f.issues {
             shown.push(Shown {
                 number: shown.len() + 1,
-                path: f.path.clone(),
-                file: f.file.clone(),
-                rule,
-                matched,
+                path: f.path.as_deref().map(Path::to_path_buf),
+                file: f.file.clone().into_owned(),
+                rule: rule.into_owned(),
+                matched: matched.into_owned(),
             });
         }
     }
     shown
 }
 
-/// Keeps the numbers `shown` as the last run of `key`, if it can, and
-/// drops all but the [`KEPT`] most recent runs.
-pub(crate) fn save(ctx: &Ctx, key: &Key, shown: Vec<Shown>) {
+/// Keeps the numbers of the issues in `report` as the last run of `key`,
+/// if it can, and drops all but the [`KEPT`] most recent runs.
+pub(crate) fn save(ctx: &Ctx, key: &Key, report: &Report<'_>) {
     let Some(cache) = &ctx.cache_dir else {
         return;
     };
     let kept = Kept {
         version: VERSION,
-        key: key.clone(),
-        files: kept(shown),
+        key: Cow::Borrowed(key),
+        files: kept(&report.issues),
     };
     let dir = cache.join(DIR);
-    if let Ok(json) = serde_json::to_string(&kept)
-        && let Ok(path) = replace(&dir, &key.file(), &json)
-    {
+    let written = serde_json::to_vec(&kept)
+        .map_err(io::Error::from)
+        .and_then(|json| replace(&dir, &key.file(), &json));
+    if let Ok(path) = written {
         prune(&dir, &path);
     }
 }
 
-/// Writes `contents` as `name` in `dir` through a temporary file, so a
+/// Writes `contents` to `name` in `dir`, through a temporary file, so a
 /// reader never sees half of it, and returns its path. Unlike a settings
 /// file, it doesn't wait for the disk: a crash costs at most one run's
 /// numbers.
-fn replace(dir: &Path, name: &str, contents: &str) -> io::Result<PathBuf> {
+fn replace(dir: &Path, name: &str, contents: &[u8]) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(name);
     let tmp = dir.join(format!(".{name}.{}.tmp", process::id()));
@@ -211,29 +214,35 @@ fn prune(dir: &Path, newest: &Path) {
 /// kept.
 pub(crate) fn load(ctx: &Ctx, key: &Key) -> Option<Vec<Shown>> {
     let path = ctx.cache_dir.as_ref()?.join(DIR).join(key.file());
-    let kept: Kept = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
-    (kept.version == VERSION && kept.key == *key).then(|| numbered(kept.files))
+    let kept: Kept<'_> = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    (kept.version == VERSION && *kept.key == *key).then(|| numbered(kept.files))
 }
 
 #[cfg(test)]
 mod tests {
+    use proserunner::lint;
+    use proserunner::rules;
+    use proserunner::scan::{Format, Options};
+
     use super::*;
 
     #[test]
     fn kept_issues_number_again_as_they_were() {
-        let issue = |number, file: &str, matched: &str| Shown {
-            number,
-            path: Some(PathBuf::from(format!("/w/{file}"))),
-            file: file.to_owned(),
-            rule: "default/jargon".to_owned(),
-            matched: matched.to_owned(),
+        let rules = RuleSet::compile(rules::builtin()).rules;
+        let document = |file: &str, source: &str| {
+            let linted = lint::document(&rules, Format::Markdown, source, Options::default());
+            let path = Some(PathBuf::from(format!("/w/{file}")));
+            Document::new(file.into(), path, source.into(), linted.issues)
         };
-        let shown = vec![
-            issue(1, "a.md", "x"),
-            issue(2, "a.md", "y"),
-            issue(3, "b.md", "z"),
+        let documents = [
+            document("a.md", "We utilize the the tool."),
+            document("b.md", "Clean text."),
+            document("c.md", "We utilize it."),
         ];
-        let files = kept(shown.clone());
+        let shown = shown(&rules, &documents);
+        assert_eq!(shown.len(), 3);
+        let report = report::build(&rules, &documents);
+        let files = kept(&report.issues);
         assert_eq!(files.len(), 2);
         assert_eq!(numbered(files), shown);
     }
@@ -243,7 +252,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut paths = Vec::new();
         for i in 0..KEPT + 5 {
-            paths.push(replace(dir.path(), &format!("{i}.json"), "{}").unwrap());
+            paths.push(replace(dir.path(), &format!("{i}.json"), b"{}").unwrap());
         }
         let newest = &paths[0];
         prune(dir.path(), newest);

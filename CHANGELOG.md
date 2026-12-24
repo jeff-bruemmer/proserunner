@@ -39,6 +39,8 @@ A rewrite in Rust. See [Upgrading from 0.8](docs/upgrading.md).
   "optimalize" and "unequivocable".
 - `not-the-negative` leaves "does not have to" alone, and drops phrases
   whose suggestion changed the meaning, such as "did not consider".
+- A pattern with lookaround doesn't warn that it gave up in a very long
+  block that it can't match, or in one outside its rule's scope.
 
 ### Added
 

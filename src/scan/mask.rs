@@ -52,8 +52,13 @@ static URL: LazyLock<Option<Regex>> = LazyLock::new(|| {
 /// Masks the URLs and email addresses in `block`.
 pub(super) fn urls(block: &mut Block) {
     let text = &block.text;
-    let maybe = ["://", "www.", "mailto:", "@"];
-    if !maybe.iter().any(|m| text.contains(m)) {
+    // Most prose has neither mark, and one pass rules both out.
+    let marked = text
+        .bytes()
+        .fold(false, |marked, b| marked | (b == b':') | (b == b'@'));
+    let maybe = (marked && ["://", "mailto:", "@"].iter().any(|m| text.contains(m)))
+        || text.contains("www.");
+    if !maybe {
         return;
     }
     let Some(re) = URL.as_ref() else {

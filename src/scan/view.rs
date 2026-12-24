@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use super::offset_map::OffsetMap;
 use super::{Block, Scope};
 
 /// Stands in for masked inline content such as code spans and HTML. It's
@@ -13,7 +14,7 @@ pub(super) struct ViewBuilder {
     kind: Scope,
     level: Option<u8>,
     text: String,
-    map: Vec<u32>,
+    map: OffsetMap,
     /// Source offset of whitespace seen since the last character.
     pending_space: Option<usize>,
 }
@@ -25,7 +26,7 @@ impl ViewBuilder {
             kind,
             level,
             text: String::new(),
-            map: Vec::new(),
+            map: OffsetMap::default(),
             pending_space: None,
         }
     }
@@ -33,14 +34,14 @@ impl ViewBuilder {
     /// Appends source text that starts at source offset `at`, collapsing
     /// whitespace.
     pub(crate) fn push_source(&mut self, text: &str, at: usize) {
-        for (i, c) in text.char_indices() {
-            if c.is_whitespace() {
-                self.space(at + i);
-            } else {
-                self.flush_space();
-                self.push_char(c, at + i, /*contiguous=*/ true);
-            }
+        // Where the run of characters that aren't whitespace starts.
+        let mut start = 0;
+        for (i, c) in text.char_indices().filter(|(_, c)| c.is_whitespace()) {
+            self.push_run(&text[start..i], at + start);
+            self.space(at + i);
+            start = i + c.len_utf8();
         }
+        self.push_run(&text[start..], at + start);
     }
 
     /// Appends text that stands for the source bytes `source` without
@@ -54,15 +55,12 @@ impl ViewBuilder {
                 self.space(source.start);
             } else {
                 self.flush_space();
-                self.push_char(c, source.start, /*contiguous=*/ false);
+                self.push_char(c, source.start);
             }
         }
         let last = text.trim_end().chars().next_back();
-        if last.is_some_and(|c| c.len_utf8() > 1)
-            && source.end > source.start
-            && let Some(m) = self.map.last_mut()
-        {
-            *m = (source.end - 1) as u32;
+        if last.is_some_and(|c| c.len_utf8() > 1) && source.end > source.start {
+            self.map.set_last(source.end - 1);
         }
     }
 
@@ -75,7 +73,7 @@ impl ViewBuilder {
 
     pub(crate) fn placeholder(&mut self, at: usize) {
         self.flush_space();
-        self.push_char(PLACEHOLDER, at, /*contiguous=*/ false);
+        self.push_char(PLACEHOLDER, at);
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -101,15 +99,25 @@ impl ViewBuilder {
             && !self.text.is_empty()
         {
             self.text.push(' ');
-            self.map.push(at as u32);
+            self.map.extend(at, 1);
         }
     }
 
-    /// `contiguous`: the char's bytes are the source bytes at `at`.
-    fn push_char(&mut self, c: char, at: usize, contiguous: bool) {
+    /// Appends `run`, which has no whitespace and is the source at `at`.
+    fn push_run(&mut self, run: &str, at: usize) {
+        if run.is_empty() {
+            return;
+        }
+        self.flush_space();
+        self.text.push_str(run);
+        self.map.extend(at, run.len());
+    }
+
+    /// Appends a character whose bytes all stand for source byte `at`.
+    fn push_char(&mut self, c: char, at: usize) {
         self.text.push(c);
-        for b in 0..c.len_utf8() {
-            self.map.push((if contiguous { at + b } else { at }) as u32);
+        for _ in 0..c.len_utf8() {
+            self.map.extend(at, 1);
         }
     }
 }

@@ -1,8 +1,8 @@
 //! Turns rule files into a [`RuleSet`]: validated rules plus one shared
 //! matcher for all of them.
 //!
-//! Literal `words` from every rule go into one Aho-Corasick automaton per
-//! case mode; `patterns` go into one `RegexSet`. Linting a block is then
+//! Literal `words` from every rule go into one table;
+//! `patterns` go into one `RegexSet`. Linting a block is then
 //! about one scan of its text, however many rules there are.
 
 use std::borrow::Cow;
@@ -10,11 +10,12 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fmt::{self, Debug, Formatter};
 
-use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use regex::{Regex, RegexSet, RegexSetBuilder};
 
 use super::checks::{self, Check, Want};
 use super::expand;
+use super::literals::{Literal, Literals};
+use super::relaxed;
 use super::rule::{CompiledCheck, CompiledEntry, EntryKind, EntryRef, Exception, Rule, Wording};
 use super::rule_file::{self, Case, Entry, Except, Level, RuleFile, SCHEMA, Term};
 use super::rule_source::RuleSource;
@@ -79,14 +80,6 @@ pub(crate) struct Target {
     pub captures: bool,
 }
 
-/// One automaton for a case mode, and the targets of each of its
-/// patterns.
-pub(crate) struct Literals {
-    pub automaton: AhoCorasick,
-    /// Indexed by pattern.
-    pub targets: Vec<Vec<Target>>,
-}
-
 /// A regex and the target its matches go to.
 pub(crate) struct Targeted<R> {
     pub target: Target,
@@ -96,15 +89,22 @@ pub(crate) struct Targeted<R> {
     pub groups: Vec<usize>,
 }
 
+/// A backtracking regex, and a cheap test for blocks it can't match.
+pub(crate) struct Backtracking {
+    pub member: Targeted<fancy_regex::Regex>,
+    /// It matches only in blocks this does. `None` runs it on every block.
+    pub filter: Option<Regex>,
+}
+
 #[derive(Default)]
 pub(crate) struct Matcher {
-    pub insensitive: Option<Literals>,
-    pub sensitive: Option<Literals>,
+    pub literals: Literals,
     /// Which of `set_members` can match a block. `None` runs them all:
-    /// there are none, or together they were too large for one set.
+    /// there are too few to filter, or together they were too large for
+    /// one set.
     pub set: Option<RegexSet>,
     pub set_members: Vec<Targeted<Regex>>,
-    pub fancy: Vec<Targeted<fancy_regex::Regex>>,
+    pub fancy: Vec<Backtracking>,
     /// The rules that have checks.
     pub checked: Vec<RuleIndex>,
 }
@@ -290,22 +290,17 @@ pub(crate) fn id_name(id: &str) -> &str {
 /// Matcher inputs collected from every rule before building.
 #[derive(Default)]
 struct Parts {
-    insensitive: Vec<(String, Target)>,
-    sensitive: Vec<(String, Target)>,
+    literals: Vec<Literal>,
     regexes: Vec<Targeted<Regex>>,
-    fancy: Vec<Targeted<fancy_regex::Regex>>,
+    fancy: Vec<Backtracking>,
     checked: Vec<RuleIndex>,
 }
 
 impl Parts {
-    /// Adds one piece for `target`; a literal goes to the automaton for
-    /// its case.
+    /// Adds one piece for `target`.
     fn push(&mut self, matcher: PieceMatcher, target: Target, case: Case) {
         match matcher {
-            PieceMatcher::Literal(word) if case == Case::Insensitive => {
-                self.insensitive.push((word, target));
-            }
-            PieceMatcher::Literal(word) => self.sensitive.push((word, target)),
+            PieceMatcher::Literal(text) => self.literals.push(Literal { text, case, target }),
             PieceMatcher::Regex(regex) => {
                 let groups = groups(target, regex.capture_names());
                 self.regexes.push(Targeted {
@@ -316,27 +311,28 @@ impl Parts {
             }
             PieceMatcher::Fancy(regex) => {
                 let groups = groups(target, regex.capture_names());
-                self.fancy.push(Targeted {
+                let filter = relaxed::relaxed(regex.as_str());
+                let member = Targeted {
                     target,
                     regex,
                     groups,
-                });
+                };
+                self.fancy.push(Backtracking { member, filter });
             }
         }
     }
 
     fn append(&mut self, mut other: Parts) {
-        self.insensitive.append(&mut other.insensitive);
-        self.sensitive.append(&mut other.sensitive);
+        self.literals.append(&mut other.literals);
         self.regexes.append(&mut other.regexes);
         self.fancy.append(&mut other.fancy);
         self.checked.append(&mut other.checked);
     }
 
     /// One set for every linear regex, so each runs only in blocks it can
-    /// match. `None` when there are none.
+    /// match. `None` when there are too few for that to save anything.
     fn regex_set(&self, limit: usize) -> Result<Option<RegexSet>, regex::Error> {
-        if self.regexes.is_empty() {
+        if self.regexes.len() < 2 {
             return Ok(None);
         }
         RegexSetBuilder::new(self.regexes.iter().map(|t| t.regex.as_str()))
@@ -347,8 +343,7 @@ impl Parts {
 
     fn build(self, set: Option<RegexSet>) -> Result<Matcher, String> {
         Ok(Matcher {
-            insensitive: literals(self.insensitive, Case::Insensitive)?,
-            sensitive: literals(self.sensitive, Case::Sensitive)?,
+            literals: Literals::try_new(self.literals)?,
             set,
             set_members: self.regexes,
             fancy: self.fancy,
@@ -374,42 +369,6 @@ fn unfiltered_warning(rules: &[Rule], regexes: &[Targeted<Regex>]) -> String {
     format!(
         "the rules' patterns are too large to filter together, so each one runs on every block, which is slower{culprit}"
     )
-}
-
-/// One automaton for `words`. Equal literals share a pattern, so a match
-/// reports every rule entry that wrote it.
-fn literals(words: Vec<(String, Target)>, case: Case) -> Result<Option<Literals>, String> {
-    if words.is_empty() {
-        return Ok(None);
-    }
-    let mut index: HashMap<String, usize> = HashMap::new();
-    let mut patterns: Vec<String> = Vec::new();
-    let mut targets: Vec<Vec<Target>> = Vec::new();
-    for (word, target) in words {
-        // Insensitive patterns are lowercased here and searched against
-        // lowercased text (see `lint`): building with
-        // `ascii_case_insensitive` takes four times as long.
-        let word = if case == Case::Insensitive {
-            word.to_ascii_lowercase()
-        } else {
-            word
-        };
-        let i = *index.entry(word.clone()).or_insert_with(|| {
-            patterns.push(word);
-            targets.push(Vec::new());
-            patterns.len() - 1
-        });
-        targets[i].push(target);
-    }
-    // A contiguous NFA builds several times faster than a DFA for a few
-    // thousand patterns and searches nearly as fast; building happens on
-    // every run, so it wins.
-    let automaton = AhoCorasick::builder()
-        .match_kind(MatchKind::Standard)
-        .kind(Some(AhoCorasickKind::ContiguousNFA))
-        .build(&patterns)
-        .map_err(|e| e.to_string())?;
-    Ok(Some(Literals { automaton, targets }))
 }
 
 /// A display name from a file stem: `needless-variants` → `Needless variants`.
@@ -832,7 +791,7 @@ pub(super) struct Piece {
 }
 
 pub(super) enum PieceMatcher {
-    /// Normalized; searched by the automaton for the entry's case mode.
+    /// Normalized; found by the shared table of words.
     Literal(String),
     Regex(Regex),
     Fancy(fancy_regex::Regex),
@@ -876,7 +835,7 @@ fn literal_piece(word: &str, written: &str, case: Case) -> Result<Piece, String>
     };
     let (left, right) = (prose::is_word_char(first), prose::is_word_char(last));
     let matcher = if case == Case::Insensitive && !word.is_ascii() {
-        // Aho-Corasick folds ASCII only; Unicode case folding needs a regex.
+        // The word tables fold ASCII only; Unicode case folding needs a regex.
         let source = format!("(?i){}", regex::escape(&word));
         PieceMatcher::Regex(Regex::new(&source).map_err(|e| e.to_string())?)
     } else {
@@ -977,12 +936,8 @@ mod tests {
         )
         .unwrap();
         let m = &set.matcher;
-        let literals = &m.insensitive.as_ref().unwrap().targets;
-        let entries: Vec<(EntryRef, u32)> = literals
-            .iter()
-            .flatten()
-            .map(|t| (t.entry, t.tag))
-            .collect();
+        let entries: Vec<(EntryRef, u32)> =
+            m.literals.targets().map(|t| (t.entry, t.tag)).collect();
         assert_eq!(
             entries,
             [
@@ -1089,9 +1044,8 @@ mod tests {
         assert_eq!(compiled.errors.len(), 1);
         let set = compiled.rules;
         assert_eq!(set.len(), 1);
-        let targets = &set.matcher.insensitive.as_ref().unwrap().targets;
-        assert_eq!(targets.len(), 1);
-        assert_eq!(targets[0][0].rule, RuleIndex::new(0));
+        let rules: Vec<RuleIndex> = set.matcher.literals.targets().map(|t| t.rule).collect();
+        assert_eq!(rules, [RuleIndex::new(0)]);
     }
 
     #[test]

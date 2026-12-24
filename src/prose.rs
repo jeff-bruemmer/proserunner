@@ -42,32 +42,44 @@ impl Iterator for Words<'_> {
 
     fn next(&mut self) -> Option<Range<usize>> {
         let text = self.text;
-        let start = loop {
-            let (c, len) = char_at(text, self.at)?;
-            if is_word_char(c) {
-                break self.at;
-            }
+        while let (false, len) = word_char_at(text, self.at)? {
             self.at += len;
-        };
-        let mut prev = ' ';
-        while let Some((c, len)) = char_at(text, self.at) {
+        }
+        let start = self.at;
+        loop {
+            while let Some((true, len)) = word_char_at(text, self.at) {
+                self.at += len;
+            }
+            let Some((c, len)) = char_at(text, self.at) else {
+                break;
+            };
             let joins = || {
                 let next = char_at(text, self.at + len).map_or(' ', |(n, _)| n);
                 match c {
                     // U+2019 right single quote, U+2010 hyphen, U+2011 non-breaking hyphen.
                     '\'' | '\u{2019}' | '-' | '\u{2010}' | '\u{2011}' => is_word_char(next),
-                    '.' | ',' => prev.is_ascii_digit() && next.is_ascii_digit(),
+                    '.' | ',' => {
+                        let prev = text.as_bytes()[self.at - 1];
+                        prev.is_ascii_digit() && next.is_ascii_digit()
+                    }
                     _ => false,
                 }
             };
-            if !is_word_char(c) && !joins() {
+            if !joins() {
                 break;
             }
-            prev = c;
             self.at += len;
         }
         Some(start..self.at)
     }
+}
+
+/// Whether the character at byte `i` of `s` is a word character, and its
+/// length. `None` past the end.
+#[inline]
+pub(crate) fn word_char_at(s: &str, i: usize) -> Option<(bool, usize)> {
+    let (c, len) = char_at(s, i)?;
+    Some((is_word_char(c), len))
 }
 
 /// The character at byte `i` of `s`, and its length, reading ASCII
@@ -333,7 +345,14 @@ pub fn is_word_char(c: char) -> bool {
 /// Collapses runs of whitespace to one space, the way the matching view of
 /// a document does, so entries and matches compare alike.
 pub fn normalize(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut out = String::with_capacity(s.len());
+    for word in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
 }
 
 /// `range` of `text` without the space around it.

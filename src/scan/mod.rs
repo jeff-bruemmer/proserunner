@@ -19,6 +19,7 @@ mod html;
 mod markdown;
 mod mask;
 mod mdx;
+mod offset_map;
 mod org;
 mod piece;
 mod quotes;
@@ -83,7 +84,7 @@ pub fn scan(format: Format, source: &str, options: Options<'_>) -> Scanned {
     let body = source.strip_prefix(BOM).unwrap_or(source);
     let mut scanned = format.scan(body, options);
     if body.len() < source.len() {
-        scanned.remap(|i| i + BOM.len());
+        scanned.shift(BOM.len());
     }
     // Three passes, not one loop doing all three: fused, the lint benches
     // ran 3% slower.

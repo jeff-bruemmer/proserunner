@@ -40,15 +40,18 @@ to the source, and returns `Scanned { blocks, directives }`.
 
 **Matching:**
 
-- `words` and `terms` from every rule go into one Aho-Corasick automaton
-  per case mode.
+- `words` and `terms` from every rule go into one hash table, by their
+  first word, so a block costs one lookup per word. Those that start with
+  a symbol (`.NET`) go into an Aho-Corasick automaton. Both ignore case,
+  and a case-sensitive entry is compared again as written.
 - `patterns` go into one `RegexSet`, and a pattern runs only in blocks
   where the set matches. Patterns too large to share a set run on every
-  block, with a warning.
+  block, with a warning. None run in a block outside their rules' scopes.
 - Lookaround runs on `fancy-regex`, with a backtracking budget; a
-  pattern that runs out is recorded in `Linted::exhausted`.
-- Word edges are checked after matching, so the automata stay on their
-  fast paths.
+  pattern that runs out is recorded in `Linted::exhausted`. Where it can,
+  the same pattern without its lookaround, a linear regex, first rules
+  out blocks with no match.
+- Word edges are checked after matching, so each matcher stays simple.
 - **Checks** (`src/rules/checks/`) are variants of the sealed `Check`
   enum. Their issues resolve like an entry's: per rule, the longest of
   overlapping matches wins, and `except` applies.

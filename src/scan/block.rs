@@ -7,6 +7,7 @@ use std::ops::Range;
 use serde::Deserialize;
 
 use super::Directive;
+use super::offset_map::OffsetMap;
 
 /// Where in a document a rule applies. A rule with no scope applies to all
 /// prose.
@@ -56,9 +57,8 @@ pub struct Block {
     pub(crate) kind: Scope,
     pub(crate) level: Option<u8>,
     pub(crate) text: String,
-    /// `map[i]` is the source offset of view byte `i`, so it's as long as
-    /// `text`.
-    pub(super) map: Vec<u32>,
+    /// The source offset of each byte of `text`.
+    pub(super) map: OffsetMap,
 }
 
 impl Block {
@@ -83,9 +83,9 @@ impl Block {
     /// character: masking turns a quoted `é` into two placeholders, one
     /// for each of its bytes.
     pub fn source_range(&self, source: &str, range: Range<usize>) -> Range<usize> {
-        let start = self.map.get(range.start).copied().unwrap_or(0) as usize;
+        let start = self.source_offset(range.start);
         let end = match range.end.checked_sub(1).and_then(|i| self.map.get(i)) {
-            Some(&last) if range.end > range.start => last as usize + 1,
+            Some(last) if range.end > range.start => last + 1,
             _ => start,
         };
         let start = char_start(source, start);
@@ -94,7 +94,7 @@ impl Block {
 
     /// The source offset of view byte `i`.
     pub fn source_offset(&self, i: usize) -> usize {
-        self.map.get(i).copied().unwrap_or(0) as usize
+        self.map.get(i).unwrap_or(0)
     }
 }
 
@@ -127,21 +127,17 @@ pub struct Scanned {
 }
 
 impl Scanned {
-    /// Moves every offset through `to`, for a scan of text that was cut
-    /// out of the source: `to` turns an offset in that text into one in
-    /// the source.
-    pub(super) fn remap(&mut self, to: impl Fn(usize) -> usize) {
+    /// Moves every offset `by` bytes on, for a scan of text that starts
+    /// that far into the source.
+    pub(super) fn shift(&mut self, by: usize) {
         for block in &mut self.blocks {
-            for m in &mut block.map {
-                *m = to(*m as usize) as u32;
-            }
+            block.map.shift(by);
         }
         for d in &mut self.directives {
-            // `end` is just past the comment: map its last byte.
-            d.end = d.end.checked_sub(1).map_or(to(0), |last| to(last) + 1);
-            d.action.at = to(d.action.at);
+            d.end += by;
+            d.action.at += by;
             for id in &mut d.ids {
-                id.at = to(id.at);
+                id.at += by;
             }
         }
     }

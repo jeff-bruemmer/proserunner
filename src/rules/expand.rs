@@ -7,6 +7,9 @@ const MAX_EXPANSIONS: usize = 1000;
 /// Expands every `{a,b,...}` group in `s`. A group needs a comma; braces
 /// without one are literal. `\{`, `\}`, `\,` and `\\` escape.
 pub(crate) fn expand(s: &str) -> Result<Vec<String>, String> {
+    if !s.contains(['{', '\\']) {
+        return Ok(vec![s.to_owned()]);
+    }
     let mut out = vec![String::new()];
     let mut chars = s.char_indices().peekable();
 

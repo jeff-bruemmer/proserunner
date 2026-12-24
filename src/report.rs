@@ -18,7 +18,8 @@ pub struct Document {
     pub display: String,
     /// Absolute, or `None` for standard input.
     pub path: Option<PathBuf>,
-    /// The whole text.
+    /// The whole text, or empty after
+    /// [`Document::forget_unneeded_source`] found no need for it.
     pub source: String,
     /// What [`Policy::apply`](crate::policy::Policy::apply) kept, in source
     /// order.
@@ -42,6 +43,15 @@ impl Document {
             issues,
             suppressed: Vec::new(),
             index,
+        }
+    }
+
+    /// Drops the text when there are no issues to place or show in it. A
+    /// run holds every document until it reports, and most have none.
+    pub fn forget_unneeded_source(&mut self) {
+        if self.issues.is_empty() && self.suppressed.is_empty() {
+            self.source = String::new();
+            self.index = LineIndex::new("");
         }
     }
 

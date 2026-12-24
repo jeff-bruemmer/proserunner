@@ -19,6 +19,10 @@ pub(super) fn mask(block: &mut Block) {
 }
 
 fn collect(text: &str, out: &mut Vec<Range<usize>>) {
+    // Every mark that opens a quote is one of these, or starts with 0xE2.
+    if !text.bytes().any(|b| matches!(b, b'"' | b'\'' | 0xE2)) {
+        return;
+    }
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let end_of = |i: usize| chars.get(i + 1).map_or(text.len(), |&(o, _)| o);
     let mut i = 0;
