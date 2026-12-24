@@ -5,25 +5,31 @@ explain = "Prefer the word to the negation of the word's opposite."
 words = [
     { match = "not many", suggest = ["few"] },
     { match = "not the same", suggest = ["different"] },
-    { match = "not different", suggest = ["similar"] },
-    { match = "does not have", suggest = ["lacks"] },
-    { match = "did not stay", suggest = ["left"] },
-    { match = "didn't stay", suggest = ["left"] },
+    { match = "not the same as", suggest = ["different from"] },
+    { match = "not different", suggest = ["the same"] },
+    { match = "not different from", suggest = ["the same as"] },
     { match = "not old enough", suggest = ["too young"] },
     { match = "did not remember", suggest = ["forgot"] },
     { match = "didn't remember", suggest = ["forgot"] },
-    { match = "didn't consider", suggest = ["ignored"] },
-    { match = "did not consider", suggest = ["ignored"] },
-    { match = "didn't allow", suggest = ["prevented"] },
-    { match = "did not allow", suggest = ["prevented"] },
-    { match = "did not accept", suggest = ["rejected"] },
-    { match = "didn't accept", suggest = ["rejected"] },
-    { match = "not clearly", suggest = ["unclearly"] },
     { match = "not possible", suggest = ["impossible"] },
     { match = "not able", suggest = ["unable"] },
     { match = "not certain", suggest = ["uncertain"] },
 ]
+patterns = [
+    # "Does not have to" means "need not", so "lacks" can't replace it.
+    { match = '\bdoes not have\b(?! to\b)', suggest = ["lacks"] },
+]
 
 [examples]
-bad = ["Example: not many."]
-fix = [["Example: not many.", "Example: few."]]
+bad = ["The class does not have a constructor."]
+good = [
+    "The caller does not have to close the file.",
+    "We did not consider the third option.",
+    "The server didn't allow the request.",
+    "The boundary is not clearly defined.",
+]
+fix = [
+    ["Not many people came.", "Few people came."],
+    ["This is not the same as a copy.", "This is different from a copy."],
+    ["The result is not different from the last one.", "The result is the same as the last one."],
+]
