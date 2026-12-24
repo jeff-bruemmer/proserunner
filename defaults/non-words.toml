@@ -10,14 +10,17 @@ words = [
     { match = "confirmant", suggest = ["confirmand"] },
     { match = "confirmants", suggest = ["confirmands"] },
     { match = "conversate", suggest = ["converse"] },
-    { match = "crained", suggest = ["cranded"] },
-    { match = "dispersement", suggest = ["dispersal"] },
-    { match = "discomforture", suggest = ["discomfort"] },
+    { match = "conversated", suggest = ["conversed"] },
+    { match = "conversates", suggest = ["converses"] },
+    { match = "conversating", suggest = ["conversing"] },
+    { match = "crained", suggest = ["craned"] },
+    { match = "dispersement", suggest = ["dispersal", "disbursement"] },
+    { match = "discomforture", suggest = ["discomfiture", "discomfort"] },
     { match = "affrontery", suggest = ["effrontery"] },
     { match = "forebearance", suggest = ["forbearance"] },
     { match = "improprietous", suggest = ["improper"] },
     { match = "inclimate", suggest = ["inclement"] },
-    { match = "relative inexpense", suggest = ["affordability"] },
+    { match = "inexpense", suggest = ["low cost"] },
     { match = "inimicable", suggest = ["inimical"] },
     { match = "irregardless", suggest = ["regardless"] },
     { match = "minimalize", suggest = ["minimize"] },
@@ -25,19 +28,29 @@ words = [
     { match = "minimalizes", suggest = ["minimizes"] },
     { match = "minimalizing", suggest = ["minimizing"] },
     { match = "optimalize", suggest = ["optimize"] },
+    { match = "optimalized", suggest = ["optimized"] },
+    { match = "optimalizes", suggest = ["optimizes"] },
+    { match = "optimalizing", suggest = ["optimizing"] },
     { match = "paralyzation", suggest = ["paralysis"] },
-    { match = "pettifogger", suggest = ["pettifog"] },
     { match = "proprietous", suggest = ["proper"] },
-    { match = "squelch", suggest = ["quell"] },
     { match = "seldomly", suggest = ["seldom"] },
     { match = "thusly", suggest = ["thus"] },
     { match = "uncategorically", suggest = ["categorically"] },
     { match = "undoubtably", suggest = ["undoubtedly"] },
     { match = "unequivocable", suggest = ["unequivocal"] },
+    { match = "unequivocably", suggest = ["unequivocally"] },
     { match = "unmercilessly", suggest = ["mercilessly"] },
     { match = "unrelentlessly", suggest = ["relentlessly"] },
 ]
 
 [examples]
-bad = ["Example: doubtlessly."]
-fix = [["Example: doubtlessly.", "Example: doubtless."]]
+bad = ["We shipped it irregardless of the risk."]
+good = [
+    "Turn the squelch knob until the static stops.",
+    "The judge called him a pettifogger.",
+]
+fix = [
+    ["The heron crained its neck.", "The heron craned its neck."],
+    ["They were conversating in the hall.", "They were conversing in the hall."],
+    ["She chose it for its relative inexpense.", "She chose it for its relative low cost."],
+]
