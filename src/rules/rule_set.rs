@@ -1,7 +1,7 @@
 //! Turns rule files into a [`RuleSet`]: validated rules plus one shared
 //! matcher for all of them.
 //!
-//! Literal `words` from every rule go into one table per case mode;
+//! Literal `words` from every rule go into one table;
 //! `patterns` go into one `RegexSet`. Linting a block is then
 //! about one scan of its text, however many rules there are.
 
@@ -14,7 +14,7 @@ use regex::{Regex, RegexSet, RegexSetBuilder};
 
 use super::checks::{self, Check, Want};
 use super::expand;
-use super::literals::Literals;
+use super::literals::{Literal, Literals};
 use super::relaxed;
 use super::rule::{CompiledCheck, CompiledEntry, EntryKind, EntryRef, Exception, Rule, Wording};
 use super::rule_file::{self, Case, Entry, Except, Level, RuleFile, SCHEMA, Term};
@@ -98,15 +98,12 @@ pub(crate) struct Backtracking {
 
 #[derive(Default)]
 pub(crate) struct Matcher {
-    pub insensitive: Option<Literals>,
-    pub sensitive: Option<Literals>,
+    pub literals: Literals,
     /// Which of `set_members` can match a block. `None` runs them all:
     /// there are too few to filter, or together they were too large for
     /// one set.
     pub set: Option<RegexSet>,
     pub set_members: Vec<Targeted<Regex>>,
-    /// The rules `set_members` belong to, once each.
-    pub set_rules: Vec<RuleIndex>,
     pub fancy: Vec<Backtracking>,
     /// The rules that have checks.
     pub checked: Vec<RuleIndex>,
@@ -213,15 +210,6 @@ impl RuleSet {
         self.rules.get(index.as_usize())
     }
 
-    /// Whether any rule has a check that sees a whole document.
-    pub(crate) fn has_document_checks(&self) -> bool {
-        self.matcher
-            .checked
-            .iter()
-            .filter_map(|&index| self.get(index))
-            .any(|rule| rule.checks.iter().any(|c| c.check.is_document()))
-    }
-
     /// How many rules it holds.
     pub fn len(&self) -> usize {
         self.rules.len()
@@ -302,22 +290,17 @@ pub(crate) fn id_name(id: &str) -> &str {
 /// Matcher inputs collected from every rule before building.
 #[derive(Default)]
 struct Parts {
-    insensitive: Vec<(String, Target)>,
-    sensitive: Vec<(String, Target)>,
+    literals: Vec<Literal>,
     regexes: Vec<Targeted<Regex>>,
     fancy: Vec<Backtracking>,
     checked: Vec<RuleIndex>,
 }
 
 impl Parts {
-    /// Adds one piece for `target`; a literal goes to the table for its
-    /// case.
+    /// Adds one piece for `target`.
     fn push(&mut self, matcher: PieceMatcher, target: Target, case: Case) {
         match matcher {
-            PieceMatcher::Literal(word) if case == Case::Insensitive => {
-                self.insensitive.push((word, target));
-            }
-            PieceMatcher::Literal(word) => self.sensitive.push((word, target)),
+            PieceMatcher::Literal(text) => self.literals.push(Literal { text, case, target }),
             PieceMatcher::Regex(regex) => {
                 let groups = groups(target, regex.capture_names());
                 self.regexes.push(Targeted {
@@ -340,8 +323,7 @@ impl Parts {
     }
 
     fn append(&mut self, mut other: Parts) {
-        self.insensitive.append(&mut other.insensitive);
-        self.sensitive.append(&mut other.sensitive);
+        self.literals.append(&mut other.literals);
         self.regexes.append(&mut other.regexes);
         self.fancy.append(&mut other.fancy);
         self.checked.append(&mut other.checked);
@@ -360,14 +342,9 @@ impl Parts {
     }
 
     fn build(self, set: Option<RegexSet>) -> Result<Matcher, String> {
-        // Rules add their regexes in turn, so each rule's are in a row.
-        let mut set_rules: Vec<RuleIndex> = self.regexes.iter().map(|m| m.target.rule).collect();
-        set_rules.dedup();
         Ok(Matcher {
-            insensitive: Literals::try_new(self.insensitive, Case::Insensitive)?,
-            sensitive: Literals::try_new(self.sensitive, Case::Sensitive)?,
+            literals: Literals::try_new(self.literals)?,
             set,
-            set_rules,
             set_members: self.regexes,
             fancy: self.fancy,
             checked: self.checked,
@@ -814,7 +791,7 @@ pub(super) struct Piece {
 }
 
 pub(super) enum PieceMatcher {
-    /// Normalized; found by the table for the entry's case mode.
+    /// Normalized; found by the shared table of words.
     Literal(String),
     Regex(Regex),
     Fancy(fancy_regex::Regex),
@@ -959,8 +936,8 @@ mod tests {
         )
         .unwrap();
         let m = &set.matcher;
-        let literals = m.insensitive.as_ref().unwrap();
-        let entries: Vec<(EntryRef, u32)> = literals.targets().map(|t| (t.entry, t.tag)).collect();
+        let entries: Vec<(EntryRef, u32)> =
+            m.literals.targets().map(|t| (t.entry, t.tag)).collect();
         assert_eq!(
             entries,
             [
@@ -1067,8 +1044,7 @@ mod tests {
         assert_eq!(compiled.errors.len(), 1);
         let set = compiled.rules;
         assert_eq!(set.len(), 1);
-        let literals = set.matcher.insensitive.as_ref().unwrap();
-        let rules: Vec<RuleIndex> = literals.targets().map(|t| t.rule).collect();
+        let rules: Vec<RuleIndex> = set.matcher.literals.targets().map(|t| t.rule).collect();
         assert_eq!(rules, [RuleIndex::new(0)]);
     }
 

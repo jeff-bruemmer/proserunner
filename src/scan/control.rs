@@ -17,6 +17,7 @@
 
 use std::ops::Range;
 
+use super::offset_map::OffsetMap;
 use super::piece::Piece;
 use crate::typo;
 
@@ -90,16 +91,12 @@ pub(super) fn parse(text: &str, end: usize, offset: impl Fn(usize) -> usize) -> 
 /// do.
 pub(super) fn html(pieces: &[Piece<'_>], out: &mut Vec<Directive>) {
     let mut text = String::new();
-    // (offset in `text`, source offset) where each piece starts.
-    let mut starts = Vec::with_capacity(pieces.len());
+    let mut map = OffsetMap::default();
     for piece in pieces {
-        starts.push((text.len(), piece.at));
+        map.extend(piece.at, piece.text.len());
         text.push_str(piece.text);
     }
-    let source = |i: usize| {
-        let p = starts.partition_point(|&(t, _)| t <= i).saturating_sub(1);
-        starts.get(p).map_or(0, |&(t, s)| s + (i - t))
-    };
+    let source = |i: usize| map.get(i).unwrap_or(0);
 
     let mut from = 0;
     while let Some(open) = text[from..].find("<!--").map(|i| from + i) {

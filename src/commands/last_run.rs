@@ -11,15 +11,15 @@
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::fs::{self, File};
+use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, BufWriter, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::SystemTime;
 
 use proserunner::ctx::Ctx;
-use proserunner::report::{self, Document, Numbered};
+use proserunner::report::{self, Document, Report, Reported};
 use proserunner::rules::RuleSet;
 use proserunner::walk;
 use serde::{Deserialize, Serialize};
@@ -119,15 +119,15 @@ pub(crate) fn shown(rules: &RuleSet, documents: &[Document]) -> Vec<Shown> {
 
 /// Issues in number order, under their files. A report numbers each
 /// file's issues in a row, so this keeps every number.
-fn kept<'run>(numbered: &[Numbered<'run>]) -> Vec<KeptFile<'run>> {
+fn kept<'run>(issues: &[Reported<'run>]) -> Vec<KeptFile<'run>> {
     let mut files: Vec<KeptFile<'run>> = Vec::new();
-    for n in numbered {
-        let issue = (Cow::Borrowed(n.rule.id.as_str()), n.shown());
+    for i in issues {
+        let issue = (Cow::Borrowed(i.rule.id.as_str()), i.shown());
         match files.last_mut() {
-            Some(f) if f.file == n.document.display => f.issues.push(issue),
+            Some(f) if f.file == i.file => f.issues.push(issue),
             _ => files.push(KeptFile {
-                path: n.document.path.as_deref().map(Cow::Borrowed),
-                file: Cow::Borrowed(&n.document.display),
+                path: i.path.map(Cow::Borrowed),
+                file: Cow::Borrowed(i.file),
                 issues: vec![issue],
             }),
         }
@@ -152,45 +152,35 @@ fn numbered(files: Vec<KeptFile<'_>>) -> Vec<Shown> {
     shown
 }
 
-/// Keeps the numbers of the issues of `documents` as the last run of
-/// `key`, if it can, and drops all but the [`KEPT`] most recent runs.
-pub(crate) fn save(ctx: &Ctx, key: &Key, rules: &RuleSet, documents: &[Document]) {
+/// Keeps the numbers of the issues in `report` as the last run of `key`,
+/// if it can, and drops all but the [`KEPT`] most recent runs.
+pub(crate) fn save(ctx: &Ctx, key: &Key, report: &Report<'_>) {
     let Some(cache) = &ctx.cache_dir else {
         return;
     };
     let kept = Kept {
         version: VERSION,
         key: Cow::Borrowed(key),
-        files: kept(&report::numbered(rules, documents)),
+        files: kept(&report.issues),
     };
     let dir = cache.join(DIR);
-    let written = replace(&dir, &key.file(), |out| {
-        serde_json::to_writer(out, &kept).map_err(io::Error::from)
-    });
+    let written = serde_json::to_vec(&kept)
+        .map_err(io::Error::from)
+        .and_then(|json| replace(&dir, &key.file(), &json));
     if let Ok(path) = written {
         prune(&dir, &path);
     }
 }
 
-/// Writes `name` in `dir` with `write`, through a temporary file, so a
+/// Writes `contents` to `name` in `dir`, through a temporary file, so a
 /// reader never sees half of it, and returns its path. Unlike a settings
 /// file, it doesn't wait for the disk: a crash costs at most one run's
 /// numbers.
-fn replace(
-    dir: &Path,
-    name: &str,
-    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
-) -> io::Result<PathBuf> {
+fn replace(dir: &Path, name: &str, contents: &[u8]) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(name);
     let tmp = dir.join(format!(".{name}.{}.tmp", process::id()));
-    let written = File::create(&tmp)
-        .and_then(|file| {
-            let mut out = BufWriter::new(file);
-            write(&mut out)?;
-            out.flush()
-        })
-        .and_then(|()| fs::rename(&tmp, &path));
+    let written = fs::write(&tmp, contents).and_then(|()| fs::rename(&tmp, &path));
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -251,8 +241,8 @@ mod tests {
         ];
         let shown = shown(&rules, &documents);
         assert_eq!(shown.len(), 3);
-        let issues = report::numbered(&rules, &documents);
-        let files = kept(&issues);
+        let report = report::build(&rules, &documents);
+        let files = kept(&report.issues);
         assert_eq!(files.len(), 2);
         assert_eq!(numbered(files), shown);
     }
@@ -262,9 +252,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut paths = Vec::new();
         for i in 0..KEPT + 5 {
-            paths.push(
-                replace(dir.path(), &format!("{i}.json"), |out| out.write_all(b"{}")).unwrap(),
-            );
+            paths.push(replace(dir.path(), &format!("{i}.json"), b"{}").unwrap());
         }
         let newest = &paths[0];
         prune(dir.path(), newest);

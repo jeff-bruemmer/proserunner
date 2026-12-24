@@ -56,8 +56,9 @@ pub(super) fn urls(block: &mut Block) {
     let marked = text
         .bytes()
         .fold(false, |marked, b| marked | (b == b':') | (b == b'@'));
-    let maybe = ["://", "mailto:", "@"];
-    if !(marked && maybe.iter().any(|m| text.contains(m))) && !text.contains("www.") {
+    let maybe = (marked && ["://", "mailto:", "@"].iter().any(|m| text.contains(m)))
+        || text.contains("www.");
+    if !maybe {
         return;
     }
     let Some(re) = URL.as_ref() else {

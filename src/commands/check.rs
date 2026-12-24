@@ -157,8 +157,8 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         }
     }
 
-    last_run::save(ctx, &key, &workspace.rules, &documents);
     let report = report::build(&workspace.rules, &documents);
+    last_run::save(ctx, &key, &report);
     if output.has_styles() && console::wants_styles() {
         console::styled_stdout(|out| format::write_styled(out, &report, output, &ctx.cwd))?;
     } else {
@@ -381,9 +381,7 @@ impl Lint<'_> {
                 let mut checked =
                     self.checker
                         .check(display, path, format, source, &Ignores::default())?;
-                if checked.document.is_clean() {
-                    checked.document.forget_source();
-                }
+                checked.document.forget_unneeded_source();
                 Ok(CheckedInput::Linted(checked, format))
             }
             reading::Read::Skipped(why) => Ok(CheckedInput::Skipped(why)),

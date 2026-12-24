@@ -40,9 +40,10 @@ to the source, and returns `Scanned { blocks, directives }`.
 
 **Matching:**
 
-- `words` and `terms` from every rule go into one hash table per case
-  mode, by their first word, so a block costs one lookup per word. Those
-  that start with a symbol (`.NET`) go into an Aho-Corasick automaton.
+- `words` and `terms` from every rule go into one hash table, by their
+  first word, so a block costs one lookup per word. Those that start with
+  a symbol (`.NET`) go into an Aho-Corasick automaton. Both ignore case,
+  and a case-sensitive entry is compared again as written.
 - `patterns` go into one `RegexSet`, and a pattern runs only in blocks
   where the set matches. Patterns too large to share a set run on every
   block, with a warning. None run in a block outside their rules' scopes.

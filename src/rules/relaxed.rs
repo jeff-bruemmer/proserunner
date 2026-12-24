@@ -11,38 +11,34 @@ use regex::Regex;
 /// repeats without a limit: one that can run out of its backtracking
 /// budget has to run, to report that it did.
 pub(super) fn relaxed(pattern: &str) -> Option<Regex> {
-    let tree = Expr::parse_tree(pattern).ok()?;
+    let mut tree = Expr::parse_tree(pattern).ok()?;
+    if !drop_lookaround(&mut tree.expr) {
+        return None;
+    }
     let mut source = String::new();
-    without_lookaround(&tree.expr)?.to_str(&mut source, 0);
+    tree.expr.to_str(&mut source, 0);
     Regex::new(&source).ok()
 }
 
-fn without_lookaround(expr: &Expr) -> Option<Expr> {
-    let all =
-        |exprs: &[Expr]| -> Option<Vec<Expr>> { exprs.iter().map(without_lookaround).collect() };
+/// Empties each lookaround in `expr`. False when what's left isn't for a
+/// linear regex: see [`relaxed`].
+fn drop_lookaround(expr: &mut Expr) -> bool {
     match expr {
-        Expr::LookAround(..) => Some(Expr::Empty),
-        Expr::Concat(parts) => all(parts).map(Expr::Concat),
-        Expr::Alt(branches) => all(branches).map(Expr::Alt),
-        Expr::Group(inner) => without_lookaround(inner).map(|e| Expr::Group(e.into())),
-        Expr::Repeat {
-            child,
-            lo,
-            hi,
-            greedy,
-        } if *hi != usize::MAX => Some(Expr::Repeat {
-            child: Box::new(without_lookaround(child)?),
-            lo: *lo,
-            hi: *hi,
-            greedy: *greedy,
-        }),
-        Expr::Assertion(Assertion::EndTextIgnoreTrailingNewlines { .. }) => None,
+        Expr::LookAround(..) => {
+            *expr = Expr::Empty;
+            true
+        }
+        Expr::Repeat { hi: usize::MAX, .. }
+        | Expr::Assertion(Assertion::EndTextIgnoreTrailingNewlines { .. }) => false,
+        Expr::Concat(_) | Expr::Alt(_) | Expr::Group(_) | Expr::Repeat { .. } => {
+            expr.children_iter_mut().all(drop_lookaround)
+        }
         Expr::Empty
         | Expr::Any { .. }
         | Expr::Assertion(_)
         | Expr::Literal { .. }
-        | Expr::Delegate { .. } => Some(expr.clone()),
-        _ => None,
+        | Expr::Delegate { .. } => true,
+        _ => false,
     }
 }
 

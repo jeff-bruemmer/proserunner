@@ -1,6 +1,6 @@
-//! Where each byte of a block's view is in the source.
+//! Where each byte of text built from a source is in the source.
 
-/// The source offset of each view byte, kept as runs of bytes that are
+/// The source offset of each byte of a view, such as a block's text, kept as runs of bytes that are
 /// next to each other in both. A line of prose is one run, however long.
 #[derive(Debug, Clone, Default)]
 pub(super) struct OffsetMap {

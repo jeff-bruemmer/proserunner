@@ -42,14 +42,12 @@ impl Iterator for Words<'_> {
 
     fn next(&mut self) -> Option<Range<usize>> {
         let text = self.text;
-        let start = loop {
-            match word_char_len(text, self.at)? {
-                Ok(_) => break self.at,
-                Err(len) => self.at += len,
-            }
-        };
+        while let (false, len) = word_char_at(text, self.at)? {
+            self.at += len;
+        }
+        let start = self.at;
         loop {
-            while let Some(Ok(len)) = word_char_len(text, self.at) {
+            while let Some((true, len)) = word_char_at(text, self.at) {
                 self.at += len;
             }
             let Some((c, len)) = char_at(text, self.at) else {
@@ -76,27 +74,12 @@ impl Iterator for Words<'_> {
     }
 }
 
-/// Which ASCII characters are word characters: see [`is_word_char`].
-static ASCII_WORD: [bool; 128] = {
-    let mut table = [false; 128];
-    let mut b = 0;
-    while b < 128 {
-        table[b] = (b as u8).is_ascii_alphanumeric() || b as u8 == b'_';
-        b += 1;
-    }
-    table
-};
-
-/// The length of the character at byte `i` of `s`: `Ok` for a word
-/// character, `Err` for another. `None` past the end.
+/// Whether the character at byte `i` of `s` is a word character, and its
+/// length. `None` past the end.
 #[inline]
-pub(crate) fn word_char_len(s: &str, i: usize) -> Option<Result<usize, usize>> {
-    let b = *s.as_bytes().get(i)?;
-    if let Some(&word) = ASCII_WORD.get(usize::from(b)) {
-        return Some(if word { Ok(1) } else { Err(1) });
-    }
+pub(crate) fn word_char_at(s: &str, i: usize) -> Option<(bool, usize)> {
     let (c, len) = char_at(s, i)?;
-    Some(if is_word_char(c) { Ok(len) } else { Err(len) })
+    Some((is_word_char(c), len))
 }
 
 /// The character at byte `i` of `s`, and its length, reading ASCII
