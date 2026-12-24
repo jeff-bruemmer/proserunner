@@ -100,11 +100,14 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         reading: &reader,
         checker: &checker,
     };
-    let read: Vec<CheckedInput> = walk
-        .inputs
-        .par_iter()
-        .map(|input| lint.check(input))
-        .collect::<Result<_>>()?;
+    let read: Vec<CheckedInput> = match walk.inputs.as_slice() {
+        // Starting the thread pool costs more than checking most files.
+        [input] => vec![lint.check(input)?],
+        inputs => inputs
+            .par_iter()
+            .map(|input| lint.check(input))
+            .collect::<Result<_>>()?,
+    };
     let mut documents = Vec::with_capacity(read.len());
     let mut formats = Vec::with_capacity(read.len());
     for r in read {
@@ -154,8 +157,8 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         }
     }
 
+    last_run::save(ctx, &key, &workspace.rules, &documents);
     let report = report::build(&workspace.rules, &documents);
-    last_run::save(ctx, &key, last_run::shown(&workspace.rules, &documents));
     if output.has_styles() && console::wants_styles() {
         console::styled_stdout(|out| format::write_styled(out, &report, output, &ctx.cwd))?;
     } else {
@@ -375,9 +378,12 @@ impl Lint<'_> {
                 format,
                 source,
             } => {
-                let checked =
+                let mut checked =
                     self.checker
                         .check(display, path, format, source, &Ignores::default())?;
+                if checked.document.is_clean() {
+                    checked.document.forget_source();
+                }
                 Ok(CheckedInput::Linted(checked, format))
             }
             reading::Read::Skipped(why) => Ok(CheckedInput::Skipped(why)),

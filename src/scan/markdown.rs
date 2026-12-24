@@ -56,7 +56,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         let text = source.get(body..).unwrap_or("");
         let events = Parser::new_ext(text, extensions()).into_offset_iter();
         let mut rest = read(text, options, events).unwrap_or_default();
-        rest.remap(|i| i + body);
+        rest.shift(body);
         rest
     });
     blocks.extend(rest.blocks);

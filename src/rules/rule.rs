@@ -139,7 +139,7 @@ pub struct Form {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Engine {
-    /// The shared Aho-Corasick automaton.
+    /// The shared table of words.
     Literal,
     /// A linear-time regex, run where the shared `RegexSet` says it matches.
     Regex,

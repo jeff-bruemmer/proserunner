@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use crate::prose;
 use crate::rules::checks::{Candidate, Covered, Doc, Found};
-use crate::rules::{EntryRef, Level, RuleIndex, RuleSet, Target};
+use crate::rules::{Backtracking, EntryRef, Level, RuleIndex, RuleSet, Target};
 use crate::scan::{self, Block, Directive, Format, Options, Scanned};
 
 /// A match a rule reports: where it is, what found it, and how serious it
@@ -114,7 +114,10 @@ pub fn scanned(rules: &RuleSet, source: &str, scanned: Scanned) -> Linted {
     };
     let mut scratch = String::new();
     let mut candidates = Vec::new();
-    let mut hits: Vec<Vec<Hit>> = Vec::with_capacity(blocks.len());
+    // Only a check that sees the whole document adds hits to a block after
+    // the block is matched. Without one, each block's are resolved at once.
+    let has_document_checks = rules.has_document_checks();
+    let mut hits: Vec<Vec<Hit>> = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
         let mut found = Vec::new();
         let mut matched = Matched {
@@ -124,9 +127,15 @@ pub fn scanned(rules: &RuleSet, source: &str, scanned: Scanned) -> Linted {
             exhausted: &mut linted.exhausted,
         };
         block_hits(rules, block, source, &mut scratch, &mut matched);
-        hits.push(found);
+        if has_document_checks {
+            hits.push(found);
+        } else {
+            resolve(rules, block, source, found, &mut linted.issues);
+        }
     }
-    document_hits(rules, blocks, candidates, &mut hits);
+    if has_document_checks {
+        document_hits(rules, blocks, candidates, &mut hits);
+    }
     for (block, hits) in blocks.iter().zip(hits) {
         resolve(rules, block, source, hits, &mut linted.issues);
     }
@@ -146,8 +155,7 @@ struct Matched<'out, 'block> {
 }
 
 /// What every rule's entries and block checks match in one block, and
-/// what check wants find there. `scratch` is reused between blocks for
-/// the lowercased text.
+/// what check wants find there. `scratch` is reused between blocks.
 fn block_hits<'block>(
     rules: &RuleSet,
     block: &'block Block,
@@ -184,27 +192,23 @@ fn block_hits<'block>(
         }
     };
 
-    if let Some(literals) = &m.insensitive {
-        // Same length as `text`, so offsets carry over.
-        scratch.clear();
-        scratch.push_str(text);
-        scratch.make_ascii_lowercase();
-        for found in literals.automaton.find_overlapping_iter(scratch.as_str()) {
-            for t in &literals.targets[found.pattern().as_usize()] {
-                push(t, found.start(), found.end(), Vec::new());
-            }
-        }
+    for literals in [&m.insensitive, &m.sensitive].into_iter().flatten() {
+        literals.each(text, scratch, |t, start, end| {
+            push(t, start, end, Vec::new());
+        });
     }
-    if let Some(literals) = &m.sensitive {
-        for found in literals.automaton.find_overlapping_iter(text) {
-            for t in &literals.targets[found.pattern().as_usize()] {
-                push(t, found.start(), found.end(), Vec::new());
-            }
-        }
-    }
+    // Matches outside a rule's scope are dropped later, so when no regex's
+    // rule covers the block, none needs to run.
+    let covered = |&rule: &RuleIndex| rules.get(rule).is_some_and(|r| r.applies_to(block));
+    let set_members = if m.set_rules.iter().any(covered) {
+        m.set_members.as_slice()
+    } else {
+        &[]
+    };
     // Without a set, every regex runs: slower, but nothing is missed.
-    let candidates = m.set.as_ref().map(|set| set.matches(text));
-    for (i, member) in m.set_members.iter().enumerate() {
+    let set = m.set.as_ref().filter(|_| !set_members.is_empty());
+    let candidates = set.map(|set| set.matches(text));
+    for (i, member) in set_members.iter().enumerate() {
         let (t, regex) = (&member.target, &member.regex);
         if candidates.as_ref().is_some_and(|c| !c.matched(i)) {
             continue;
@@ -221,7 +225,10 @@ fn block_hits<'block>(
         }
     }
     let mut exhausted = Vec::new();
-    for member in &m.fancy {
+    for Backtracking { member, filter } in &m.fancy {
+        if filter.as_ref().is_some_and(|f| !f.is_match(text)) {
+            continue;
+        }
         let (t, regex) = (&member.target, &member.regex);
         // A pattern that exceeds its backtracking budget stops matching
         // in this block rather than stalling the run, and says so.
@@ -586,6 +593,34 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn a_long_block_a_pattern_cant_match_uses_no_budget() {
+        let set = rules(&[(
+            "t/p",
+            "schema = 1\nmessage = \"m\"\npatterns = ['fast(?= track)']",
+        )]);
+        let source = "word ".repeat(30_000);
+        let linted = document(&set, Format::Text, &source, Options::default());
+        assert!(linted.exhausted.is_empty());
+    }
+
+    #[test]
+    fn regexes_only_find_what_is_in_their_rules_scope() {
+        let set = rules(&[
+            (
+                "t/h",
+                "schema = 1\nmessage = \"m\"\nscope = [\"heading\"]\npatterns = ['x\\d']",
+            ),
+            (
+                "t/l",
+                "schema = 1\nmessage = \"m\"\nscope = [\"list\"]\npatterns = ['x\\d']",
+            ),
+        ]);
+        let ids =
+            |source| -> Vec<String> { found(&set, source).into_iter().map(|f| f.0).collect() };
+        assert_eq!(ids("# x1\n\nx2\n\n- x3\n"), ["t/h", "t/l"]);
     }
 
     #[test]

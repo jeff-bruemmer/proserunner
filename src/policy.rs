@@ -422,29 +422,32 @@ impl Policy {
                     && self.setting_here(&here, e.rule).map(|(set, _)| set) != Some(Setting::Off)
             })
             .collect();
-        let mut issues = Vec::with_capacity(linted.issues.len());
         let mut suppressed = Vec::new();
-        for mut issue in linted.issues {
+        // `None` for an issue it hides.
+        let mut kept = |mut issue: Issue| {
             if !self.keeps(issue.rule) {
-                continue;
+                return None;
             }
             let line = || Some(index.position(source, issue.span.start).line);
             let setting = self.setting_here(&here, issue.rule);
             let hidden_by = self.hidden_by(&issue, setting, &control, &here, &ignored, &line);
             if hidden_by.is_some() && !self.keep_suppressed {
-                continue;
+                return None;
             }
             if let Some(level) = setting.and_then(|(set, _)| set.level()) {
                 issue.level = level;
             }
-            match hidden_by {
-                None => issues.push(issue),
-                Some(why) => suppressed.push(Suppressed {
-                    issue,
-                    why: why.to_suppression(),
-                }),
-            }
-        }
+            let Some(why) = hidden_by else {
+                return Some(issue);
+            };
+            suppressed.push(Suppressed {
+                issue,
+                why: why.to_suppression(),
+            });
+            None
+        };
+        // Collecting what `into_iter` gives reuses its memory.
+        let issues = linted.issues.into_iter().filter_map(&mut kept).collect();
         Ok(Applied {
             issues,
             exhausted,

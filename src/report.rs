@@ -45,6 +45,19 @@ impl Document {
         }
     }
 
+    /// Whether a report has nothing to show from it.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.issues.is_empty() && self.suppressed.is_empty()
+    }
+
+    /// Drops the text, which only placing and showing issues needs. A run
+    /// holds every document until it reports, and most have no issues.
+    pub fn forget_source(&mut self) {
+        self.source = String::new();
+        self.index = LineIndex::new("");
+    }
+
     /// The source's line starts.
     #[must_use]
     pub fn index(&self) -> &LineIndex {
