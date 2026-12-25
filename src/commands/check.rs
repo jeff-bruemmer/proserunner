@@ -73,8 +73,8 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     let mut settings = RunSettings::try_new(config)?;
     settings.quoted_text = cli::switch(args.quoted_text, args.no_quoted_text, settings.quoted_text);
     settings.code_blocks = cli::switch(args.code_blocks, args.no_code_blocks, settings.code_blocks);
-    settings.only = only_rules(&workspace.rules, &args.rules)?;
-    settings.keep_suppressed = args.show_suppressed;
+    settings.keep.only = only_rules(&workspace.rules, &args.rules)?;
+    settings.keep.suppressed = args.show_suppressed;
 
     let excluded = |p: &Path| config.exclude.is_match(&ctx.absolute(p));
     let format_of = |p: &Path| config.format_of(&ctx.absolute(p));
@@ -125,7 +125,7 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
             numbers.as_deref(),
             last,
             last_run::shown(&workspace.rules, &documents),
-            settings.only.as_ref(),
+            settings.keep.only.as_ref(),
         )?;
         // Check those files again with the list as it is now, so the
         // report hides what the next run's will.

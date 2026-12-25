@@ -180,9 +180,7 @@ pub(crate) fn ignore_reported(
         .iter()
         .filter_map(|s| Some(entry(s, ignores::file_for(ctx, &scope, s.path.as_deref()?))))
         .collect();
-    let added = ignores::edit(ctx, &scope, |store| {
-        store.add_issues(entries.iter().cloned())
-    })?;
+    let added = ignores::edit(ctx, &scope, |store| store.add_issues(entries))?;
     let path = ignores::path(ctx, &scope)?;
     let list = format!("{} ({})", ignore::list_name(&scope), ctx.display(&path));
     let ignored = english::count(chosen.len(), "issue");

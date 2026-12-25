@@ -158,6 +158,11 @@ pub fn parse(text: &str) -> Result<IgnoreFile, String> {
     Ok(file)
 }
 
+/// [`parse`], with the error naming `origin`, the list's path as shown.
+fn parsed(text: &str, origin: &str) -> Result<IgnoreFile> {
+    parse(text).map_err(|m| Error::config(origin, m))
+}
+
 /// Where a scope keeps its list.
 pub fn path(ctx: &Ctx, scope: &ListScope) -> Result<PathBuf> {
     Ok(scope.dir(ctx)?.join(FILE))
@@ -167,9 +172,7 @@ pub fn path(ctx: &Ctx, scope: &ListScope) -> Result<PathBuf> {
 pub fn read(ctx: &Ctx, scope: &ListScope) -> Result<Option<IgnoreFile>> {
     let path = path(ctx, scope)?;
     match fs::read_to_string(&path) {
-        Ok(text) => parse(&text)
-            .map(Some)
-            .map_err(|m| Error::config(ctx.display(&path), m)),
+        Ok(text) => parsed(&text, &ctx.display(&path)).map(Some),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::io(&path, e)),
     }
@@ -220,8 +223,8 @@ pub fn is_stale(ctx: &Ctx, scope: &ListScope, entry: &Entry) -> bool {
 // ---------------------------------------------------------------------
 // Editing.
 
-/// A scope's list, open for editing. The TOML document is the only copy:
-/// each edit reads the list from it, so the two can't disagree.
+/// A scope's list, open for editing. The TOML document is the only copy;
+/// each edit reads the list from it.
 #[derive(Debug)]
 pub struct Store {
     path: PathBuf,
@@ -241,8 +244,9 @@ pub fn edit<T>(ctx: &Ctx, scope: &ListScope, f: impl FnOnce(&mut Store) -> Resul
     let out = f(&mut store)?;
     if store.changed {
         // An edit that left a list no run could read is never written.
-        store.list()?;
-        store::write(&store.path, &store.doc.to_string())?;
+        let text = store.doc.to_string();
+        parsed(&text, &store.origin)?;
+        store::write(&store.path, &text)?;
     }
     Ok(out)
 }
@@ -254,7 +258,7 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => NEW_FILE.to_owned(),
             Err(e) => return Err(Error::io(path, e)),
         };
-        parse(&text).map_err(|m| Error::config(origin, m))?;
+        parsed(&text, origin)?;
         let doc = text
             .parse::<DocumentMut>()
             .map_err(|e| Error::config(origin, e.to_string().trim_end().to_owned()))?;
@@ -268,36 +272,39 @@ impl Store {
 
     /// The list as the document reads now.
     fn list(&self) -> Result<IgnoreFile> {
-        parse(&self.doc.to_string()).map_err(|m| Error::config(&self.origin, m))
+        parsed(&self.doc.to_string(), &self.origin)
     }
 
     /// Adds a whole match to ignore everywhere. False if it's already there.
-    pub fn add_accept(&mut self, word: &str) -> Result<bool> {
+    pub fn add_accept(&mut self, word: &str) -> bool {
         let word = prose::normalize(word);
-        if self.list()?.accept.iter().any(|a| key(a) == key(&word)) {
-            return Ok(false);
+        let k = key(&word);
+        let accept = self
+            .doc
+            .entry("accept")
+            .or_insert_with(|| toml_edit::value(Array::new()));
+        let Some(array) = accept.as_array_mut() else {
+            return false;
+        };
+        if array.iter().filter_map(Value::as_str).any(|a| key(a) == k) {
+            return false;
         }
-        if self.doc.get("accept").and_then(Item::as_array).is_none() {
-            self.doc.insert("accept", toml_edit::value(Array::new()));
-        }
-        if let Some(array) = self.doc.get_mut("accept").and_then(Item::as_array_mut) {
-            array.push(word.as_str());
-        }
+        array.push(word.as_str());
         self.changed = true;
-        Ok(true)
+        true
     }
 
     /// Removes a whole match. False if it wasn't there.
-    pub fn remove_accept(&mut self, word: &str) -> Result<bool> {
+    pub fn remove_accept(&mut self, word: &str) -> bool {
         let k = key(word);
-        if !self.list()?.accept.iter().any(|a| key(a) == k) {
-            return Ok(false);
-        }
-        if let Some(array) = self.doc.get_mut("accept").and_then(Item::as_array_mut) {
-            array.retain(|v| v.as_str().is_none_or(|s| key(s) != k));
-        }
-        self.changed = true;
-        Ok(true)
+        let Some(array) = self.doc.get_mut("accept").and_then(Item::as_array_mut) else {
+            return false;
+        };
+        let before = array.len();
+        array.retain(|v| v.as_str().is_none_or(|s| key(s) != k));
+        let removed = array.len() < before;
+        self.changed |= removed;
+        removed
     }
 
     /// Adds issue entries, leaving out each that's already there; returns
@@ -591,8 +598,8 @@ mod tests {
         .unwrap();
 
         edit(&ctx, &scope, |s| {
-            assert!(s.add_accept("hopefully")?);
-            assert!(!s.add_accept("KUBERNETES")?);
+            assert!(s.add_accept("hopefully"));
+            assert!(!s.add_accept("KUBERNETES"));
             let entries = [
                 entry("~/a.md", "utilize"),
                 entry("~/a.md", "Utilize"),
@@ -610,8 +617,8 @@ mod tests {
         assert_eq!(list.issue.len(), 2);
 
         edit(&ctx, &scope, |s| {
-            assert!(s.remove_accept("kubernetes")?);
-            assert!(!s.remove_accept("absent")?);
+            assert!(s.remove_accept("kubernetes"));
+            assert!(!s.remove_accept("absent"));
             assert_eq!(s.retain_issues(|e| e.file != "~/a.md")?, 1);
             Ok(())
         })
@@ -661,7 +668,7 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
 
         edit(&ctx, &scope, |s| {
-            assert!(s.add_accept("Utilize")?);
+            assert!(s.add_accept("Utilize"));
             assert_eq!(s.add_issues([entry("~/a.md", "Leverage")])?, 1);
             Ok(())
         })
@@ -687,7 +694,7 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let broken = "schema = 1\naccept = [\"a\"\n";
         fs::write(&path, broken).unwrap();
-        let e = edit(&ctx, &ListScope::Global, |s| s.add_accept("b")).unwrap_err();
+        let e = edit(&ctx, &ListScope::Global, |s| Ok(s.add_accept("b"))).unwrap_err();
         assert!(e.to_string().contains("ignores.toml"), "{e}");
         assert_eq!(fs::read_to_string(&path).unwrap(), broken);
     }

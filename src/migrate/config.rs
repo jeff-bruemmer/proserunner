@@ -101,21 +101,20 @@ pub fn pending_hint(ctx: &Ctx, project: Option<&Path>) -> Option<String> {
 /// for its conversion, so one written first would keep `migrate` from
 /// ever converting it.
 pub fn require_converted(ctx: &Ctx, scope: &ListScope) -> Result<()> {
-    let (dir, root) = match scope {
-        ListScope::Global => (to_migrate(ctx, None).0.map(Path::to_path_buf), None),
-        ListScope::Project(root) => {
-            let root = to_migrate(ctx, Some(root)).1;
-            (root.map(|root| root.join(PROJECT_DIR)), root)
-        }
+    let root = match scope {
+        ListScope::Global => None,
+        ListScope::Project(root) => Some(root.as_path()),
     };
-    match dir {
-        None => Ok(()),
-        Some(dir) => Err(Error::Usage(format!(
-            "settings written to {} now would keep its proserunner 0.8 settings from converting; run {} first",
-            ctx.display(&dir),
-            command(ctx, root)
-        ))),
+    let (user, project) = to_migrate(ctx, root);
+    let unconverted = if root.is_some() { project } else { user };
+    if unconverted.is_none() {
+        return Ok(());
     }
+    Err(Error::Usage(format!(
+        "settings written to {} now would keep its proserunner 0.8 settings from converting; run {} first",
+        ctx.display(&scope.dir(ctx)?),
+        command(ctx, root)
+    )))
 }
 
 /// The command that converts the 0.8 settings found, with where to run it

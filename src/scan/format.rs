@@ -26,21 +26,19 @@ pub enum Format {
 }
 
 impl Format {
-    /// Every format. A new one is a variant, an entry here, and an arm in
-    /// each `match` below.
-    const ALL: [Format; 7] = [
-        Format::Markdown,
-        Format::Mdx,
-        Format::Org,
-        Format::Text,
-        Format::Html,
-        Format::Asciidoc,
-        Format::Typst,
-    ];
-
-    /// Every format, in the order `--stdin-format` lists them.
+    /// Every format, in the order `--stdin-format` lists them. A new one
+    /// is a variant, an entry here, and an arm in each `match` below.
     pub fn all() -> impl Iterator<Item = Format> {
-        Format::ALL.into_iter()
+        [
+            Format::Markdown,
+            Format::Mdx,
+            Format::Org,
+            Format::Text,
+            Format::Html,
+            Format::Asciidoc,
+            Format::Typst,
+        ]
+        .into_iter()
     }
 
     /// What config and `--stdin-format` call it.
@@ -57,7 +55,7 @@ impl Format {
     }
 
     /// The extensions it claims: lowercase, without the dot.
-    pub fn own_extensions(self) -> &'static [&'static str] {
+    fn own_extensions(self) -> &'static [&'static str] {
         match self {
             Format::Markdown => &["md", "markdown"],
             Format::Mdx => &["mdx"],

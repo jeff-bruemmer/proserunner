@@ -93,7 +93,7 @@ fuzz_target!(init: contain::quiet_hook(), |data: &[u8]| {
     settings.quoted_text = options.quoted_text;
     settings.code_blocks = options.code_blocks;
     // Hidden issues get checked too.
-    settings.keep_suppressed = true;
+    settings.keep.suppressed = true;
     let checker = Checker::new(&RULES, &POLICY, &settings);
     // A comment that turns off a rule no one has is an error, as it is in
     // a run.

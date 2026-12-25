@@ -102,11 +102,12 @@ fn change_accept(
     ctx: &Ctx,
     scope: &ListScope,
     words: &[String],
-    change: impl Fn(&mut Store, &str) -> Result<bool>,
+    change: impl Fn(&mut Store, &str) -> bool,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let words = normalized(words)?;
-    let changed: Vec<bool> =
-        ignores::edit(ctx, scope, |s| words.iter().map(|w| change(s, w)).collect())?;
+    let changed: Vec<bool> = ignores::edit(ctx, scope, |s| {
+        Ok(words.iter().map(|w| change(s, w)).collect())
+    })?;
     Ok(split_quoted(&words, &changed))
 }
 

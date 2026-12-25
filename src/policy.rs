@@ -37,21 +37,21 @@ pub struct Policy {
 
 /// What a run keeps of what [`Policy::apply`] decides. The default keeps
 /// every rule's issues, and drops the hidden ones.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 #[non_exhaustive]
-pub struct Keep<'run> {
+pub struct Keep {
     /// The rules whose issues, patterns that gave up and hidden issues
     /// are kept; `None` keeps every rule's.
-    pub only: Option<&'run HashSet<RuleIndex>>,
+    pub only: Option<HashSet<RuleIndex>>,
     /// Whether to keep the issues the policy hides, with why, in
     /// [`Applied::suppressed`]. That costs a copy of each one.
     pub suppressed: bool,
 }
 
-impl Keep<'_> {
+impl Keep {
     /// Whether this run keeps `rule`'s issues.
-    fn rule(self, rule: RuleIndex) -> bool {
-        self.only.is_none_or(|only| only.contains(&rule))
+    fn rule(&self, rule: RuleIndex) -> bool {
+        self.only.as_ref().is_none_or(|only| only.contains(&rule))
     }
 }
 
@@ -370,7 +370,7 @@ impl Policy {
         source: &str,
         linted: Linted,
         index: &LineIndex,
-        keep: Keep<'_>,
+        keep: &Keep,
     ) -> Result<Applied, ControlError> {
         let control = Control::try_new(&linted.directives, source, |id| self.ids.find(id))?;
         let here: Vec<&Scoped> = match path {
@@ -557,7 +557,7 @@ mod tests {
                 source,
                 linted,
                 &LineIndex::new(source),
-                Keep::default(),
+                &Keep::default(),
             )
             .unwrap()
             .issues
@@ -569,7 +569,7 @@ mod tests {
     const TEXT: &str = "I think synergy and leverage.";
 
     /// Keeps what the policy hides too.
-    const HIDDEN_TOO: Keep<'static> = Keep {
+    const HIDDEN_TOO: Keep = Keep {
         only: None,
         suppressed: true,
     };
@@ -766,7 +766,7 @@ mod tests {
         .unwrap();
         let source =
             "I think synergy and leverage.\n\n<!-- proserunner-disable-next-line -->\nsynergy\n";
-        let why = |keep: Keep<'_>| {
+        let why = |keep: &Keep| {
             let linted = lint::document(&r, Format::Markdown, source, Options::default());
             let applied = p
                 .apply(
@@ -784,9 +784,9 @@ mod tests {
                 .map(|s| (s.issue.matched, s.why))
                 .collect::<Vec<_>>()
         };
-        assert!(why(Keep::default()).is_empty(), "kept only when asked");
+        assert!(why(&Keep::default()).is_empty(), "kept only when asked");
         assert_eq!(
-            why(HIDDEN_TOO),
+            why(&HIDDEN_TOO),
             [
                 (
                     "I think".into(),
@@ -825,7 +825,7 @@ mod tests {
         .unwrap();
         let linted = lint::document(&r, Format::Markdown, TEXT, Options::default());
         let applied = p
-            .apply(None, TEXT, linted, &LineIndex::new(TEXT), HIDDEN_TOO)
+            .apply(None, TEXT, linted, &LineIndex::new(TEXT), &HIDDEN_TOO)
             .unwrap();
         let hidden: Vec<(&str, Level)> = applied
             .suppressed
@@ -872,7 +872,7 @@ mod tests {
         let (r, p) = policy("schema = 1\naccept = [\"synergy\"]", Ignores::default()).unwrap();
         let jargon = r.find("default/jargon").unwrap().index;
         let hedging = r.find("default/hedging").unwrap().index;
-        let apply = |only: Option<&HashSet<RuleIndex>>| {
+        let apply = |only: Option<HashSet<RuleIndex>>| {
             let mut linted = lint::document(&r, Format::Markdown, TEXT, Options::default());
             linted.exhausted = vec![
                 Exhausted {
@@ -889,7 +889,7 @@ mod tests {
                 },
             ];
             let keep = Keep { only, ..HIDDEN_TOO };
-            p.apply(None, TEXT, linted, &LineIndex::new(TEXT), keep)
+            p.apply(None, TEXT, linted, &LineIndex::new(TEXT), &keep)
                 .unwrap()
         };
 
@@ -904,7 +904,7 @@ mod tests {
         assert_eq!(all.suppressed.len(), 1);
         assert_eq!(all.exhausted.len(), 2);
 
-        let only_jargon = apply(Some(&[jargon].into()));
+        let only_jargon = apply(Some([jargon].into()));
         assert_eq!(
             only_jargon
                 .issues
@@ -930,7 +930,7 @@ mod tests {
             [jargon]
         );
 
-        let only_hedging = apply(Some(&[hedging].into()));
+        let only_hedging = apply(Some([hedging].into()));
         assert_eq!(
             only_hedging
                 .issues
@@ -957,7 +957,7 @@ mod tests {
         let lines: Vec<usize> = {
             let index = LineIndex::new(source);
             let linted = lint::document(&r, Format::Markdown, source, Options::default());
-            p.apply(None, source, linted, &index, Keep::default())
+            p.apply(None, source, linted, &index, &Keep::default())
                 .unwrap()
                 .issues
                 .iter()
@@ -985,7 +985,7 @@ mod tests {
                     source,
                     linted,
                     &LineIndex::new(source),
-                    Keep::default(),
+                    &Keep::default(),
                 )
                 .unwrap()
                 .exhausted
@@ -1016,7 +1016,7 @@ mod tests {
                 source,
                 linted,
                 &LineIndex::new(source),
-                Keep::default(),
+                &Keep::default(),
             )
         };
         let e = apply("<!-- proserunner-disable default/jargn -->").unwrap_err();
@@ -1073,7 +1073,7 @@ mod tests {
                     source,
                     linted,
                     &LineIndex::new(source),
-                    Keep::default(),
+                    &Keep::default(),
                 )
                 .unwrap()
                 .issues
@@ -1090,7 +1090,7 @@ mod tests {
                     source,
                     linted,
                     &LineIndex::new(source),
-                    Keep::default(),
+                    &Keep::default(),
                 )
                 .is_err()
         );

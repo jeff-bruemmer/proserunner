@@ -218,23 +218,23 @@ impl Named {
     fn skipped(&mut self, path: &Path, root: &Path) -> bool {
         let depth = ctx::below(path, root).components().count();
         let entries: Vec<&Path> = path.ancestors().take(depth).collect();
-        entries.into_iter().rev().any(|entry| {
-            self.ignored(entry, /*is_dir=*/ entry != path)
-                .unwrap_or(false)
-        })
+        entries
+            .into_iter()
+            .rev()
+            .any(|entry| self.ignored(entry, /*is_dir=*/ entry != path))
     }
 
-    /// Whether the `.proserunnerignore` files above `entry` ignore it, or
-    /// `None` when none has an opinion. The nearest with one decides, as
-    /// in a walk.
-    fn ignored(&mut self, entry: &Path, is_dir: bool) -> Option<bool> {
-        entry.ancestors().skip(1).find_map(|dir| {
+    /// Whether the `.proserunnerignore` files above `entry` ignore it. The
+    /// nearest with an opinion decides, as in a walk.
+    fn ignored(&mut self, entry: &Path, is_dir: bool) -> bool {
+        let nearest = entry.ancestors().skip(1).find_map(|dir| {
             let ignores = self
                 .dirs
                 .entry(dir.to_path_buf())
-                .or_insert_with(|| ignore_file(dir, &dir.join(IGNORE_FILE)));
+                .or_insert_with(|| ignore_file(dir));
             verdict(ignores.matched(entry, is_dir))
-        })
+        });
+        nearest.unwrap_or(false)
     }
 }
 
@@ -247,9 +247,10 @@ fn verdict<T>(found: Match<T>) -> Option<bool> {
     }
 }
 
-/// The ignore file `file` as a matcher rooted at `dir`, empty when there's
-/// no such file. A line that doesn't parse is skipped, as a walk skips it.
-fn ignore_file(dir: &Path, file: &Path) -> Gitignore {
+/// The `.proserunnerignore` in `dir` as a matcher, empty when there's
+/// none. A line that doesn't parse is skipped, as a walk skips it.
+fn ignore_file(dir: &Path) -> Gitignore {
+    let file = dir.join(IGNORE_FILE);
     let mut builder = GitignoreBuilder::new(dir);
     if file.is_file() {
         let _ = builder.add(file);
@@ -539,46 +540,45 @@ mod tests {
         assert_eq!(names(true), ["a.md"]);
     }
 
-    /// Writes `files` under a new directory, where `{root}` in a text
-    /// stands for that directory, and checks that naming each Markdown
-    /// file with `force` keeps exactly the ones a walk of it finds.
-    /// Returns those, relative and sorted.
-    fn forced_keeps_what_a_walk_finds(files: &[(&str, &str)]) -> Vec<String> {
+    /// Writes `files`, each a path and its text, under a new directory.
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
         for (name, text) in files {
-            let path = root.join(name);
+            let path = dir.path().join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text.replace("{root}", &root.display().to_string())).unwrap();
+            fs::write(path, text).unwrap();
         }
-        let found = |filters: Filters<'_>, paths: &[PathBuf]| {
-            let walk = inputs(paths, filters).unwrap();
-            let mut names: Vec<String> = walk
-                .inputs
-                .iter()
-                .filter_map(|i| match i {
-                    Input::File { path, .. } => Some(ctx::slashed(path.strip_prefix(root).ok()?)),
-                    Input::Stdin => None,
-                })
-                .collect();
-            names.sort();
-            names
-        };
-        let mut filters = Filters::new(root, &Format::of);
-        let walked = found(filters, &[root.to_path_buf()]);
-        let named: Vec<PathBuf> = files
-            .iter()
-            .filter(|(name, _)| name.ends_with(".md"))
-            .map(|(name, _)| root.join(name))
-            .collect();
-        filters.force = true;
-        assert_eq!(found(filters, &named), walked);
-        walked
+        dir
     }
 
+    /// The files `inputs` gives for `paths`: relative to `filters.cwd`,
+    /// slashed and sorted.
+    fn found(filters: Filters<'_>, paths: &[PathBuf]) -> Vec<String> {
+        let walk = inputs(paths, filters).unwrap();
+        let mut names: Vec<String> = walk
+            .inputs
+            .iter()
+            .filter_map(|i| match i {
+                Input::File { path, .. } => {
+                    Some(ctx::slashed(path.strip_prefix(filters.cwd).ok()?))
+                }
+                Input::Stdin => None,
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Naming each file with `force` keeps exactly the ones a walk finds.
     #[test]
     fn forced_excludes_take_the_nearest_ignore_file_as_a_walk_does() {
-        let walked = forced_keeps_what_a_walk_finds(&[
+        let names = [
+            "sub/ok.draft.md",
+            "sub/other.draft.md",
+            "old/kept.md",
+            "a.md",
+        ];
+        let dir = tree(&[
             (".proserunnerignore", "*.draft.md\nold/\n"),
             ("sub/.proserunnerignore", "!ok.draft.md\n"),
             ("sub/ok.draft.md", "x"),
@@ -588,7 +588,12 @@ mod tests {
             ("old/kept.md", "x"),
             ("a.md", "x"),
         ]);
+        let root = dir.path();
+        let mut filters = Filters::new(root, &Format::of);
+        let walked = found(filters, &[root.to_path_buf()]);
         assert_eq!(walked, ["a.md", "sub/ok.draft.md"]);
+        filters.force = true;
+        assert_eq!(found(filters, &names.map(|n| root.join(n))), walked);
     }
 
     /// A walk skips hidden files and what the ignore files of git and
@@ -596,33 +601,25 @@ mod tests {
     /// `force` reads none of them, so it keeps every file named.
     #[test]
     fn forced_excludes_leave_hidden_files_and_other_tools_ignore_files_to_a_walk() {
-        let dir = tempfile::tempdir().unwrap();
+        let names = [".b.md", ".github/pr.md", "a.md", "git.md", "tool.md"];
+        let dir = tree(&[
+            (".gitignore", "git.md\n!.github/\n"),
+            (".ignore", "tool.md\n"),
+            (".b.md", "x"),
+            (".github/pr.md", "x"),
+            ("a.md", "x"),
+            ("git.md", "x"),
+            ("tool.md", "x"),
+        ]);
         let root = dir.path();
         fs::create_dir_all(root.join(".git")).unwrap();
-        fs::create_dir_all(root.join(".github")).unwrap();
-        fs::write(root.join(".gitignore"), "git.md\n!.github/\n").unwrap();
-        fs::write(root.join(".ignore"), "tool.md\n").unwrap();
-        let names = [".b.md", ".github/pr.md", "a.md", "git.md", "tool.md"];
-        for name in names {
-            fs::write(root.join(name), "x").unwrap();
-        }
         let mut filters = Filters::new(root, &Format::of);
-        let found = |filters: Filters<'_>, paths: &[PathBuf]| -> Vec<PathBuf> {
-            let files = inputs(paths, filters).unwrap().inputs.into_iter();
-            files
-                .filter_map(|i| match i {
-                    Input::File { path, .. } => Some(path),
-                    Input::Stdin => None,
-                })
-                .collect()
-        };
         assert_eq!(
             found(filters, &[root.to_path_buf()]),
-            [root.join(".github/pr.md"), root.join("a.md")]
+            [".github/pr.md", "a.md"]
         );
         filters.force = true;
-        let named = names.map(|n| root.join(n));
-        assert_eq!(found(filters, &named), named);
+        assert_eq!(found(filters, &names.map(|n| root.join(n))), names);
     }
 
     #[test]
