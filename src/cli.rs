@@ -157,9 +157,8 @@ pub(crate) struct CheckArgs {
     #[arg(short, long, value_name = "PATTERN", help_heading = INPUT)]
     pub exclude: Vec<String>,
 
-    /// Skip files that --exclude, config or .proserunnerignore excludes,
-    /// and hidden files, even when they're named, as hooks such as
-    /// pre-commit name them
+    /// Skip files that --exclude, config or .proserunnerignore excludes
+    /// even when they're named, as hooks such as pre-commit name them
     #[arg(long, help_heading = INPUT)]
     pub force_exclude: bool,
 
@@ -212,7 +211,7 @@ pub(crate) struct CheckArgs {
     pub timer: bool,
 
     /// Don't apply ignore lists for this run
-    #[arg(long, help_heading = IGNORING)]
+    #[arg(long, conflicts_with_all = ["ignore_issues", "ignore_all"], help_heading = IGNORING)]
     pub no_ignores: bool,
 
     /// Ignore issues by the numbers the last run of these paths showed,

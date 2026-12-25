@@ -34,6 +34,7 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
 use crate::ctx::{self, Ctx, ListScope};
 use crate::error::{Error, Result};
+use crate::migrate;
 use crate::prose;
 use crate::scan;
 use crate::settings;
@@ -231,9 +232,10 @@ pub struct Store {
 }
 
 /// Runs `f` on a scope's list while holding the lock, then saves the list
-/// if `f` changed it.
+/// if `f` changed it. Fails while the scope has 0.8 settings to convert.
 pub fn edit<T>(ctx: &Ctx, scope: &ListScope, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
     let path = path(ctx, scope)?;
+    migrate::config::require_converted(ctx, scope)?;
     let _lock = store::lock(ctx, scope)?;
     let mut store = Store::open(&path, &ctx.display(&path))?;
     let out = f(&mut store)?;

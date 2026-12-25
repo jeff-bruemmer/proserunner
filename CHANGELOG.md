@@ -65,7 +65,8 @@ A rewrite in Rust. See [Upgrading from 0.8](docs/upgrading.md).
 - A library API: `scan`, `lint`, `policy` and `report` do no I/O.
 - `proserunner migrate` converts 0.8 settings, and `migrate rules`
   converts check files. Until then, each command says the 0.8 settings
-  are there, and runs without them.
+  are there and runs without them, and none writes settings beside
+  them.
 
 ### Removed
 

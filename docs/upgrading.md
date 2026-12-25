@@ -7,8 +7,9 @@ rules are built in, and each format is read with its own parser.
 ## Convert your settings
 
 1.0 doesn't read 0.8 settings. Until you convert them, each command
-says that they're there, and runs without them. Convert them once, from
-a project's directory to convert the project's too:
+says that they're there and runs without them, and a command that
+writes settings stops instead of writing beside them. Convert them
+once, from a project's directory to convert the project's too:
 
 ```console
 $ proserunner migrate

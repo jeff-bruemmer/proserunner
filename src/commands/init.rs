@@ -3,8 +3,9 @@
 use std::fs;
 
 use proserunner::config;
-use proserunner::ctx::{Ctx, PROJECT_DIR};
+use proserunner::ctx::{Ctx, ListScope, PROJECT_DIR};
 use proserunner::fsutil;
+use proserunner::migrate;
 use proserunner::{Error, Result};
 
 use super::{EXIT_OK, console};
@@ -39,12 +40,7 @@ pub(crate) fn init(ctx: &Ctx) -> Result<u8> {
             ctx.display(&path)
         )));
     }
-    if dir.join("config.edn").exists() {
-        return Err(Error::Usage(format!(
-            "{} holds proserunner 0.8 settings; run any other command to convert them",
-            ctx.display(&dir)
-        )));
-    }
+    migrate::config::require_converted(ctx, &ListScope::Project(ctx.cwd.clone()))?;
     let rules_dir = dir.join("rules");
     fs::create_dir_all(&rules_dir).map_err(|e| Error::io(&rules_dir, e))?;
     fsutil::write_atomic(&path, PROJECT_CONFIG)?;

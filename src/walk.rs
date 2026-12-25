@@ -4,9 +4,9 @@
 //! excludes file, plus `--exclude` globs (relative to each directory
 //! checked) and config `exclude` patterns. `--force-exclude` applies
 //! proserunner's own of these to files named directly: `--exclude`,
-//! config `exclude`, `.proserunnerignore`, and skipping hidden files. The
-//! ignore files that belong to git and other tools stay with the walker
-//! that reads them.
+//! config `exclude` and `.proserunnerignore`. The ignore files that belong
+//! to git and other tools stay with the walker that reads them, and so
+//! does skipping hidden files, which those files can undo.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Debug, Formatter};
@@ -97,7 +97,7 @@ pub struct Filters<'walk> {
     pub exclude: &'walk [String],
     /// Config `exclude`.
     pub excluded: Excluded<'walk>,
-    /// Apply both, and ignore files, to files named directly too.
+    /// Apply both, and `.proserunnerignore`, to files named directly too.
     pub force: bool,
     /// What each file is read as. A file it has no format for is skipped
     /// when found, and an error when named.
@@ -212,17 +212,15 @@ impl Named {
         Ok(self.skipped(&absolute, filters.cwd))
     }
 
-    /// Whether a walk from `root` would skip the file `path` by
-    /// proserunner's own rules. Going down through what [`ctx::below`]
-    /// gives, each directory and then the file is skipped if a
-    /// `.proserunnerignore` ignores it, or if it's hidden and none names
-    /// it.
+    /// Whether a `.proserunnerignore` keeps a walk from `root` out of the
+    /// file `path`. Going down through what [`ctx::below`] gives, the
+    /// first directory, or the file, that one ignores decides.
     fn skipped(&mut self, path: &Path, root: &Path) -> bool {
         let depth = ctx::below(path, root).components().count();
         let entries: Vec<&Path> = path.ancestors().take(depth).collect();
         entries.into_iter().rev().any(|entry| {
             self.ignored(entry, /*is_dir=*/ entry != path)
-                .unwrap_or_else(|| is_hidden(entry))
+                .unwrap_or(false)
         })
     }
 
@@ -238,12 +236,6 @@ impl Named {
             verdict(ignores.matched(entry, is_dir))
         })
     }
-}
-
-/// Whether a walk treats `path` as hidden: its name starts with `.`.
-fn is_hidden(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with('.'))
 }
 
 /// A match as whether it ignores, or `None` for no opinion.
@@ -585,19 +577,6 @@ mod tests {
     }
 
     #[test]
-    fn forced_excludes_skip_what_a_walk_skips_as_hidden() {
-        let walked = forced_keeps_what_a_walk_finds(&[
-            (".github/pr.md", "x"),
-            (".shown/a.md", "x"),
-            ("docs/.b.md", "x"),
-            ("docs/c.md", "x"),
-            // An ignore file that names a hidden directory lets a walk in.
-            (".proserunnerignore", "!.shown/\n"),
-        ]);
-        assert_eq!(walked, [".shown/a.md", "docs/c.md"]);
-    }
-
-    #[test]
     fn forced_excludes_take_the_nearest_ignore_file_as_a_walk_does() {
         let walked = forced_keeps_what_a_walk_finds(&[
             (".proserunnerignore", "*.draft.md\nold/\n"),
@@ -612,14 +591,18 @@ mod tests {
         assert_eq!(walked, ["a.md", "sub/ok.draft.md"]);
     }
 
+    /// A walk skips hidden files and what the ignore files of git and
+    /// other tools list, and those files can bring a hidden file back.
+    /// `force` reads none of them, so it keeps every file named.
     #[test]
-    fn forced_excludes_leave_other_tools_ignore_files_to_a_walk() {
+    fn forced_excludes_leave_hidden_files_and_other_tools_ignore_files_to_a_walk() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir_all(root.join(".git")).unwrap();
-        fs::write(root.join(".gitignore"), "git.md\n").unwrap();
+        fs::create_dir_all(root.join(".github")).unwrap();
+        fs::write(root.join(".gitignore"), "git.md\n!.github/\n").unwrap();
         fs::write(root.join(".ignore"), "tool.md\n").unwrap();
-        let names = ["a.md", "git.md", "tool.md"];
+        let names = [".b.md", ".github/pr.md", "a.md", "git.md", "tool.md"];
         for name in names {
             fs::write(root.join(name), "x").unwrap();
         }
@@ -633,7 +616,10 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(found(filters, &[root.to_path_buf()]), [root.join("a.md")]);
+        assert_eq!(
+            found(filters, &[root.to_path_buf()]),
+            [root.join(".github/pr.md"), root.join("a.md")]
+        );
         filters.force = true;
         let named = names.map(|n| root.join(n));
         assert_eq!(found(filters, &named), named);

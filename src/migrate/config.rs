@@ -88,16 +88,45 @@ pub fn pending_hint(ctx: &Ctx, project: Option<&Path>) -> Option<String> {
     if dirs.is_empty() {
         return None;
     }
-    // `migrate` converts the project around the working directory.
+    let have = if dirs.len() == 1 { "has" } else { "have" };
+    Some(format!(
+        "{} still {have} proserunner 0.8 settings, which this version doesn't read; run {} to convert them",
+        english::and_list(&dirs),
+        command(ctx, root)
+    ))
+}
+
+/// Fails while `scope`'s directory still has 0.8 settings, for a command
+/// about to write settings there. A TOML file beside a 0.8 file stands
+/// for its conversion, so one written first would keep `migrate` from
+/// ever converting it.
+pub fn require_converted(ctx: &Ctx, scope: &ListScope) -> Result<()> {
+    let (dir, root) = match scope {
+        ListScope::Global => (to_migrate(ctx, None).0.map(Path::to_path_buf), None),
+        ListScope::Project(root) => {
+            let root = to_migrate(ctx, Some(root)).1;
+            (root.map(|root| root.join(PROJECT_DIR)), root)
+        }
+    };
+    match dir {
+        None => Ok(()),
+        Some(dir) => Err(Error::Usage(format!(
+            "settings written to {} now would keep its proserunner 0.8 settings from converting; run {} first",
+            ctx.display(&dir),
+            command(ctx, root)
+        ))),
+    }
+}
+
+/// The command that converts the 0.8 settings found, with where to run it
+/// when `root`'s project isn't the one around the working directory,
+/// which is the one `migrate` converts.
+fn command(ctx: &Ctx, root: Option<&Path>) -> String {
     let there = root
         .filter(|root| ctx.project().as_deref() != Some(*root))
         .map(|root| format!(" from {}", ctx.display(root)))
         .unwrap_or_default();
-    let have = if dirs.len() == 1 { "has" } else { "have" };
-    Some(format!(
-        "{} still {have} proserunner 0.8 settings, which this version doesn't read; run 'proserunner migrate'{there} to convert them",
-        english::and_list(&dirs)
-    ))
+    format!("'proserunner migrate'{there}")
 }
 
 /// Migrates the user config directory, and the project at `project`, when
@@ -524,8 +553,8 @@ fn read_edn(ctx: &Ctx, path: &Path) -> Result<Edn> {
 
 fn invalid(ctx: &Ctx, path: &Path, message: &str) -> Error {
     Error::Migrate(format!(
-        "{}: {message}. proserunner converts 0.8 settings on its first run and changes nothing \
-         when one won't convert; fix or remove this file, then run it again.",
+        "{}: {message}. 'proserunner migrate' changes nothing when a 0.8 file won't convert; \
+         fix or remove this file, then run it again.",
         ctx.display(path)
     ))
 }

@@ -8,6 +8,7 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 use crate::config::{self, FILE, Setting};
 use crate::ctx::{Ctx, ListScope};
 use crate::error::{Error, Result};
+use crate::migrate;
 use crate::settings;
 use crate::store;
 
@@ -87,11 +88,13 @@ pub fn set_rule_level(text: &str, id: &str, level: Setting) -> Result<Option<Str
 /// Sets `[rule."ID"] level` in `scope`'s config file: the user config, or
 /// a project's. A file that doesn't exist yet is made; one that does keeps
 /// its comments and layout, and is never written if it doesn't parse,
-/// before or after. Returns whether the file changed.
+/// before or after. Fails while the scope has 0.8 settings to convert.
+/// Returns whether the file changed.
 pub(crate) fn write(ctx: &Ctx, scope: &ListScope, id: &str, level: Setting) -> Result<bool> {
     let dir = scope.dir(ctx)?;
     let path = dir.join(FILE);
     let origin = ctx.display(&path);
+    migrate::config::require_converted(ctx, scope)?;
     let _lock = store::lock(ctx, scope)?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
