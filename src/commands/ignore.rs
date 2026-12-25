@@ -35,7 +35,7 @@ pub(crate) fn ignore_command(
         }
         IgnoreCommand::List { scope } => {
             let scopes = if scope.given() {
-                let project = setup::migrate(ctx, project.clone())?;
+                setup::hint_at_08_settings(ctx, project.as_deref());
                 vec![workspace::chosen_scope(project.as_deref(), scope.choice())?]
             } else {
                 setup::settings(ctx, project, config_file)?.applied_scopes(ctx)
@@ -155,7 +155,7 @@ fn clear(ctx: &Ctx, scope: &ListScope, force: bool) -> Result<u8> {
             return Ok(EXIT_OK);
         }
     }
-    let cleared = ignores::edit(ctx, scope, |s| Ok(s.clear()))?;
+    let cleared = ignores::edit(ctx, scope, Store::clear)?;
     console::status(
         ctx,
         &format!("Cleared {} from {path}.", english::count(cleared, "ignore")),
@@ -189,7 +189,7 @@ fn audit(ctx: &Ctx, scope: &ListScope) -> Result<u8> {
 fn clean(ctx: &Ctx, scope: &ListScope) -> Result<u8> {
     let path = shown_path(ctx, scope)?;
     let removed = ignores::edit(ctx, scope, |s| {
-        Ok(s.retain_issues(|e| !ignores::is_stale(ctx, scope, e)))
+        s.retain_issues(|e| !ignores::is_stale(ctx, scope, e))
     })?;
     console::status(
         ctx,

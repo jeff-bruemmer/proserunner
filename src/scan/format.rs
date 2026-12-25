@@ -25,129 +25,81 @@ pub enum Format {
     Typst,
 }
 
-/// A document format: what config and `--stdin-format` call it, the
-/// extensions it claims, and its scanner.
-#[derive(Debug)]
-pub struct DocumentFormat {
-    /// The format this row is for.
-    pub format: Format,
-    /// What config and `--stdin-format` call it.
-    pub name: &'static str,
-    /// Lowercase, without the dot.
-    pub extensions: &'static [&'static str],
-    scan: fn(&str, Options<'_>) -> Scanned,
-}
-
-/// Every document format, in `Format` order. A new format is a variant, a
-/// row, and its scanner.
-pub const DOCUMENTS: &[DocumentFormat] = &[
-    DocumentFormat {
-        format: Format::Markdown,
-        name: "markdown",
-        extensions: &["md", "markdown"],
-        scan: markdown::scan,
-    },
-    DocumentFormat {
-        format: Format::Mdx,
-        name: "mdx",
-        extensions: &["mdx"],
-        scan: mdx::scan,
-    },
-    DocumentFormat {
-        format: Format::Org,
-        name: "org",
-        extensions: &["org"],
-        scan: org::scan,
-    },
-    DocumentFormat {
-        format: Format::Text,
-        name: "text",
-        extensions: &["txt"],
-        scan: text::scan,
-    },
-    DocumentFormat {
-        format: Format::Html,
-        name: "html",
-        extensions: &["html", "htm", "xhtml"],
-        scan: html::scan,
-    },
-    DocumentFormat {
-        format: Format::Asciidoc,
-        name: "asciidoc",
-        extensions: &["adoc", "asciidoc"],
-        scan: asciidoc::scan,
-    },
-    DocumentFormat {
-        format: Format::Typst,
-        name: "typst",
-        extensions: &["typ"],
-        scan: typst::scan,
-    },
-];
-
-const _: () = {
-    let mut i = 0;
-    while i < DOCUMENTS.len() {
-        assert!(
-            DOCUMENTS[i].format.row() == i,
-            "DOCUMENTS must be in `Format` order: `Format::document` indexes it by variant"
-        );
-        i += 1;
-    }
-};
-
 impl Format {
-    /// Every format, in table order.
+    /// Every format, in the order `--stdin-format` lists them. A new one
+    /// is a variant, an entry here, and an arm in each `match` below.
     pub fn all() -> impl Iterator<Item = Format> {
-        DOCUMENTS.iter().map(|d| d.format)
+        [
+            Format::Markdown,
+            Format::Mdx,
+            Format::Org,
+            Format::Text,
+            Format::Html,
+            Format::Asciidoc,
+            Format::Typst,
+        ]
+        .into_iter()
+    }
+
+    /// What config and `--stdin-format` call it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Markdown => "markdown",
+            Format::Mdx => "mdx",
+            Format::Org => "org",
+            Format::Text => "text",
+            Format::Html => "html",
+            Format::Asciidoc => "asciidoc",
+            Format::Typst => "typst",
+        }
+    }
+
+    /// The extensions it claims: lowercase, without the dot.
+    fn own_extensions(self) -> &'static [&'static str] {
+        match self {
+            Format::Markdown => &["md", "markdown"],
+            Format::Mdx => &["mdx"],
+            Format::Org => &["org"],
+            Format::Text => &["txt"],
+            Format::Html => &["html", "htm", "xhtml"],
+            Format::Asciidoc => &["adoc", "asciidoc"],
+            Format::Typst => &["typ"],
+        }
     }
 
     /// The format for a file name, or `None` if proserunner doesn't check
     /// that kind of file. Extensions are case-insensitive.
     pub fn of(path: &Path) -> Option<Format> {
         let ext = path.extension()?.to_str()?;
-        DOCUMENTS
-            .iter()
-            .find(|d| d.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
-            .map(|d| d.format)
+        Format::all().find(|f| {
+            f.own_extensions()
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(ext))
+        })
     }
 
     /// The format called `name` in config and on the command line.
     pub fn named(name: &str) -> Option<Format> {
-        DOCUMENTS.iter().find(|d| d.name == name).map(|d| d.format)
+        Format::all().find(|f| f.name() == name)
     }
 
-    /// What config and `--stdin-format` call it.
-    pub fn name(self) -> &'static str {
-        self.document().map_or("", |d| d.name)
-    }
-
-    /// Every extension proserunner reads without config, in table order.
+    /// Every extension proserunner reads without config, in
+    /// [`Format::all`] order.
     pub fn extensions() -> impl Iterator<Item = &'static str> {
-        DOCUMENTS.iter().flat_map(|d| d.extensions.iter().copied())
-    }
-
-    /// The format's row in `DOCUMENTS`.
-    const fn row(self) -> usize {
-        match self {
-            Format::Markdown => 0,
-            Format::Mdx => 1,
-            Format::Org => 2,
-            Format::Text => 3,
-            Format::Html => 4,
-            Format::Asciidoc => 5,
-            Format::Typst => 6,
-        }
-    }
-
-    fn document(self) -> Option<&'static DocumentFormat> {
-        DOCUMENTS.get(self.row())
+        Format::all().flat_map(|f| f.own_extensions().iter().copied())
     }
 
     /// Scans `source`, which has no byte order mark, without masking.
     pub(super) fn scan(self, source: &str, options: Options<'_>) -> Scanned {
-        self.document()
-            .map_or_else(Scanned::default, |d| (d.scan)(source, options))
+        match self {
+            Format::Markdown => markdown::scan(source, options),
+            Format::Mdx => mdx::scan(source, options),
+            Format::Org => org::scan(source, options),
+            Format::Text => text::scan(source, options),
+            Format::Html => html::scan(source, options),
+            Format::Asciidoc => asciidoc::scan(source, options),
+            Format::Typst => typst::scan(source, options),
+        }
     }
 }
 

@@ -39,14 +39,6 @@ pub enum Read {
     Skipped(String),
 }
 
-/// Reads an input's text. A run reads its inputs in parallel, so an
-/// implementation can be shared between threads.
-pub trait Reading: Send + Sync {
-    /// Reads `input`. A named file that isn't text is an error; one a walk
-    /// found is skipped.
-    fn read(&self, input: &Input) -> Result<Read>;
-}
-
 /// How standard input is shown and read.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -86,16 +78,16 @@ impl<'a> Files<'a> {
     }
 }
 
-impl Reading for Files<'_> {
-    fn read(&self, input: &Input) -> Result<Read> {
+impl Files<'_> {
+    /// Reads `input`. A named file that isn't text is an error; one a walk
+    /// found is skipped.
+    pub fn read(&self, input: &Input) -> Result<Read> {
         match input {
             Input::Stdin => self.stdin_text(),
             Input::File { path, format } => self.file(path, *format),
         }
     }
-}
 
-impl Files<'_> {
     /// A file's text, as a named file or one a walk found.
     fn file(&self, path: &Path, format: Format) -> Result<Read> {
         let absolute = self.ctx.absolute(path);

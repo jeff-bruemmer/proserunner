@@ -1,13 +1,21 @@
 # Upgrading from 0.8
 
 Proserunner 1.0 is a rewrite. Most of the command line is the same, and
-your settings convert themselves. Settings and rules are now TOML, rules
-are built in, and each format is read with its own parser.
+one command converts your settings. Settings and rules are now TOML,
+rules are built in, and each format is read with its own parser.
 
-## Your settings convert on the first run
+## Convert your settings
 
-The first command you run converts your 0.8 settings and prints what it
-wrote.
+1.0 doesn't read 0.8 settings. Until you convert them, each command
+says that they're there and runs without them, and a command that
+writes settings stops instead of writing beside them. Convert them
+once, from a project's directory to convert the project's too:
+
+```console
+$ proserunner migrate
+```
+
+It prints what it wrote.
 
 | 0.8 | 1.0 |
 | --- | --- |
@@ -18,7 +26,7 @@ wrote.
 
 Each 0.8 file is renamed to `*.edn.bak`, and a file converts only when
 no TOML file is beside it. Everything converts in memory first, so a
-file that doesn't convert stops the run and changes nothing. 1.0 never
+file that doesn't convert stops `migrate` and changes nothing. 1.0 never
 reads `~/.config/proserunner/default/`, so you can delete it.
 
 - **`:checks`** becomes `rules`, and a check directory a rule directory.

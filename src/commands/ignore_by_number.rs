@@ -2,13 +2,14 @@
 //! adding them to an ignore list.
 //!
 //! [`select`] chooses, and does no I/O. [`ignore_reported`] prints what it
-//! chose, writes the list, and returns what it wrote, so the check can hide
-//! those issues the way the next run will.
+//! chose, writes the list, and returns the files it wrote ignores for, so
+//! the check can read the list again and hide them as the next run will.
 
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
+use std::path::PathBuf;
 
-use proserunner::ctx::{Ctx, ListScope};
+use proserunner::ctx::Ctx;
 use proserunner::ignores::{self, Entry, Ignores};
 use proserunner::rules::RuleIndex;
 use proserunner::workspace::{Workspace, Writer};
@@ -129,9 +130,8 @@ fn described(s: &Shown) -> String {
 }
 
 /// `--ignore-issues` and `--ignore-all`: adds the issues [`select`]
-/// chooses to the ignore list `scope` names, and returns what it added, as
-/// a run would read it. `only` is the rules `--rule` keeps, if it was
-/// given.
+/// chooses to the ignore list `scope` names, and returns the files they're
+/// in. `only` is the rules `--rule` keeps, if it was given.
 pub(crate) fn ignore_reported(
     ctx: &Ctx,
     workspace: &Workspace,
@@ -140,7 +140,7 @@ pub(crate) fn ignore_reported(
     last: Option<Vec<Shown>>,
     current: Vec<Shown>,
     only: Option<&HashSet<RuleIndex>>,
-) -> Result<Ignores> {
+) -> Result<HashSet<PathBuf>> {
     let kept_rules: Option<HashSet<String>> = only.map(|only| {
         only.iter()
             .filter_map(|&rule| workspace.rules.get(rule))
@@ -167,7 +167,7 @@ pub(crate) fn ignore_reported(
     }
     if chosen.is_empty() {
         console::status(ctx, "No issues to ignore.");
-        return Ok(Ignores::default());
+        return Ok(HashSet::new());
     }
 
     let writer = if numbers.is_some() {
@@ -180,15 +180,7 @@ pub(crate) fn ignore_reported(
         .iter()
         .filter_map(|s| Some(entry(s, ignores::file_for(ctx, &scope, s.path.as_deref()?))))
         .collect();
-    let added = ignores::edit(ctx, &scope, |store| {
-        let mut added = 0;
-        for entry in entries.iter().cloned() {
-            if store.add_issue(entry) {
-                added += 1;
-            }
-        }
-        Ok(added)
-    })?;
+    let added = ignores::edit(ctx, &scope, |store| store.add_issues(entries))?;
     let path = ignores::path(ctx, &scope)?;
     let list = format!("{} ({})", ignore::list_name(&scope), ctx.display(&path));
     let ignored = english::count(chosen.len(), "issue");
@@ -218,14 +210,7 @@ pub(crate) fn ignore_reported(
             ),
         );
     }
-    Ok(as_read(ctx, &scope, &ctx.display(&path), entries))
-}
-
-/// `entries` of the list at `scope`, as a run that reads it has them.
-fn as_read(ctx: &Ctx, scope: &ListScope, origin: &str, entries: Vec<Entry>) -> Ignores {
-    let mut read = Ignores::default();
-    read.insert(ctx, scope, origin, entries);
-    read
+    Ok(chosen.into_iter().filter_map(|s| s.path).collect())
 }
 
 #[cfg(test)]
@@ -337,31 +322,6 @@ mod tests {
                 numbered_now: false,
             }
         );
-    }
-
-    #[test]
-    fn a_newly_written_entry_hides_the_issue_it_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = Ctx::new(
-            dir.path().join("work"),
-            Some(dir.path().join("home")),
-            None,
-            true,
-        );
-        let scope = ListScope::Global;
-        let e = Entry::new(
-            "~/a.md".into(),
-            Some("default/jargon".into()),
-            "Due  To".into(),
-        );
-        let read = as_read(&ctx, &scope, "ignores.toml", vec![e]);
-        let file = dir.path().join("home/a.md");
-        assert!(read.hides_issue("default/jargon", &ignores::key("due to"), &file));
-        assert!(!read.hides_issue(
-            "default/jargon",
-            &ignores::key("due to"),
-            &dir.path().join("work/a.md")
-        ));
     }
 
     #[test]

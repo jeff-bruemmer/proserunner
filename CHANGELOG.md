@@ -63,8 +63,10 @@ A rewrite in Rust. See [Upgrading from 0.8](docs/upgrading.md).
   files and names the rules that found the most.
 - JSON Schemas for config, rule and ignore files.
 - A library API: `scan`, `lint`, `policy` and `report` do no I/O.
-- 0.8 settings convert on the first run, and `migrate rules` converts
-  check files.
+- `proserunner migrate` converts 0.8 settings, and `migrate rules`
+  converts check files. Until then, each command says the 0.8 settings
+  are there and runs without them, and none writes settings beside
+  them.
 
 ### Removed
 

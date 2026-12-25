@@ -25,8 +25,8 @@ pub struct Document {
     /// order.
     pub issues: Vec<Issue>,
     /// What it hid, with why, when it was asked to keep them (see
-    /// [`Policy::set_keep_suppressed`](crate::policy::Policy::set_keep_suppressed)).
-    /// Empty from [`Document::new`].
+    /// [`Keep::suppressed`](crate::policy::Keep::suppressed)). Empty from
+    /// [`Document::new`].
     pub suppressed: Vec<Suppressed>,
     /// The source's line starts, for placing offsets in it.
     index: LineIndex,

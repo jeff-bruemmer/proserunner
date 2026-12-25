@@ -5,19 +5,18 @@
 //! [`RunSettings`] from config, change what a command line changes, and
 //! give each document to a [`Checker`].
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::ignores::Ignores;
 use crate::lint::{self, Exhausted};
-use crate::policy::Policy;
+use crate::policy::{Keep, Policy};
 use crate::report::{Document, Position};
-use crate::rules::{RuleIndex, RuleSet};
+use crate::rules::RuleSet;
 use crate::scan::{Format, Mask, Options};
 
-/// How a run reads documents: config, with the command line over it.
+/// How a run reads documents, and what it keeps of their issues: config,
+/// with the command line over it.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct RunSettings {
@@ -29,8 +28,10 @@ pub struct RunSettings {
     pub mask: Mask,
     /// The front matter keys whose strings are prose.
     pub front_matter: Vec<String>,
-    /// The rules whose issues are kept; `None` keeps every rule's.
-    pub only: Option<HashSet<RuleIndex>>,
+    /// Which rules' issues are kept, and whether [`Document::suppressed`]
+    /// holds the issues the policy hid. The default keeps every rule's,
+    /// and no hidden ones.
+    pub keep: Keep,
 }
 
 impl RunSettings {
@@ -43,7 +44,7 @@ impl RunSettings {
             code_blocks: config.code_blocks.value,
             mask,
             front_matter: config.front_matter.value.clone(),
-            only: None,
+            keep: Keep::default(),
         })
     }
 }
@@ -79,7 +80,7 @@ pub struct Warning {
 #[non_exhaustive]
 pub struct Checked {
     /// The document, with the issues the policy kept, and those it hid
-    /// when the policy keeps them.
+    /// when [`Keep::suppressed`] is on.
     pub document: Document,
     /// One for each pattern that gave up.
     pub warnings: Vec<Warning>,
@@ -98,17 +99,15 @@ impl<'run> Checker<'run> {
 
     /// Scans, lints and applies the policy to one document. `display` is
     /// its path as shown, and `path` is absolute, so config and ignores
-    /// for it apply; `None` for standard input. `extra` holds ignores this
-    /// run has just written, which apply after every setting it started
-    /// with. An inline control comment that names an unknown rule is an
-    /// [`Error::Control`] at `display:line:col`.
+    /// for it apply; `None` for standard input. An inline control comment
+    /// that names an unknown rule is an [`Error::Control`] at
+    /// `display:line:col`.
     pub fn check(
         &self,
         display: String,
         path: Option<PathBuf>,
         format: Format,
         source: String,
-        extra: &Ignores,
     ) -> Result<Checked> {
         let settings = self.settings;
         let options = Options {
@@ -126,8 +125,8 @@ impl<'run> Checker<'run> {
                 document.path.as_deref(),
                 &document.source,
                 linted,
-                extra,
                 document.index(),
+                &settings.keep,
             )
             .map_err(|e| {
                 let at = document.index().position(&document.source, e.at);
@@ -190,11 +189,13 @@ fn exhausted_warnings(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
     use crate::config::{self, Layer, LayerKind};
     use crate::ctx::Ctx;
     use crate::ignores::Ignores;
-    use crate::rules::{self, RuleSource};
+    use crate::rules::{self, RuleIndex, RuleSource};
 
     fn config(text: &str) -> Result<Config> {
         let layer = Layer {
@@ -224,15 +225,12 @@ mod tests {
 
     fn check(config: &Config, settings: &RunSettings, source: &str) -> Result<Checked> {
         let rules = rules();
-        let mut policy = Policy::try_new(config, &rules, Ignores::default())?;
-        policy.set_only(settings.only.clone());
-        policy.set_keep_suppressed(true);
+        let policy = Policy::try_new(config, &rules, Ignores::default())?;
         Checker::new(&rules, &policy, settings).check(
             "doc.md".into(),
             Some("/p/doc.md".into()),
             Format::Markdown,
             source.into(),
-            &Ignores::default(),
         )
     }
 
@@ -246,7 +244,8 @@ mod tests {
         assert!(settings.quoted_text);
         assert!(!settings.code_blocks);
         assert_eq!(settings.front_matter, ["title"]);
-        assert!(settings.only.is_none());
+        assert!(settings.keep.only.is_none());
+        assert!(!settings.keep.suppressed);
 
         // Loading config checks its patterns, but a caller can make one.
         let mut config = Config::default();
@@ -265,6 +264,7 @@ mod tests {
         let source = format!("We utilize synergy.\n\n{a}\n");
         let rules = rules();
         let mut settings = RunSettings::try_new(&config).unwrap();
+        settings.keep.suppressed = true;
         let all = check(&config, &settings, &source).unwrap();
         assert_eq!(all.warnings.len(), 1);
         let hidden: HashSet<RuleIndex> = all
@@ -285,14 +285,14 @@ mod tests {
         // Each issue, pattern that gave up, and hidden issue is of a rule
         // `only` keeps.
         let only = |settings: &RunSettings| -> Checked {
-            let keep = settings.only.as_ref().unwrap();
+            let keep = settings.keep.only.as_ref().unwrap();
             let checked = check(&config, settings, &source).unwrap();
             let rules = checked.document.issues.iter().map(|i| i.rule);
             let hidden = checked.document.suppressed.iter().map(|s| s.issue.rule);
             assert!(rules.chain(hidden).all(|r| keep.contains(&r)));
             checked
         };
-        settings.only = Some([utilize].into());
+        settings.keep.only = Some([utilize].into());
         let some = only(&settings);
         assert!(!some.document.issues.is_empty());
         assert!(some.warnings.is_empty());
@@ -306,7 +306,7 @@ mod tests {
             .index;
         let mut keep = hidden;
         keep.insert(slow);
-        settings.only = Some(keep);
+        settings.keep.only = Some(keep);
         let others = only(&settings);
         assert!(others.document.issues.iter().all(|i| i.rule != utilize));
         assert_eq!(others.warnings.len(), 1);

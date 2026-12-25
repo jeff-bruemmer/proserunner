@@ -1,11 +1,11 @@
-//! What a command loads before it runs: 0.8 settings migrated, the config
-//! layers merged, and, for a command that checks, the rules and the policy
-//! that applies them. It also says which ignore lists a run reads, and
-//! which list a command can write.
+//! What a command loads before it runs: the config layers merged, and, for
+//! a command that checks, the rules and the policy that applies them. It
+//! also says which ignore lists a run reads, and which list a command can
+//! write.
 //!
 //! [`Settings`] is the light part, for commands that need no rules, such
-//! as `ignore`. [`Workspace`] adds the rules. Neither prints: what people
-//! should see comes back in `notes` and `warnings`.
+//! as `ignore`. [`Workspace`] adds the rules. Neither prints or writes:
+//! what people should see comes back in `warnings`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,6 @@ use crate::config::{self, Config, RuleDir, Setting, Sourced};
 use crate::ctx::{Ctx, ListScope};
 use crate::error::{Error, Result};
 use crate::ignores::{self, IgnoreFile, Ignores};
-use crate::migrate;
 use crate::policy::Policy;
 use crate::rules::{self, Compiled, RuleSet, RuleSource};
 
@@ -126,13 +125,6 @@ pub fn chosen_scope(project: Option<&Path>, choice: ScopeChoice) -> Result<ListS
     }
 }
 
-/// Converts any 0.8 settings in the user config directory and `project`,
-/// before anything reads or writes the new ones. Returns what happened,
-/// for people.
-pub fn migrate(ctx: &Ctx, project: Option<&Path>) -> Result<Vec<String>> {
-    migrate::config::auto(ctx, project)
-}
-
 /// A project and its config: what a command that needs no rules loads.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -141,26 +133,22 @@ pub struct Settings {
     pub project: Option<PathBuf>,
     /// The layers merged.
     pub config: Config,
-    /// What migrating 0.8 settings did, for people.
-    pub notes: Vec<String>,
     /// `--config`, which a reload reads again.
     explicit: Option<PathBuf>,
 }
 
 impl Settings {
-    /// Migrates 0.8 settings, then merges the config layers for `project`,
-    /// with `config_file` (`--config`) on top.
+    /// Merges the config layers for `project`, with `config_file`
+    /// (`--config`) on top.
     pub fn load(
         ctx: &Ctx,
         project: Option<PathBuf>,
         config_file: Option<&Path>,
     ) -> Result<Settings> {
-        let notes = migrate(ctx, project.as_deref())?;
         let config = config::load(ctx, project.as_deref(), config_file)?;
         Ok(Settings {
             project,
             config,
-            notes,
             explicit: config_file.map(Path::to_path_buf),
         })
     }
@@ -226,6 +214,8 @@ pub struct Workspace {
     pub broken_rules: usize,
     /// About rule files that didn't load, and rules loaded twice.
     pub warnings: Vec<String>,
+    /// Whether the policy reads the ignore lists.
+    ignores: UseIgnores,
 }
 
 impl Workspace {
@@ -253,14 +243,7 @@ impl Workspace {
             broken,
             mut warnings,
         } = compile(sources)?;
-        let policy = (|| {
-            let ignores = match ignores {
-                UseIgnores::Yes => ignores::load(ctx, &settings.applied_scopes(ctx))?,
-                UseIgnores::No => Ignores::default(),
-            };
-            Policy::try_new(&settings.config, &rules, ignores)
-        })()
-        .map_err(|e| after(&warnings, e))?;
+        let policy = policy(ctx, &settings, &rules, ignores).map_err(|e| after(&warnings, e))?;
         for (first, second) in &twins {
             let on = |id: &str| {
                 rules
@@ -280,7 +263,14 @@ impl Workspace {
             policy,
             broken_rules: broken,
             warnings,
+            ignores,
         })
+    }
+
+    /// The policy with the ignore lists as they are now, for after a
+    /// command wrote to one: it hides what the next run's will.
+    pub fn reread_policy(&self, ctx: &Ctx) -> Result<Policy> {
+        policy(ctx, &self.settings, &self.rules, self.ignores)
     }
 
     /// Writes `level` for `id`, a rule's id or a `source/*` pattern, into
@@ -321,6 +311,16 @@ impl Workspace {
             own_levels,
         })
     }
+}
+
+/// The policy for `rules`: config, and the ignore lists `settings` applies
+/// when `ignores` says to read them.
+fn policy(ctx: &Ctx, settings: &Settings, rules: &RuleSet, ignores: UseIgnores) -> Result<Policy> {
+    let ignores = match ignores {
+        UseIgnores::Yes => ignores::load(ctx, &settings.applied_scopes(ctx))?,
+        UseIgnores::No => Ignores::default(),
+    };
+    Policy::try_new(&settings.config, rules, ignores)
 }
 
 /// What [`Workspace::set_rule_level`] did, and what wins.

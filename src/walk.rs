@@ -2,8 +2,11 @@
 //! `.proserunnerignore`, `.ignore` and, inside a git repository,
 //! `.gitignore` at any level, then git's `info/exclude` and global
 //! excludes file, plus `--exclude` globs (relative to each directory
-//! checked) and config `exclude` patterns. `--force-exclude` applies the
-//! same rules to files named directly.
+//! checked) and config `exclude` patterns. `--force-exclude` applies
+//! proserunner's own of these to files named directly: `--exclude`,
+//! config `exclude` and `.proserunnerignore`. The ignore files that belong
+//! to git and other tools stay with the walker that reads them, and so
+//! does skipping hidden files, which those files can undo.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Debug, Formatter};
@@ -94,7 +97,7 @@ pub struct Filters<'walk> {
     pub exclude: &'walk [String],
     /// Config `exclude`.
     pub excluded: Excluded<'walk>,
-    /// Apply both, and ignore files, to files named directly too.
+    /// Apply both, and `.proserunnerignore`, to files named directly too.
     pub force: bool,
     /// What each file is read as. A file it has no format for is skipped
     /// when found, and an error when named.
@@ -181,16 +184,13 @@ pub fn inputs(paths: &[PathBuf], filters: Filters<'_>) -> Result<Walk> {
 /// proserunner's own ignore file, which outranks the others.
 const IGNORE_FILE: &str = ".proserunnerignore";
 
-/// `--force-exclude` for files named directly: the `--exclude` patterns,
-/// each directory's ignore files and git's global excludes file, each
-/// read once.
+/// `--force-exclude` for files named directly: the `--exclude` patterns
+/// and each directory's `.proserunnerignore`, each read once.
 #[derive(Default)]
 struct Named {
     exclude: Option<Gitignore>,
-    /// Directory → its ignore files.
-    dirs: HashMap<PathBuf, DirIgnores>,
-    /// Git's global excludes file, rooted at the working directory.
-    global: Option<Gitignore>,
+    /// Directory → its `.proserunnerignore`.
+    dirs: HashMap<PathBuf, Gitignore>,
 }
 
 impl Named {
@@ -212,95 +212,30 @@ impl Named {
         Ok(self.skipped(&absolute, filters.cwd))
     }
 
-    /// Whether a walk from `root` would skip the file `path`. Going down
-    /// through what [`ctx::below`] gives, each directory and then the
-    /// file is skipped if an ignore file ignores it, or if it's hidden
-    /// and no ignore file names it.
+    /// Whether a `.proserunnerignore` keeps a walk from `root` out of the
+    /// file `path`. Going down through what [`ctx::below`] gives, the
+    /// first directory, or the file, that one ignores decides.
     fn skipped(&mut self, path: &Path, root: &Path) -> bool {
         let depth = ctx::below(path, root).components().count();
         let entries: Vec<&Path> = path.ancestors().take(depth).collect();
-        entries.into_iter().rev().any(|entry| {
-            self.ignored(entry, /*is_dir=*/ entry != path, root)
-                .unwrap_or_else(|| is_hidden(entry))
-        })
+        entries
+            .into_iter()
+            .rev()
+            .any(|entry| self.ignored(entry, /*is_dir=*/ entry != path))
     }
 
-    /// Whether the ignore files above `entry` ignore it, or `None` when
-    /// none has an opinion, by a walk's rules: for each kind of
-    /// [`DirIgnores`], the nearest file with an opinion decides, and the
-    /// strongest kind with one wins, then git's global excludes file. The
-    /// git kinds count only in a repository, and not above its root.
-    fn ignored(&mut self, entry: &Path, is_dir: bool, cwd: &Path) -> Option<bool> {
-        let dirs: Vec<&Path> = entry.ancestors().skip(1).collect();
-        let in_repo = dirs.iter().any(|d| self.dir(d).repo);
-        let mut kinds = [None; 4];
-        let mut above_repo = false;
-        for dir in dirs {
-            let ignores = self.dir(dir);
-            let counted = if in_repo && !above_repo {
-                ignores.kinds.len()
-            } else {
-                DirIgnores::ANYWHERE
-            };
-            for (kind, matcher) in kinds.iter_mut().zip(&ignores.kinds).take(counted) {
-                if kind.is_none() {
-                    *kind = verdict(matcher.matched(entry, is_dir));
-                }
-            }
-            above_repo |= ignores.repo;
-        }
-        let found = kinds.into_iter().flatten().next();
-        if found.is_some() || !in_repo {
-            return found;
-        }
-        let global = self.global.get_or_insert_with(|| global_excludes(cwd));
-        verdict(global.matched(entry, is_dir))
-    }
-
-    fn dir(&mut self, dir: &Path) -> &DirIgnores {
-        self.dirs
-            .entry(dir.to_path_buf())
-            .or_insert_with(|| DirIgnores::read(dir))
-    }
-}
-
-/// One directory's ignore files as a walk reads them: a matcher for each
-/// kind, strongest first.
-struct DirIgnores {
-    /// `.proserunnerignore` and `.ignore`, which count anywhere, then
-    /// `.gitignore` and git's `info/exclude`, which count only in a
-    /// repository.
-    kinds: [Gitignore; 4],
-    /// Whether the directory is a repository's root: it holds `.git` or
-    /// `.jj`.
-    repo: bool,
-}
-
-impl DirIgnores {
-    /// How many [`kinds`](Self::kinds) count outside a repository.
-    const ANYWHERE: usize = 2;
-
-    fn read(dir: &Path) -> Self {
-        let file = |name: &str| ignore_file(dir, &dir.join(name));
-        let exclude = git_dir(dir).map_or_else(Gitignore::empty, |git| {
-            ignore_file(dir, &git.join("info/exclude"))
+    /// Whether the `.proserunnerignore` files above `entry` ignore it. The
+    /// nearest with an opinion decides, as in a walk.
+    fn ignored(&mut self, entry: &Path, is_dir: bool) -> bool {
+        let nearest = entry.ancestors().skip(1).find_map(|dir| {
+            let ignores = self
+                .dirs
+                .entry(dir.to_path_buf())
+                .or_insert_with(|| ignore_file(dir));
+            verdict(ignores.matched(entry, is_dir))
         });
-        DirIgnores {
-            kinds: [
-                file(IGNORE_FILE),
-                file(".ignore"),
-                file(".gitignore"),
-                exclude,
-            ],
-            repo: dir.join(".git").exists() || dir.join(".jj").exists(),
-        }
+        nearest.unwrap_or(false)
     }
-}
-
-/// Whether a walk treats `path` as hidden: its name starts with `.`.
-fn is_hidden(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with('.'))
 }
 
 /// A match as whether it ignores, or `None` for no opinion.
@@ -312,40 +247,15 @@ fn verdict<T>(found: Match<T>) -> Option<bool> {
     }
 }
 
-/// The ignore file `file` as a matcher rooted at `dir`, empty when there's
-/// no such file. A line that doesn't parse is skipped, as a walk skips it.
-fn ignore_file(dir: &Path, file: &Path) -> Gitignore {
+/// The `.proserunnerignore` in `dir` as a matcher, empty when there's
+/// none. A line that doesn't parse is skipped, as a walk skips it.
+fn ignore_file(dir: &Path) -> Gitignore {
+    let file = dir.join(IGNORE_FILE);
     let mut builder = GitignoreBuilder::new(dir);
     if file.is_file() {
         let _ = builder.add(file);
     }
     builder.build().unwrap_or_else(|_| Gitignore::empty())
-}
-
-/// The git directory where a walk reads `info/exclude` for `dir`: its
-/// `.git`, or in a worktree, where `.git` is a file, the main
-/// repository's, through `commondir`. `None` when a `.git` file leads to
-/// none. As in a walk, a relative `gitdir:` is read from the working
-/// directory.
-fn git_dir(dir: &Path) -> Option<PathBuf> {
-    let dot_git = dir.join(".git");
-    if !dot_git.is_file() {
-        return Some(dot_git);
-    }
-    let first_line = |file: &Path| Some(fs::read_to_string(file).ok()?.lines().next()?.to_owned());
-    let real = PathBuf::from(first_line(&dot_git)?.strip_prefix("gitdir: ")?);
-    let common = first_line(&real.join("commondir"))?;
-    Some(if common.starts_with('.') {
-        real.join(common)
-    } else {
-        PathBuf::from(common)
-    })
-}
-
-/// Git's global excludes file (`core.excludesFile`, else
-/// `$XDG_CONFIG_HOME/git/ignore`) as a walk reads it, rooted at `cwd`.
-fn global_excludes(cwd: &Path) -> Gitignore {
-    GitignoreBuilder::new(cwd).build_global().0
 }
 
 /// Whether `globs` ignore `path`, or a directory it's in below their root.
@@ -630,88 +540,86 @@ mod tests {
         assert_eq!(names(true), ["a.md"]);
     }
 
-    /// Writes `files` under a new directory, where `{root}` in a text
-    /// stands for that directory, and checks that naming each Markdown
-    /// file with `force` keeps exactly the ones a walk of it finds.
-    /// Returns those, relative and sorted.
-    fn forced_keeps_what_a_walk_finds(files: &[(&str, &str)]) -> Vec<String> {
+    /// Writes `files`, each a path and its text, under a new directory.
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
         for (name, text) in files {
-            let path = root.join(name);
+            let path = dir.path().join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text.replace("{root}", &root.display().to_string())).unwrap();
+            fs::write(path, text).unwrap();
         }
-        let found = |filters: Filters<'_>, paths: &[PathBuf]| {
-            let walk = inputs(paths, filters).unwrap();
-            let mut names: Vec<String> = walk
-                .inputs
-                .iter()
-                .filter_map(|i| match i {
-                    Input::File { path, .. } => Some(ctx::slashed(path.strip_prefix(root).ok()?)),
-                    Input::Stdin => None,
-                })
-                .collect();
-            names.sort();
-            names
-        };
+        dir
+    }
+
+    /// The files `inputs` gives for `paths`: relative to `filters.cwd`,
+    /// slashed and sorted.
+    fn found(filters: Filters<'_>, paths: &[PathBuf]) -> Vec<String> {
+        let walk = inputs(paths, filters).unwrap();
+        let mut names: Vec<String> = walk
+            .inputs
+            .iter()
+            .filter_map(|i| match i {
+                Input::File { path, .. } => {
+                    Some(ctx::slashed(path.strip_prefix(filters.cwd).ok()?))
+                }
+                Input::Stdin => None,
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Naming each file with `force` keeps exactly the ones a walk finds.
+    #[test]
+    fn forced_excludes_take_the_nearest_ignore_file_as_a_walk_does() {
+        let names = [
+            "sub/ok.draft.md",
+            "sub/other.draft.md",
+            "old/kept.md",
+            "a.md",
+        ];
+        let dir = tree(&[
+            (".proserunnerignore", "*.draft.md\nold/\n"),
+            ("sub/.proserunnerignore", "!ok.draft.md\n"),
+            ("sub/ok.draft.md", "x"),
+            ("sub/other.draft.md", "x"),
+            // A nearer file can't bring back what's in an ignored directory.
+            ("old/.proserunnerignore", "!kept.md\n"),
+            ("old/kept.md", "x"),
+            ("a.md", "x"),
+        ]);
+        let root = dir.path();
         let mut filters = Filters::new(root, &Format::of);
         let walked = found(filters, &[root.to_path_buf()]);
-        let named: Vec<PathBuf> = files
-            .iter()
-            .filter(|(name, _)| name.ends_with(".md"))
-            .map(|(name, _)| root.join(name))
-            .collect();
+        assert_eq!(walked, ["a.md", "sub/ok.draft.md"]);
         filters.force = true;
-        assert_eq!(found(filters, &named), walked);
-        walked
+        assert_eq!(found(filters, &names.map(|n| root.join(n))), walked);
     }
 
+    /// A walk skips hidden files and what the ignore files of git and
+    /// other tools list, and those files can bring a hidden file back.
+    /// `force` reads none of them, so it keeps every file named.
     #[test]
-    fn forced_excludes_skip_what_a_walk_skips_as_hidden() {
-        let walked = forced_keeps_what_a_walk_finds(&[
+    fn forced_excludes_leave_hidden_files_and_other_tools_ignore_files_to_a_walk() {
+        let names = [".b.md", ".github/pr.md", "a.md", "git.md", "tool.md"];
+        let dir = tree(&[
+            (".gitignore", "git.md\n!.github/\n"),
+            (".ignore", "tool.md\n"),
+            (".b.md", "x"),
             (".github/pr.md", "x"),
-            (".shown/a.md", "x"),
-            ("docs/.b.md", "x"),
-            ("docs/c.md", "x"),
-            // An ignore file that names a hidden directory lets a walk in.
-            (".proserunnerignore", "!.shown/\n"),
-        ]);
-        assert_eq!(walked, [".shown/a.md", "docs/c.md"]);
-    }
-
-    #[test]
-    fn forced_excludes_rank_ignore_files_as_a_walk_does() {
-        let walked = forced_keeps_what_a_walk_finds(&[
-            (".git/info/exclude", "excluded.md\n"),
-            (".proserunnerignore", "*.draft.md\n"),
-            // Within a kind of ignore file the nearest decides, but a
-            // nearer `.gitignore` can't bring back what a
-            // `.proserunnerignore` ignores.
-            ("sub/.proserunnerignore", "!ok.draft.md\n"),
-            ("sub/.gitignore", "!keep.draft.md\n"),
-            ("sub/ok.draft.md", "x"),
-            ("sub/keep.draft.md", "x"),
             ("a.md", "x"),
-            ("excluded.md", "x"),
-            // A worktree reads the main repository's `info/exclude`.
-            ("wt/.git", "gitdir: {root}/.git/worktrees/wt\n"),
-            (".git/worktrees/wt/commondir", "../..\n"),
-            ("wt/excluded.md", "x"),
-            ("wt/b.md", "x"),
+            ("git.md", "x"),
+            ("tool.md", "x"),
         ]);
-        assert_eq!(walked, ["a.md", "sub/ok.draft.md", "wt/b.md"]);
-    }
-
-    #[test]
-    fn forced_excludes_take_a_jujutsu_repository_for_a_git_one() {
-        let walked = forced_keeps_what_a_walk_finds(&[
-            (".jj/repo", ""),
-            (".gitignore", "skipped.md\n"),
-            ("skipped.md", "x"),
-            ("kept.md", "x"),
-        ]);
-        assert_eq!(walked, ["kept.md"]);
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        let mut filters = Filters::new(root, &Format::of);
+        assert_eq!(
+            found(filters, &[root.to_path_buf()]),
+            [".github/pr.md", "a.md"]
+        );
+        filters.force = true;
+        assert_eq!(found(filters, &names.map(|n| root.join(n))), names);
     }
 
     #[test]

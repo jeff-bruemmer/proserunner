@@ -19,9 +19,9 @@ walk → read → [scan → lint → policy] → report → format
 | `policy` | Applies inline control, levels, `accept`, overrides and ignores to each file's issues |
 | `report` | Orders and numbers the issues |
 | `format` | Writes them in each output format |
-| `workspace` | Reads a command's settings and rules: migration, config layers, rules, which ignore lists apply and which one a command can write, and the policy |
+| `workspace` | Reads a command's settings and rules: config layers, rules, which ignore lists apply and which one a command can write, and the policy |
 | `config`, `ignores`, `ctx` | Settings, and where they live |
-| `migrate` | Converts 0.8's EDN files |
+| `migrate` | Converts 0.8's EDN files, when `proserunner migrate` asks |
 
 `scan`, `lint`, `policy`, `check` and `report` do no I/O, so other tools
 can use them as a library. The binary's commands load with `workspace`
@@ -110,8 +110,8 @@ $ cargo check --manifest-path fuzz/Cargo.toml --bins
 its own home, config and cache directories. CI runs these checks, and
 `cargo package --locked`, on each pull request and each push to `main`.
 
-Run the binary by hand with a scratch home too, since every command
-first converts any 0.8 settings in `~/.config/proserunner/`:
+Run the binary by hand with a scratch home too, so your own config and
+ignore lists in `~/.config/proserunner/` don't change what it finds:
 
 ```console
 $ HOME=/tmp/pr XDG_CONFIG_HOME=/tmp/pr/.config XDG_CACHE_HOME=/tmp/pr/.cache target/debug/proserunner docs/
@@ -180,13 +180,13 @@ numbers stay comparable.
 - **A built-in rule:** add a file to `defaults/` with `bad` and `good`
   examples.
 - **A file format:** add a scanner in `src/scan/` that adapts an
-  established parser with byte offsets, a variant of `Format`, and a row
-  of `DOCUMENTS` in `src/scan/format.rs`. Add a sample to `resources/`,
-  a fuzz seed, and the name to `--stdin-format`'s help in `src/cli.rs`.
+  established parser with byte offsets, and a variant of `Format` with
+  its arms in `src/scan/format.rs`. Add a sample to `resources/`, a fuzz
+  seed, and the name to `--stdin-format`'s help in `src/cli.rs`.
 - **A check:** add `src/rules/checks/<name>.rs` with its `Spec`,
   `compile`, `describe` and hooks (`wants`, for words the token tier
   finds; `block`; and `document`), a variant in `checks/check.rs`, and
   its key in `src/rules/rule_file.rs`. Regenerate the schemas and
   document it in [Rules](rules.md).
-- **An output format:** add a module in `src/format/`, a variant of
-  `Output`, and a row of `WRITERS` in `src/format/output.rs`.
+- **An output format:** add a module in `src/format/`, and a variant of
+  `Output` with its arms in `src/format/output.rs`.

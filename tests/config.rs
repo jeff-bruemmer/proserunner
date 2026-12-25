@@ -503,6 +503,21 @@ fn ignore_issues_shows_the_issue_as_the_next_run_does() {
     assert_eq!(run(env.cmd().args(args)).stdout, r.stdout);
 }
 
+/// A run that reads no ignore list can't show what it ignores as the next
+/// run will, so the flags don't combine.
+#[test]
+fn no_ignores_does_not_combine_with_ignoring() {
+    let env = Env::new();
+    env.write("dirty.md", DIRTY);
+    let ignoring: [&[&str]; 2] = [&["--ignore-all"], &["--ignore-issues", "1"]];
+    for flags in ignoring {
+        let r = run(env.cmd().args(["dirty.md", "--no-ignores"]).args(flags));
+        assert_eq!(r.code, 2, "{flags:?}: {}", r.stderr);
+        assert!(r.stderr.contains("--no-ignores"), "{flags:?}: {}", r.stderr);
+    }
+    assert!(!env.path(&format!("{}/ignores.toml", Env::CONFIG)).exists());
+}
+
 /// Numbers are the ones the last run of the same paths showed, so fixing
 /// one issue and then ignoring others by number ignores the ones shown,
 /// though fixing it moved every number after it.
@@ -1021,8 +1036,21 @@ fn migrates_08_user_settings_once() {
         "Send an e-mail, hopefully, due to the fact that olde.\n",
     );
 
+    // A check reads no 0.8 settings and writes nothing: it says they're
+    // there, and how to convert them.
+    let before = files(&env.path(dir));
     let r = run(env.cmd().args(["doc.md", "-o", "plain"]));
     assert_eq!(r.code, 1, "{}", r.stderr);
+    assert_eq!(
+        r.stderr,
+        "proserunner: ~/.config/proserunner still has proserunner 0.8 settings, which this \
+         version doesn't read; run 'proserunner migrate' to convert them\n"
+    );
+    assert!(!r.stdout.contains("style/house"), "{}", r.stdout);
+    assert_eq!(files(&env.path(dir)), before);
+
+    let r = run(env.cmd().arg("migrate"));
+    assert_eq!(r.code, 0, "{}", r.stderr);
     assert!(
         r.stderr.starts_with(
             "Migrated proserunner 0.8 settings: wrote ~/.config/proserunner/config.toml, \
@@ -1037,6 +1065,9 @@ fn migrates_08_user_settings_once() {
         r.stderr
     );
     // jargon was left out of :files, so it's off; old.edn wasn't listed.
+    let r = run(env.cmd().args(["doc.md", "-o", "plain"]));
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    assert_eq!(r.stderr, "");
     assert_eq!(
         r.stdout,
         "doc.md:1:9: [1] \"e-mail\" -> Prefer: email. (style/house)\n\
@@ -1070,8 +1101,11 @@ fn migrates_08_user_settings_once() {
     }
 
     // Once is enough.
-    let r = run(env.cmd().args(["doc.md", "-o", "plain"]));
-    assert!(!r.stderr.contains("Migrated"), "{}", r.stderr);
+    let r = run(env.cmd().arg("migrate"));
+    assert_eq!(
+        (r.code, r.stderr.as_str()),
+        (0, "No proserunner 0.8 settings to convert here.\n")
+    );
 }
 
 #[test]
@@ -1088,7 +1122,7 @@ fn runs_that_start_together_migrate_once() {
     let children: Vec<_> = (0..4)
         .map(|_| {
             env.process()
-                .arg("dirty.md")
+                .arg("migrate")
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -1099,7 +1133,7 @@ fn runs_that_start_together_migrate_once() {
     for child in children {
         let out = child.wait_with_output().unwrap();
         let stderr = String::from_utf8(out.stderr).unwrap();
-        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
         migrated += usize::from(stderr.contains("Migrated"));
     }
     assert_eq!(migrated, 1);
@@ -1127,6 +1161,14 @@ fn migrates_an_08_project() {
     );
     env.write("dirty.md", DIRTY);
 
+    let r = run(env.cmd().args(["dirty.md", "-o", "plain"]));
+    assert!(
+        r.stderr
+            .starts_with("proserunner: .proserunner still has proserunner 0.8 settings"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(run(env.cmd().arg("migrate")).code, 0);
     let found = rules_found(&env, &["dirty.md"]);
     // inherit = false: the global ignore of "due to the fact that" is out.
     assert_eq!(
@@ -1143,6 +1185,53 @@ fn migrates_an_08_project() {
     assert!(env.path(".proserunner/checks/rained.toml").exists());
 }
 
+/// A TOML file beside a 0.8 file stands for its conversion, so nothing
+/// writes settings where 0.8 ones still wait for `migrate`.
+#[test]
+fn settings_are_not_written_beside_08_settings() {
+    let env = Env::new();
+    let dir = Env::CONFIG;
+    env.write(&format!("{dir}/ignore.edn"), r#"#{"synergy"}"#);
+    env.write(
+        ".proserunner/config.edn",
+        r#"{:checks ["default"] :ignore #{"utilize"}}"#,
+    );
+    env.write("dirty.md", DIRTY);
+
+    let settings = || (files(&env.path(dir)), files(&env.path(".proserunner")));
+    let before = settings();
+    let writes: [&[&str]; 5] = [
+        &["dirty.md", "--ignore-all"],
+        &["dirty.md", "--ignore-all", "--global"],
+        &["ignore", "add", "rained", "--global"],
+        &["rules", "set", "default/jargon", "off"],
+        &["init"],
+    ];
+    for args in writes {
+        let r = run(env.cmd().args(args));
+        assert_eq!(r.code, 2, "{args:?}: {}", r.stderr);
+        assert!(
+            r.stderr.contains("run 'proserunner migrate' first"),
+            "{args:?}: {}",
+            r.stderr
+        );
+    }
+    assert_eq!(settings(), before);
+
+    // Converted, both 0.8 lists are in force, and a write adds to them.
+    assert_eq!(run(env.cmd().arg("migrate")).code, 0);
+    let r = run(env.cmd().args(["dirty.md", "--ignore-all"]));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let project = env.read(".proserunner/ignores.toml");
+    assert!(project.contains("accept = [\"utilize\"]"), "{project}");
+    assert!(
+        project.contains("match = \"per your request\""),
+        "{project}"
+    );
+    let global = env.read(&format!("{dir}/ignores.toml"));
+    assert!(global.contains("accept = [\"synergy\"]"), "{global}");
+}
+
 #[test]
 fn migrates_the_bare_set_ignore_file() {
     let env = Env::new();
@@ -1151,6 +1240,7 @@ fn migrates_the_bare_set_ignore_file() {
         ";; Put specimens for Proserunner to ignore between the braces.\n#{\"synergy\"\n  ;; \"example\"\n  }\n",
     );
     env.write("dirty.md", DIRTY);
+    assert_eq!(run(env.cmd().arg("migrate")).code, 0);
     assert_eq!(rules_found(&env, &["dirty.md"]).len(), 3);
     let list = env.read(&format!("{}/ignores.toml", Env::CONFIG));
     assert!(list.contains("accept = [\"synergy\"]"), "{list}");
@@ -1171,7 +1261,7 @@ fn a_malformed_08_file_stops_migration_with_no_changes() {
     env.write(&format!("{dir}/ignore.edn"), "{:ignore #{\"a\" ");
     env.write("a.md", CLEAN);
     let before = files(env.root());
-    let r = run(env.cmd().arg("a.md"));
+    let r = run(env.cmd().arg("migrate"));
     assert_eq!(r.code, 2);
     assert!(r.stderr.contains("ignore.edn: line 1"), "{}", r.stderr);
     assert!(r.stderr.contains("changes nothing"), "{}", r.stderr);
@@ -1182,7 +1272,7 @@ fn a_malformed_08_file_stops_migration_with_no_changes() {
         &format!("{dir}/custom/bad.edn"),
         r#"{:name "bad" :kind "grammar"}"#,
     );
-    let r = run(env.cmd().arg("a.md"));
+    let r = run(env.cmd().arg("migrate"));
     assert_eq!(r.code, 2);
     assert!(
         r.stderr.contains("bad.edn: unknown :kind \"grammar\""),

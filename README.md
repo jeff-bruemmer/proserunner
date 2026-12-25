@@ -57,8 +57,9 @@ $ proserunner init                      # Start a project config in .proserunner
 
 Directories skip hidden files, files over 10 MB, and files listed in
 `.proserunnerignore`, `.ignore`, or git's ignore files. A file you name
-is checked anyway, unless you pass `--force-exclude`. Results go to
-standard output, and the summary and errors to standard error.
+is checked anyway. `--force-exclude` skips one that `--exclude`, config
+or `.proserunnerignore` excludes. Results go to standard output, and
+the summary and errors to standard error.
 `NO_COLOR` turns color off, and `CLICOLOR_FORCE` keeps it in a pipe.
 
 | Exit status | Meaning |
