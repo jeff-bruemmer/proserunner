@@ -35,8 +35,8 @@ targets. `unwrap`, `expect` and `panic!` are denied outside tests.
 
 ## Run by hand
 
-Use a scratch home. Every command first converts 0.8 settings in
-`~/.config/proserunner/`:
+Use a scratch home, so the config and ignore lists in
+`~/.config/proserunner/` don't change what a run finds:
 
 ```console
 $ HOME=/tmp/pr XDG_CONFIG_HOME=/tmp/pr/.config XDG_CACHE_HOME=/tmp/pr/.cache target/debug/proserunner docs/

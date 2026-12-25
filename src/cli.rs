@@ -106,10 +106,11 @@ pub(crate) enum Command {
     Config,
     /// Set up .proserunner/ for a project in this directory
     Init,
-    /// Convert files from proserunner 0.8 (settings convert on their own)
+    /// Convert proserunner 0.8 settings, here and in your config
+    /// directory, or its check files with 'migrate rules'
     Migrate {
         #[command(subcommand)]
-        command: MigrateCommand,
+        command: Option<MigrateCommand>,
     },
     /// Print the docs for this version, as Markdown; with no TOPIC, list
     /// the topics
@@ -156,8 +157,9 @@ pub(crate) struct CheckArgs {
     #[arg(short, long, value_name = "PATTERN", help_heading = INPUT)]
     pub exclude: Vec<String>,
 
-    /// Skip excluded and ignored files even when they're named, as hooks
-    /// such as pre-commit name them
+    /// Skip files that --exclude, config or .proserunnerignore excludes,
+    /// and hidden files, even when they're named, as hooks such as
+    /// pre-commit name them
     #[arg(long, help_heading = INPUT)]
     pub force_exclude: bool,
 

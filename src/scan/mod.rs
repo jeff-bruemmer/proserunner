@@ -30,7 +30,7 @@ mod view;
 pub use block::{Block, Scanned, Scope};
 pub(crate) use control::Control;
 pub use control::{ControlError, Directive, Word};
-pub use format::{DOCUMENTS, DocumentFormat, Format};
+pub use format::Format;
 pub use mask::Mask;
 pub(crate) use view::PLACEHOLDER;
 

@@ -1,19 +1,22 @@
 //! Loads what a command needs with `workspace`, and prints what loading
-//! has to say: migration notes, and warnings about rule files.
+//! has to say: that 0.8 settings wait to be converted, and warnings about
+//! rule files.
 
 use std::path::{Path, PathBuf};
 
 use proserunner::Result;
 use proserunner::ctx::Ctx;
-use proserunner::workspace::{self, Settings, UseIgnores, Workspace};
+use proserunner::migrate;
+use proserunner::workspace::{Settings, UseIgnores, Workspace};
 
 use super::console;
 
-/// Converts any 0.8 settings in the user config directory and `project`,
-/// for a command that reads no config.
-pub(crate) fn migrate(ctx: &Ctx, project: Option<PathBuf>) -> Result<Option<PathBuf>> {
-    notes(ctx, &workspace::migrate(ctx, project.as_deref())?);
-    Ok(project)
+/// Warns when the user config directory or `project` still has 0.8
+/// settings, which no command but `migrate` reads.
+pub(crate) fn hint_at_08_settings(ctx: &Ctx, project: Option<&Path>) {
+    if let Some(hint) = migrate::config::pending_hint(ctx, project) {
+        console::warn(&hint);
+    }
 }
 
 /// The project and its config, for a command that needs no rules.
@@ -22,9 +25,8 @@ pub(crate) fn settings(
     project: Option<PathBuf>,
     config_file: Option<&Path>,
 ) -> Result<Settings> {
-    let settings = Settings::load(ctx, project, config_file)?;
-    notes(ctx, &settings.notes);
-    Ok(settings)
+    hint_at_08_settings(ctx, project.as_deref());
+    Settings::load(ctx, project, config_file)
 }
 
 /// What a command that checks needs.
@@ -34,16 +36,10 @@ pub(crate) fn workspace(
     config_file: Option<&Path>,
     ignores: UseIgnores,
 ) -> Result<Workspace> {
+    hint_at_08_settings(ctx, project.as_deref());
     let workspace = Workspace::load(ctx, project, config_file, ignores)?;
-    notes(ctx, &workspace.settings.notes);
     for w in &workspace.warnings {
         console::warn(w);
     }
     Ok(workspace)
-}
-
-fn notes(ctx: &Ctx, notes: &[String]) {
-    for note in notes {
-        console::status(ctx, note);
-    }
 }

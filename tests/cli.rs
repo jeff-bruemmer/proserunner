@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use common::{CLEAN, DIRTY, Env, Run, files, run};
-use proserunner::scan::DOCUMENTS;
+use proserunner::scan::Format;
 use serde_json::Value;
 
 #[test]
@@ -434,11 +434,11 @@ fn stdin_format_help_names_every_document_format() {
         .nth(1)
         .unwrap_or("");
     let line = help.lines().nth(1).unwrap_or("");
-    for format in DOCUMENTS {
+    for format in Format::all() {
         assert!(
-            line.contains(format.name),
+            line.contains(format.name()),
             "{} isn't in {line}",
-            format.name
+            format.name()
         );
     }
 }
@@ -1259,26 +1259,26 @@ fn force_exclude_applies_to_the_stdin_filename() {
 }
 
 #[test]
-fn force_exclude_applies_git_excludes_to_named_files() {
+fn force_exclude_leaves_gits_ignore_files_to_directory_checks() {
     let env = Env::new();
     env.write(".git/info/exclude", "local.md\n");
-    env.write("home/.config/git/ignore", "global.md\n");
-    let files = ["local.md", "global.md", "c.md"];
+    env.write(".gitignore", "ignored.md\n");
+    let files = ["local.md", "ignored.md", "c.md"];
     for file in files {
         env.write(file, DIRTY);
     }
 
-    let r = run(env.cmd().args(files).args(["-o", "plain"]));
-    for file in files {
-        assert!(r.stdout.contains(file), "{file}: {}", r.stdout);
-    }
+    let r = run(env.cmd().args([".", "-o", "plain"]));
+    assert!(!r.stdout.contains("local.md"), "{}", r.stdout);
+    assert!(!r.stdout.contains("ignored.md"), "{}", r.stdout);
+    assert!(r.stdout.contains("c.md"), "{}", r.stdout);
     let r = run(env
         .cmd()
         .args(files)
         .args(["-o", "plain", "--force-exclude"]));
-    assert!(!r.stdout.contains("local.md"), "{}", r.stdout);
-    assert!(!r.stdout.contains("global.md"), "{}", r.stdout);
-    assert!(r.stdout.contains("c.md"), "{}", r.stdout);
+    for file in files {
+        assert!(r.stdout.contains(file), "{file}: {}", r.stdout);
+    }
 }
 
 #[test]

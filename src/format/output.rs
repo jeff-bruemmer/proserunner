@@ -40,117 +40,59 @@ pub enum Output {
     Checkstyle,
 }
 
-/// An output format's name, whether the summary line goes with it, and
-/// its writer.
-struct Writer {
-    output: Output,
-    name: &'static str,
-    /// Whether "Found 3 issues." goes to standard error after the report.
-    /// Formats for programs go without, and `verbose` has its own.
-    summary: bool,
-    /// Whether [`write_styled`] adds ANSI styles to it.
-    styles: bool,
-    /// Writes a report; the path is what relative paths in it are
-    /// relative to, and the flag says whether to style it.
-    write: fn(&mut dyn Write, &Report<'_>, &Path, bool) -> io::Result<()>,
-}
-
-/// Every output format, in `Output` order. A new format is a variant, a
-/// row, and its writer.
-const WRITERS: [Writer; 8] = [
-    Writer {
-        output: Output::Group,
-        name: "group",
-        summary: true,
-        styles: true,
-        write: |out, report, _, styled| group::write(out, report, styled),
-    },
-    Writer {
-        output: Output::Plain,
-        name: "plain",
-        summary: false,
-        styles: false,
-        write: |out, report, _, _| plain::write(out, report),
-    },
-    Writer {
-        output: Output::Table,
-        name: "table",
-        summary: true,
-        styles: false,
-        write: |out, report, _, _| table::write(out, report),
-    },
-    Writer {
-        output: Output::Verbose,
-        name: "verbose",
-        summary: false,
-        styles: false,
-        write: |out, report, _, _| verbose::write(out, report),
-    },
-    Writer {
-        output: Output::Json,
-        name: "json",
-        summary: false,
-        styles: false,
-        write: |out, report, _, _| json::write(out, report),
-    },
-    Writer {
-        output: Output::Sarif,
-        name: "sarif",
-        summary: false,
-        styles: false,
-        write: |out, report, cwd, _| sarif::write(out, report, cwd),
-    },
-    Writer {
-        output: Output::Github,
-        name: "github",
-        summary: false,
-        styles: false,
-        write: |out, report, cwd, _| github::write(out, report, cwd),
-    },
-    Writer {
-        output: Output::Checkstyle,
-        name: "checkstyle",
-        summary: false,
-        styles: false,
-        write: |out, report, cwd, _| checkstyle::write(out, report, cwd),
-    },
-];
-
-const _: () = {
-    let mut i = 0;
-    while i < WRITERS.len() {
-        assert!(
-            WRITERS[i].output as usize == i,
-            "WRITERS must be in `Output` order: `Output::writer` indexes it by variant"
-        );
-        i += 1;
-    }
-};
-
 impl Output {
-    /// Every output format, in `Output` order.
+    /// Every output format, in the order `--output` lists them.
     pub fn all() -> impl Iterator<Item = Output> {
-        WRITERS.iter().map(|w| w.output)
+        Output::value_variants().iter().copied()
     }
 
     /// What `--output` and config call it.
     pub fn as_str(self) -> &'static str {
-        self.writer().name
+        match self {
+            Output::Group => "group",
+            Output::Plain => "plain",
+            Output::Table => "table",
+            Output::Verbose => "verbose",
+            Output::Json => "json",
+            Output::Sarif => "sarif",
+            Output::Github => "github",
+            Output::Checkstyle => "checkstyle",
+        }
     }
 
-    /// Whether the summary line ("Found 3 issues.") goes with this format.
+    /// Whether the summary line ("Found 3 issues.") goes to standard
+    /// error after the report. Formats for programs go without, and
+    /// `verbose` has its own.
     pub fn has_summary(self) -> bool {
-        self.writer().summary
+        matches!(self, Output::Group | Output::Table)
     }
 
     /// Whether [`write_styled`] styles this format: only `group`, the
     /// format for people. The others are the same either way.
     pub fn has_styles(self) -> bool {
-        self.writer().styles
+        matches!(self, Output::Group)
     }
 
-    fn writer(self) -> &'static Writer {
-        &WRITERS[self as usize]
+    /// Writes `report`; `cwd` is what relative paths in it are relative
+    /// to, and `styled` says whether to add ANSI styles. A new format is a
+    /// variant, an arm here and in [`Output::as_str`], and its writer.
+    fn print(
+        self,
+        out: &mut dyn Write,
+        report: &Report<'_>,
+        cwd: &Path,
+        styled: bool,
+    ) -> io::Result<()> {
+        match self {
+            Output::Group => group::write(out, report, styled),
+            Output::Plain => plain::write(out, report),
+            Output::Table => table::write(out, report),
+            Output::Verbose => verbose::write(out, report),
+            Output::Json => json::write(out, report),
+            Output::Sarif => sarif::write(out, report, cwd),
+            Output::Github => github::write(out, report, cwd),
+            Output::Checkstyle => checkstyle::write(out, report, cwd),
+        }
     }
 }
 
@@ -161,14 +103,14 @@ impl Display for Output {
 }
 
 /// Writes `report` in `format`. `cwd` is what relative paths in the
-/// report are relative to; SARIF and GitHub need it.
+/// report are relative to; SARIF, GitHub and Checkstyle need it.
 pub fn write(
     out: &mut dyn Write,
     report: &Report<'_>,
     format: Output,
     cwd: &Path,
 ) -> io::Result<()> {
-    (format.writer().write)(out, report, cwd, false)
+    format.print(out, report, cwd, false)
 }
 
 /// Like [`write()`], with ANSI styles in the formats that
@@ -181,7 +123,7 @@ pub fn write_styled(
     format: Output,
     cwd: &Path,
 ) -> io::Result<()> {
-    (format.writer().write)(out, report, cwd, true)
+    format.print(out, report, cwd, true)
 }
 
 #[cfg(test)]

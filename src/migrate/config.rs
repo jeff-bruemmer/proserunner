@@ -1,4 +1,6 @@
-//! The one-time move from proserunner 0.8's EDN settings to TOML.
+//! The one-time move from proserunner 0.8's EDN settings to TOML, which
+//! `proserunner migrate` asks for. Other commands only say that 0.8
+//! settings are there ([`pending_hint`]), and read none of them.
 //!
 //! 0.8 kept `config.edn` (check directories, and which checks in each are
 //! on) and `ignore.edn` in the user config directory, and
@@ -6,8 +8,8 @@
 //! with each check in its own `*.edn` file. Migration plans everything in
 //! memory first, so a file that doesn't convert stops it before anything
 //! is written. Then it writes the TOML and renames each file it replaced
-//! to `*.edn.bak`. It runs when an EDN file has no TOML file beside it, so
-//! it happens once.
+//! to `*.edn.bak`. It converts an EDN file that has no TOML file beside
+//! it, so it happens once.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -72,10 +74,36 @@ impl Default for Settings {
     }
 }
 
+/// What to tell people when the user config directory, or the project at
+/// `project`, still has 0.8 settings: nothing reads them until
+/// `proserunner migrate` converts them. `None` when neither has any.
+/// Every run asks, at the cost of a few stats.
+pub fn pending_hint(ctx: &Ctx, project: Option<&Path>) -> Option<String> {
+    let (user, root) = to_migrate(ctx, project);
+    let dirs: Vec<String> = user
+        .map(|dir| ctx.display(dir))
+        .into_iter()
+        .chain(root.map(|root| ctx.display(&root.join(PROJECT_DIR))))
+        .collect();
+    if dirs.is_empty() {
+        return None;
+    }
+    // `migrate` converts the project around the working directory.
+    let there = root
+        .filter(|root| ctx.project().as_deref() != Some(*root))
+        .map(|root| format!(" from {}", ctx.display(root)))
+        .unwrap_or_default();
+    let have = if dirs.len() == 1 { "has" } else { "have" };
+    Some(format!(
+        "{} still {have} proserunner 0.8 settings, which this version doesn't read; run 'proserunner migrate'{there} to convert them",
+        english::and_list(&dirs)
+    ))
+}
+
 /// Migrates the user config directory, and the project at `project`, when
-/// either still has 0.8 settings. Returns what happened, for people.
-pub fn auto(ctx: &Ctx, project: Option<&Path>) -> Result<Vec<String>> {
-    // Every run comes through here, so checking costs a few stats.
+/// either still has 0.8 settings. Returns what happened, for people:
+/// nothing, when there was nothing to convert.
+pub fn convert(ctx: &Ctx, project: Option<&Path>) -> Result<Vec<String>> {
     let (user, root) = to_migrate(ctx, project);
     let scope = match (user, root) {
         (None, None) => return Ok(Vec::new()),
@@ -94,9 +122,8 @@ pub fn auto(ctx: &Ctx, project: Option<&Path>) -> Result<Vec<String>> {
         plan_project(ctx, root, &mut plan)?;
     }
 
-    // Runs that start together, such as a hook's parallel batches, would
-    // each migrate: the first to get the lock does, and the rest find
-    // nothing left to do.
+    // Of runs that start together, the first to get the lock migrates,
+    // and the rest find nothing left to do.
     let _lock = store::lock(ctx, &scope)?;
     if to_migrate(ctx, project) != (user, root) {
         return Ok(Vec::new());

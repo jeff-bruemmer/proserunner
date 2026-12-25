@@ -37,13 +37,9 @@ static RULES: LazyLock<RuleSet> = LazyLock::new(|| {
     RuleSet::compile(sources).rules
 });
 
-/// The default config's policy, keeping what it hides, so hidden issues
-/// get checked too.
-static POLICY: LazyLock<Policy> = LazyLock::new(|| {
-    let mut policy = Policy::try_new(&Config::default(), &RULES, Ignores::default()).unwrap();
-    policy.set_keep_suppressed(true);
-    policy
-});
+/// The default config's policy.
+static POLICY: LazyLock<Policy> =
+    LazyLock::new(|| Policy::try_new(&Config::default(), &RULES, Ignores::default()).unwrap());
 
 fn on_boundaries(source: &str, start: usize, end: usize) {
     assert!(
@@ -96,6 +92,8 @@ fuzz_target!(init: contain::quiet_hook(), |data: &[u8]| {
     let mut settings = RunSettings::try_new(&Config::default()).unwrap();
     settings.quoted_text = options.quoted_text;
     settings.code_blocks = options.code_blocks;
+    // Hidden issues get checked too.
+    settings.keep_suppressed = true;
     let checker = Checker::new(&RULES, &POLICY, &settings);
     // A comment that turns off a rule no one has is an error, as it is in
     // a run.
@@ -104,7 +102,6 @@ fuzz_target!(init: contain::quiet_hook(), |data: &[u8]| {
         None,
         format,
         source.to_owned(),
-        &Ignores::default(),
     ) else {
         return;
     };

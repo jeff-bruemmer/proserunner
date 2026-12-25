@@ -169,7 +169,10 @@ patterns (`!…`) aren't supported.
 
 `.proserunnerignore` files (gitignore syntax) and `--exclude PATTERN`
 skip files too. A file you name is checked anyway, unless you pass
-`--force-exclude`, as hooks that name every changed file need.
+`--force-exclude`, as hooks that name every changed file need. It
+applies `check.exclude`, `--exclude`, `.proserunnerignore` and the rule
+that skips hidden files; `.gitignore` and `.ignore` count only when a
+directory is checked.
 
 ## Ignores
 

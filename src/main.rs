@@ -37,7 +37,7 @@ fn run(ctx: &Ctx, cli: Cli) -> Result<u8> {
         Some(Command::Rules { command }) => commands::rules_command(ctx, command, config),
         Some(Command::Config) => commands::config_command(ctx, config),
         Some(Command::Init) => commands::init(ctx),
-        Some(Command::Migrate { command }) => commands::migrate_command(ctx, &command),
+        Some(Command::Migrate { command }) => commands::migrate_command(ctx, command.as_ref()),
         Some(Command::Guide { topic }) => commands::guide_command(topic),
         Some(Command::Schema { kind }) => commands::schema_command(kind),
     }

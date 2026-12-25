@@ -219,12 +219,13 @@ pub fn is_stale(ctx: &Ctx, scope: &ListScope, entry: &Entry) -> bool {
 // ---------------------------------------------------------------------
 // Editing.
 
-/// A scope's list, open for editing. Methods keep the parsed list and the
-/// TOML document in step.
+/// A scope's list, open for editing. The TOML document is the only copy:
+/// each edit reads the list from it, so the two can't disagree.
 #[derive(Debug)]
 pub struct Store {
     path: PathBuf,
-    list: IgnoreFile,
+    /// The path as shown.
+    origin: String,
     doc: DocumentMut,
     changed: bool,
 }
@@ -237,6 +238,8 @@ pub fn edit<T>(ctx: &Ctx, scope: &ListScope, f: impl FnOnce(&mut Store) -> Resul
     let mut store = Store::open(&path, &ctx.display(&path))?;
     let out = f(&mut store)?;
     if store.changed {
+        // An edit that left a list no run could read is never written.
+        store.list()?;
         store::write(&store.path, &store.doc.to_string())?;
     }
     Ok(out)
@@ -249,23 +252,28 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => NEW_FILE.to_owned(),
             Err(e) => return Err(Error::io(path, e)),
         };
-        let list = parse(&text).map_err(|m| Error::config(origin, m))?;
+        parse(&text).map_err(|m| Error::config(origin, m))?;
         let doc = text
             .parse::<DocumentMut>()
             .map_err(|e| Error::config(origin, e.to_string().trim_end().to_owned()))?;
         Ok(Store {
             path: path.to_path_buf(),
-            list,
+            origin: origin.to_owned(),
             doc,
             changed: false,
         })
     }
 
+    /// The list as the document reads now.
+    fn list(&self) -> Result<IgnoreFile> {
+        parse(&self.doc.to_string()).map_err(|m| Error::config(&self.origin, m))
+    }
+
     /// Adds a whole match to ignore everywhere. False if it's already there.
-    pub fn add_accept(&mut self, word: &str) -> bool {
+    pub fn add_accept(&mut self, word: &str) -> Result<bool> {
         let word = prose::normalize(word);
-        if self.list.accept.iter().any(|a| key(a) == key(&word)) {
-            return false;
+        if self.list()?.accept.iter().any(|a| key(a) == key(&word)) {
+            return Ok(false);
         }
         if self.doc.get("accept").and_then(Item::as_array).is_none() {
             self.doc.insert("accept", toml_edit::value(Array::new()));
@@ -273,76 +281,67 @@ impl Store {
         if let Some(array) = self.doc.get_mut("accept").and_then(Item::as_array_mut) {
             array.push(word.as_str());
         }
-        self.list.accept.push(word);
         self.changed = true;
-        true
+        Ok(true)
     }
 
     /// Removes a whole match. False if it wasn't there.
-    pub fn remove_accept(&mut self, word: &str) -> bool {
+    pub fn remove_accept(&mut self, word: &str) -> Result<bool> {
         let k = key(word);
-        let before = self.list.accept.len();
-        self.list.accept.retain(|a| key(a) != k);
-        if self.list.accept.len() == before {
-            return false;
+        if !self.list()?.accept.iter().any(|a| key(a) == k) {
+            return Ok(false);
         }
         if let Some(array) = self.doc.get_mut("accept").and_then(Item::as_array_mut) {
             array.retain(|v| v.as_str().is_none_or(|s| key(s) != k));
         }
         self.changed = true;
-        true
+        Ok(true)
     }
 
-    /// Adds an issue entry. False if the same entry is already there.
-    pub fn add_issue(&mut self, entry: Entry) -> bool {
-        if self.list.issue.iter().any(|e| e.same(&entry)) {
-            return false;
+    /// Adds issue entries, leaving out each that's already there; returns
+    /// how many it added. The list is read once, however many there are.
+    pub fn add_issues(&mut self, entries: impl IntoIterator<Item = Entry>) -> Result<usize> {
+        let mut listed = self.list()?.issue;
+        let mut added = 0;
+        for entry in entries {
+            if listed.iter().any(|e| e.same(&entry)) {
+                continue;
+            }
+            if let Some(tables) = self.issue_tables() {
+                tables.push(table_for(&entry));
+            }
+            listed.push(entry);
+            added += 1;
         }
-        if let Some(tables) = self.issue_tables() {
-            tables.push(table_for(&entry));
-        }
-        self.list.issue.push(entry);
-        self.changed = true;
-        true
+        self.changed |= added > 0;
+        Ok(added)
     }
 
     /// Keeps the issue entries `keep` accepts; returns how many went.
-    pub fn retain_issues(&mut self, keep: impl Fn(&Entry) -> bool) -> usize {
-        let keeps: Vec<bool> = self.list.issue.iter().map(keep).collect();
-        let removed = keeps.iter().filter(|k| !**k).count();
+    pub fn retain_issues(&mut self, keep: impl Fn(&Entry) -> bool) -> Result<usize> {
+        let keeps: Vec<bool> = self.list()?.issue.iter().map(keep).collect();
+        let removed = keeps.iter().filter(|kept| !**kept).count();
         if removed == 0 {
-            return 0;
+            return Ok(0);
         }
         if let Some(tables) = self.issue_tables() {
-            // The tables are the parsed entries, in the same order.
-            let mut i = 0;
-            tables.retain(|_| {
-                let k = keeps.get(i).copied().unwrap_or(true);
-                i += 1;
-                k
-            });
+            // The tables are the entries just read, in the same order.
+            let mut keeps = keeps.into_iter();
+            tables.retain(|_| keeps.next().unwrap_or(true));
         }
-        let mut i = 0;
-        self.list.issue.retain(|_| {
-            let k = keeps[i];
-            i += 1;
-            k
-        });
         self.changed = true;
-        removed
+        Ok(removed)
     }
 
     /// Removes everything; returns how many entries went.
-    pub fn clear(&mut self) -> usize {
-        let n = self.list.len();
+    pub fn clear(&mut self) -> Result<usize> {
+        let n = self.list()?.len();
         if n > 0 {
             self.doc.remove("accept");
             self.doc.remove("issue");
-            self.list.accept.clear();
-            self.list.issue.clear();
             self.changed = true;
         }
-        n
+        Ok(n)
     }
 
     /// The `[[issue]]` tables, made an array of tables if they were
@@ -590,11 +589,15 @@ mod tests {
         .unwrap();
 
         edit(&ctx, &scope, |s| {
-            assert!(s.add_accept("hopefully"));
-            assert!(!s.add_accept("KUBERNETES"));
-            assert!(s.add_issue(entry("~/a.md", "utilize")));
-            assert!(!s.add_issue(entry("~/a.md", "Utilize")));
-            assert!(s.add_issue(entry("~/b.md", "leverage")));
+            assert!(s.add_accept("hopefully")?);
+            assert!(!s.add_accept("KUBERNETES")?);
+            let entries = [
+                entry("~/a.md", "utilize"),
+                entry("~/a.md", "Utilize"),
+                entry("~/b.md", "leverage"),
+            ];
+            assert_eq!(s.add_issues(entries)?, 2);
+            assert_eq!(s.add_issues([entry("~/b.md", "LEVERAGE")])?, 0);
             Ok(())
         })
         .unwrap();
@@ -605,9 +608,9 @@ mod tests {
         assert_eq!(list.issue.len(), 2);
 
         edit(&ctx, &scope, |s| {
-            assert!(s.remove_accept("kubernetes"));
-            assert!(!s.remove_accept("absent"));
-            assert_eq!(s.retain_issues(|e| e.file != "~/a.md"), 1);
+            assert!(s.remove_accept("kubernetes")?);
+            assert!(!s.remove_accept("absent")?);
+            assert_eq!(s.retain_issues(|e| e.file != "~/a.md")?, 1);
             Ok(())
         })
         .unwrap();
@@ -615,7 +618,7 @@ mod tests {
         assert_eq!(list.accept, ["hopefully"]);
         assert_eq!(list.issue, [entry("~/b.md", "leverage")]);
 
-        assert_eq!(edit(&ctx, &scope, |s| Ok(s.clear())).unwrap(), 2);
+        assert_eq!(edit(&ctx, &scope, Store::clear).unwrap(), 2);
         assert!(
             parse(&fs::read_to_string(&path).unwrap())
                 .unwrap()
@@ -639,7 +642,7 @@ mod tests {
         for (text, after) in inline {
             fs::write(&path, text).unwrap();
             edit(&ctx, &ListScope::Global, |s| {
-                Ok(s.add_issue(entry("b.md", "y")))
+                s.add_issues([entry("b.md", "y")])
             })
             .unwrap();
             let list = parse(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -656,8 +659,8 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
 
         edit(&ctx, &scope, |s| {
-            assert!(s.add_accept("Utilize"));
-            assert!(s.add_issue(entry("~/a.md", "Leverage")));
+            assert!(s.add_accept("Utilize")?);
+            assert_eq!(s.add_issues([entry("~/a.md", "Leverage")])?, 1);
             Ok(())
         })
         .unwrap();
@@ -682,7 +685,7 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let broken = "schema = 1\naccept = [\"a\"\n";
         fs::write(&path, broken).unwrap();
-        let e = edit(&ctx, &ListScope::Global, |s| Ok(s.add_accept("b"))).unwrap_err();
+        let e = edit(&ctx, &ListScope::Global, |s| s.add_accept("b")).unwrap_err();
         assert!(e.to_string().contains("ignores.toml"), "{e}");
         assert_eq!(fs::read_to_string(&path).unwrap(), broken);
     }

@@ -33,10 +33,26 @@ pub struct Policy {
     accept: HashMap<String, String>,
     overrides: Vec<Scoped>,
     ignored: HashMap<PathBuf, Vec<Ignored>>,
-    /// The rules whose issues this run keeps; `None` keeps every rule's.
-    only: Option<HashSet<RuleIndex>>,
-    /// Whether [`Policy::apply`] keeps what it hides.
-    keep_suppressed: bool,
+}
+
+/// What a run keeps of what [`Policy::apply`] decides. The default keeps
+/// every rule's issues, and drops the hidden ones.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct Keep<'run> {
+    /// The rules whose issues, patterns that gave up and hidden issues
+    /// are kept; `None` keeps every rule's.
+    pub only: Option<&'run HashSet<RuleIndex>>,
+    /// Whether to keep the issues the policy hides, with why, in
+    /// [`Applied::suppressed`]. That costs a copy of each one.
+    pub suppressed: bool,
+}
+
+impl Keep<'_> {
+    /// Whether this run keeps `rule`'s issues.
+    fn rule(self, rule: RuleIndex) -> bool {
+        self.only.is_none_or(|only| only.contains(&rule))
+    }
 }
 
 /// Rule ids, and the rule sources this run loads.
@@ -146,13 +162,6 @@ struct Scoped {
     accept: HashSet<String>,
     levels: HashMap<RuleIndex, Setting>,
     rule_accept: HashMap<RuleIndex, HashSet<String>>,
-}
-
-/// The ignore entries that apply in one file, loaded and just written.
-struct IgnoredHere<'a> {
-    loaded: &'a [Ignored],
-    extra: &'a Ignores,
-    extra_ignored: &'a [Ignored],
 }
 
 /// Why [`Policy::apply`] hid an issue, borrowing from the policy, so an
@@ -266,27 +275,7 @@ impl Policy {
             accept,
             overrides,
             ignored: ignores.issues,
-            only: None,
-            keep_suppressed: false,
         })
-    }
-
-    /// Keeps only `only`'s issues, patterns that gave up and hidden issues;
-    /// `None` keeps every rule's. The default is `None`.
-    pub fn set_only(&mut self, only: Option<HashSet<RuleIndex>>) {
-        self.only = only;
-    }
-
-    /// Whether this run keeps `rule`'s issues.
-    fn keeps(&self, rule: RuleIndex) -> bool {
-        self.only.as_ref().is_none_or(|only| only.contains(&rule))
-    }
-
-    /// Whether [`Policy::apply`] keeps the issues it hides, with why, in
-    /// [`Applied::suppressed`]. It doesn't by default, since that costs a
-    /// copy of each one.
-    pub fn set_keep_suppressed(&mut self, keep: bool) {
-        self.keep_suppressed = keep;
     }
 
     /// A rule's level outside any override, or `None` when it's off.
@@ -342,7 +331,7 @@ impl Policy {
         setting: Option<(Setting, &'p str)>,
         control: &Control<RuleIndex>,
         here: &[&'p Scoped],
-        ignored: &IgnoredHere<'p>,
+        ignored: &'p [Ignored],
         line: &dyn Fn() -> Option<usize>,
     ) -> Option<HiddenBy<'p>> {
         let r = issue.rule;
@@ -359,16 +348,7 @@ impl Policy {
         // An index from another set has no id, so only an ignore for
         // every rule hides its issue.
         let id = self.ids.ids.get(r.as_usize()).map_or("", String::as_str);
-        if let Some(g) = ignored.loaded.iter().find(|g| g.hides(id, &k, line)) {
-            return Some(HiddenBy::Ignored(&g.origin));
-        }
-        // Ignores written by this run apply after every setting a run
-        // starts with, so they hide only what would otherwise show.
-        if let Some(origin) = ignored.extra.accept.get(&k) {
-            return Some(HiddenBy::Accepted(origin));
-        }
         ignored
-            .extra_ignored
             .iter()
             .find(|g| g.hides(id, &k, line))
             .map(|g| HiddenBy::Ignored(&g.origin))
@@ -382,16 +362,15 @@ impl Policy {
     /// `linted` comes from the rule set this policy was made for. Indexes
     /// from another set read as other rules, or as none, and never panic.
     ///
-    /// `extra` holds ignores this run has just written, which apply after
-    /// config and the loaded lists. [`Policy::set_only`] limits what it
-    /// keeps. `index` places an issue for an ignore that gives a line.
+    /// `index` places an issue for an ignore that gives a line, and `keep`
+    /// limits what comes back.
     pub fn apply(
         &self,
         path: Option<&Path>,
         source: &str,
         linted: Linted,
-        extra: &Ignores,
         index: &LineIndex,
+        keep: Keep<'_>,
     ) -> Result<Applied, ControlError> {
         let control = Control::try_new(&linted.directives, source, |id| self.ids.find(id))?;
         let here: Vec<&Scoped> = match path {
@@ -405,19 +384,11 @@ impl Policy {
         let ignored: &[Ignored] = path
             .and_then(|p| self.ignored.get(p))
             .map_or(&[], Vec::as_slice);
-        let extra_ignored: &[Ignored] = path
-            .and_then(|p| extra.issues.get(p))
-            .map_or(&[], Vec::as_slice);
-        let ignored = IgnoredHere {
-            loaded: ignored,
-            extra,
-            extra_ignored,
-        };
         let exhausted: Vec<Exhausted> = linted
             .exhausted
             .into_iter()
             .filter(|e| {
-                self.keeps(e.rule)
+                keep.rule(e.rule)
                     && control.allows(e.rule, e.at)
                     && self.setting_here(&here, e.rule).map(|(set, _)| set) != Some(Setting::Off)
             })
@@ -425,13 +396,13 @@ impl Policy {
         let mut issues = Vec::with_capacity(linted.issues.len());
         let mut suppressed = Vec::new();
         for mut issue in linted.issues {
-            if !self.keeps(issue.rule) {
+            if !keep.rule(issue.rule) {
                 continue;
             }
             let line = || Some(index.position(source, issue.span.start).line);
             let setting = self.setting_here(&here, issue.rule);
-            let hidden_by = self.hidden_by(&issue, setting, &control, &here, &ignored, &line);
-            if hidden_by.is_some() && !self.keep_suppressed {
+            let hidden_by = self.hidden_by(&issue, setting, &control, &here, ignored, &line);
+            if hidden_by.is_some() && !keep.suppressed {
                 continue;
             }
             if let Some(level) = setting.and_then(|(set, _)| set.level()) {
@@ -461,8 +432,8 @@ pub struct Applied {
     pub issues: Vec<Issue>,
     /// The patterns that gave up where their rule is on.
     pub exhausted: Vec<Exhausted>,
-    /// What it hid, with why, in source order, when
-    /// [`Policy::set_keep_suppressed`] asked for it; otherwise empty.
+    /// What it hid, with why, in source order, when [`Keep::suppressed`]
+    /// asked for it; otherwise empty.
     pub suppressed: Vec<Suppressed>,
 }
 
@@ -585,8 +556,8 @@ mod tests {
                 Some(Path::new(path)),
                 source,
                 linted,
-                &Ignores::default(),
                 &LineIndex::new(source),
+                Keep::default(),
             )
             .unwrap()
             .issues
@@ -596,6 +567,12 @@ mod tests {
     }
 
     const TEXT: &str = "I think synergy and leverage.";
+
+    /// Keeps what the policy hides too.
+    const HIDDEN_TOO: Keep<'static> = Keep {
+        only: None,
+        suppressed: true,
+    };
 
     #[test]
     fn levels_and_off() {
@@ -782,22 +759,22 @@ mod tests {
                 origin: "ignores.toml".into(),
             }],
         );
-        let (r, mut p) = policy(
+        let (r, p) = policy(
             "schema = 1\naccept = [\"synergy\"]\n[rule.\"default/hedging\"]\nlevel = \"off\"",
             ignores,
         )
         .unwrap();
         let source =
             "I think synergy and leverage.\n\n<!-- proserunner-disable-next-line -->\nsynergy\n";
-        let why = |p: &Policy| {
+        let why = |keep: Keep<'_>| {
             let linted = lint::document(&r, Format::Markdown, source, Options::default());
             let applied = p
                 .apply(
                     Some(Path::new("/p/a.md")),
                     source,
                     linted,
-                    &Ignores::default(),
                     &LineIndex::new(source),
+                    keep,
                 )
                 .unwrap();
             assert!(applied.issues.is_empty());
@@ -807,10 +784,9 @@ mod tests {
                 .map(|s| (s.issue.matched, s.why))
                 .collect::<Vec<_>>()
         };
-        assert!(why(&p).is_empty(), "kept only when asked");
-        p.set_keep_suppressed(true);
+        assert!(why(Keep::default()).is_empty(), "kept only when asked");
         assert_eq!(
-            why(&p),
+            why(HIDDEN_TOO),
             [
                 (
                     "I think".into(),
@@ -842,21 +818,14 @@ mod tests {
 
     #[test]
     fn a_hidden_issue_has_the_level_config_sets() {
-        let (r, mut p) = policy(
+        let (r, p) = policy(
             "schema = 1\naccept = [\"synergy\"]\n[rule.\"default/jargon\"]\nlevel = \"error\"",
             Ignores::default(),
         )
         .unwrap();
-        p.set_keep_suppressed(true);
         let linted = lint::document(&r, Format::Markdown, TEXT, Options::default());
         let applied = p
-            .apply(
-                None,
-                TEXT,
-                linted,
-                &Ignores::default(),
-                &LineIndex::new(TEXT),
-            )
+            .apply(None, TEXT, linted, &LineIndex::new(TEXT), HIDDEN_TOO)
             .unwrap();
         let hidden: Vec<(&str, Level)> = applied
             .suppressed
@@ -899,88 +868,11 @@ mod tests {
     }
 
     #[test]
-    fn extra_ignores_apply_in_the_same_pass() {
-        let entry = ignores::Entry::new(
-            "a.md".into(),
-            Some("default/jargon".into()),
-            "Synergy".into(),
-        );
-        let mut extra = Ignores::default();
-        extra.accept.insert("i think".into(), "ignores.toml".into());
-        extra.issues.insert(
-            "/p/a.md".into(),
-            vec![Ignored::new(&entry, "ignores.toml".into())],
-        );
-        let (r, mut p) = policy("schema = 1\naccept = [\"leverage\"]", Ignores::default()).unwrap();
-        let apply = |p: &Policy, path: &str, extra: &Ignores| {
-            let linted = lint::document(&r, Format::Markdown, TEXT, Options::default());
-            p.apply(
-                Some(Path::new(path)),
-                TEXT,
-                linted,
-                extra,
-                &LineIndex::new(TEXT),
-            )
-            .unwrap()
-        };
-        let matched = |issues: &[Issue]| -> Vec<String> {
-            issues.iter().map(|i| i.matched.clone()).collect()
-        };
-
-        // Without the extra ignores, only config's accept applies.
-        let plain = apply(&p, "/p/a.md", &Ignores::default());
-        assert_eq!(matched(&plain.issues), ["I think", "synergy"]);
-
-        let dropped = apply(&p, "/p/a.md", &extra);
-        assert!(dropped.issues.is_empty());
-        assert!(dropped.suppressed.is_empty());
-
-        p.set_keep_suppressed(true);
-        let kept = apply(&p, "/p/a.md", &extra);
-        assert!(kept.issues.is_empty());
-        let hidden: Vec<(&str, &Suppression)> = kept
-            .suppressed
-            .iter()
-            .map(|s| (s.issue.matched.as_str(), &s.why))
-            .collect();
-        // In source order, with what config hid.
-        assert_eq!(
-            hidden,
-            [
-                (
-                    "I think",
-                    &Suppression::Accepted {
-                        origin: "ignores.toml".into()
-                    }
-                ),
-                (
-                    "synergy",
-                    &Suppression::Ignored {
-                        origin: "ignores.toml".into()
-                    }
-                ),
-                (
-                    "leverage",
-                    &Suppression::Accepted {
-                        origin: "config.toml".into()
-                    }
-                ),
-            ]
-        );
-
-        // Another file's extra ignored entries hide nothing, while its
-        // accept applies there too.
-        let other = apply(&p, "/p/b.md", &extra);
-        assert_eq!(matched(&other.issues), ["synergy"]);
-    }
-
-    #[test]
     fn selection_keeps_suppression_and_exhaustion_consistent() {
-        let (r, mut p) = policy("schema = 1\naccept = [\"synergy\"]", Ignores::default()).unwrap();
-        p.set_keep_suppressed(true);
+        let (r, p) = policy("schema = 1\naccept = [\"synergy\"]", Ignores::default()).unwrap();
         let jargon = r.find("default/jargon").unwrap().index;
         let hedging = r.find("default/hedging").unwrap().index;
-        let apply = |p: &Policy| {
+        let apply = |only: Option<&HashSet<RuleIndex>>| {
             let mut linted = lint::document(&r, Format::Markdown, TEXT, Options::default());
             linted.exhausted = vec![
                 Exhausted {
@@ -996,17 +888,12 @@ mod tests {
                     at: 0,
                 },
             ];
-            p.apply(
-                None,
-                TEXT,
-                linted,
-                &Ignores::default(),
-                &LineIndex::new(TEXT),
-            )
-            .unwrap()
+            let keep = Keep { only, ..HIDDEN_TOO };
+            p.apply(None, TEXT, linted, &LineIndex::new(TEXT), keep)
+                .unwrap()
         };
 
-        let all = apply(&p);
+        let all = apply(None);
         assert_eq!(
             all.issues
                 .iter()
@@ -1017,8 +904,7 @@ mod tests {
         assert_eq!(all.suppressed.len(), 1);
         assert_eq!(all.exhausted.len(), 2);
 
-        p.set_only(Some([jargon].into()));
-        let only_jargon = apply(&p);
+        let only_jargon = apply(Some(&[jargon].into()));
         assert_eq!(
             only_jargon
                 .issues
@@ -1044,8 +930,7 @@ mod tests {
             [jargon]
         );
 
-        p.set_only(Some([hedging].into()));
-        let only_hedging = apply(&p);
+        let only_hedging = apply(Some(&[hedging].into()));
         assert_eq!(
             only_hedging
                 .issues
@@ -1072,7 +957,7 @@ mod tests {
         let lines: Vec<usize> = {
             let index = LineIndex::new(source);
             let linted = lint::document(&r, Format::Markdown, source, Options::default());
-            p.apply(None, source, linted, &Ignores::default(), &index)
+            p.apply(None, source, linted, &index, Keep::default())
                 .unwrap()
                 .issues
                 .iter()
@@ -1099,8 +984,8 @@ mod tests {
                     None,
                     source,
                     linted,
-                    &Ignores::default(),
                     &LineIndex::new(source),
+                    Keep::default(),
                 )
                 .unwrap()
                 .exhausted
@@ -1130,8 +1015,8 @@ mod tests {
                 None,
                 source,
                 linted,
-                &Ignores::default(),
                 &LineIndex::new(source),
+                Keep::default(),
             )
         };
         let e = apply("<!-- proserunner-disable default/jargn -->").unwrap_err();
@@ -1187,8 +1072,8 @@ mod tests {
                     None,
                     source,
                     linted,
-                    &Ignores::default(),
-                    &LineIndex::new(source)
+                    &LineIndex::new(source),
+                    Keep::default(),
                 )
                 .unwrap()
                 .issues
@@ -1204,8 +1089,8 @@ mod tests {
                     None,
                     source,
                     linted,
-                    &Ignores::default(),
-                    &LineIndex::new(source)
+                    &LineIndex::new(source),
+                    Keep::default(),
                 )
                 .is_err()
         );

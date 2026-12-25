@@ -44,7 +44,6 @@
 //!     None,
 //!     Format::Markdown,
 //!     source.into(),
-//!     &Ignores::default(),
 //! )?;
 //! let documents = [checked.document];
 //! let report = report::build(&rules, &documents);
@@ -72,7 +71,6 @@
 //!
 //! use proserunner::check::{Checker, RunSettings};
 //! use proserunner::ctx::Ctx;
-//! use proserunner::ignores::Ignores;
 //! use proserunner::scan::Format;
 //! use proserunner::workspace::{UseIgnores, Workspace};
 //!
@@ -97,7 +95,6 @@
 //!     Some(path),
 //!     Format::Markdown,
 //!     source.into(),
-//!     &Ignores::default(),
 //! )?;
 //! let matched: Vec<&str> = checked.document.issues.iter().map(|i| i.matched.as_str()).collect();
 //! assert_eq!(matched, ["the the"]);
