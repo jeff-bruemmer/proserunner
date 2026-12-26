@@ -1,7 +1,7 @@
 //! `init`: a project's config and rules directory.
 
 use proserunner::config;
-use proserunner::ctx::{Ctx, ListScope, PROJECT_DIR};
+use proserunner::ctx::{Ctx, ListScope};
 use proserunner::{Error, Result};
 
 use super::{EXIT_OK, console};
@@ -33,7 +33,7 @@ pub(crate) fn init(ctx: &Ctx) -> Result<u8> {
     }
     let project = ListScope::Project(ctx.cwd.clone());
     let path = config::edit::create(ctx, &project, &[RULES_DIR], PROJECT_CONFIG)?;
-    let rules_dir = ctx.cwd.join(PROJECT_DIR).join(RULES_DIR);
+    let rules_dir = project.dir(ctx)?.join(RULES_DIR);
     console::status(
         ctx,
         &format!(

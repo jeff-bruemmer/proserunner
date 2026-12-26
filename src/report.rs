@@ -223,35 +223,22 @@ pub struct Report<'report> {
 }
 
 impl<'report> Report<'report> {
-    /// Each document with its issues, in order, and none for a document
-    /// without. Two documents shown by one name stay apart. It goes by the
-    /// issues as they are now, so a caller can filter or sort them first.
-    pub fn issues_by_file(
-        &self,
-    ) -> impl Iterator<Item = (&'report Document, Vec<&Reported<'report>>)> {
-        by_file(&self.files, &self.issues)
+    /// Each document with those of `issues` that are in it, in order, and
+    /// none for a document without. `issues` are [`Report::issues`] or
+    /// [`Report::suppressed`], as they are now, so a caller can filter or
+    /// sort them first. Two documents shown by one name stay apart.
+    pub fn by_file<'list>(
+        &'list self,
+        issues: &'list [Reported<'report>],
+    ) -> impl Iterator<Item = (&'report Document, Vec<&'list Reported<'report>>)> {
+        let mut own: HashMap<*const Document, Vec<&Reported<'report>>> = HashMap::new();
+        for i in issues {
+            own.entry(ptr::from_ref(i.document)).or_default().push(i);
+        }
+        self.files
+            .iter()
+            .map(move |&f| (f, own.remove(&ptr::from_ref(f)).unwrap_or_default()))
     }
-
-    /// Like [`Report::issues_by_file`], for the hidden issues.
-    pub fn suppressed_by_file(
-        &self,
-    ) -> impl Iterator<Item = (&'report Document, Vec<&Reported<'report>>)> {
-        by_file(&self.files, &self.suppressed)
-    }
-}
-
-/// Each of `files` with those of `issues` that are in it.
-fn by_file<'list, 'report>(
-    files: &'list [&'report Document],
-    issues: &'list [Reported<'report>],
-) -> impl Iterator<Item = (&'report Document, Vec<&'list Reported<'report>>)> {
-    let mut own: HashMap<*const Document, Vec<&Reported<'report>>> = HashMap::new();
-    for i in issues {
-        own.entry(ptr::from_ref(i.document)).or_default().push(i);
-    }
-    files
-        .iter()
-        .map(move |&f| (f, own.remove(&ptr::from_ref(f)).unwrap_or_default()))
 }
 
 /// An issue as [`build`] numbers it, without the work of placing and
@@ -341,14 +328,14 @@ pub fn build<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Report<'a> {
     for group in numbering(rules, documents) {
         let doc = group.document;
         for (number, issue) in group.issues {
-            if let Some(mut r) = reported(rules, doc, doc.index(), issue) {
+            if let Some(mut r) = reported(rules, doc, issue) {
                 r.number = number;
                 issues.push(r);
             }
         }
         for s in &doc.suppressed {
-            if let Some(mut r) = reported(rules, doc, doc.index(), &s.issue) {
-                let reason = reason(&s.why, doc, doc.index());
+            if let Some(mut r) = reported(rules, doc, &s.issue) {
+                let reason = reason(&s.why, doc);
                 r.hidden = Some(Hidden {
                     why: &s.why,
                     reason,
@@ -367,13 +354,9 @@ pub fn build<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Report<'a> {
 
 /// An issue in `doc`, placed and worded, numbered 0 and not hidden; `None`
 /// when its rule isn't in `rules`.
-fn reported<'a>(
-    rules: &'a RuleSet,
-    doc: &'a Document,
-    index: &LineIndex,
-    issue: &'a Issue,
-) -> Option<Reported<'a>> {
+fn reported<'a>(rules: &'a RuleSet, doc: &'a Document, issue: &'a Issue) -> Option<Reported<'a>> {
     let rule = rules.get(issue.rule)?;
+    let index = doc.index();
     let Position { line, column } = index.position(&doc.source.text, issue.span.start);
     let end = index.position(&doc.source.text, issue.span.end);
     let wording = rule.wording(issue.entry);
@@ -411,11 +394,11 @@ fn reported<'a>(
 }
 
 /// What hid an issue in `doc`, for people.
-fn reason(why: &Suppression, doc: &Document, index: &LineIndex) -> String {
+fn reason(why: &Suppression, doc: &Document) -> String {
     match why {
         Suppression::Directive { at } => format!(
             "off by the comment on line {}",
-            index.position(&doc.source.text, *at).line
+            doc.index().position(&doc.source.text, *at).line
         ),
         Suppression::Off { origin } => format!("off in {origin}"),
         Suppression::Accepted { origin } => format!("accepted in {origin}"),
@@ -432,20 +415,22 @@ mod tests {
     use crate::scan::{Format, Options};
     use crate::source::Source;
 
+    /// Markdown `source`, shown as `display`, with what `rules` find.
+    fn document(rules: &RuleSet, display: &str, source: &str) -> Document {
+        let linted = lint::document(rules, Format::Markdown, source, Options::default());
+        Document::new(
+            Source::new(display, None, Format::Markdown, source),
+            linted.issues,
+        )
+    }
+
     #[test]
     fn numbered_gives_the_numbers_build_does() {
         let rules = RuleSet::compile(rules::builtin()).rules;
-        let document = |display: &str, source: &str| {
-            let linted = lint::document(&rules, Format::Markdown, source, Options::default());
-            Document::new(
-                Source::new(display, None, Format::Markdown, source),
-                linted.issues,
-            )
-        };
         // Out of order, so both sort them.
         let documents = [
-            document("b.md", "We utilize it.\n"),
-            document("a.md", "Utilize the the synergy.\n"),
+            document(&rules, "b.md", "We utilize it.\n"),
+            document(&rules, "a.md", "Utilize the the synergy.\n"),
         ];
         let numbered: Vec<(usize, &str, &str)> = super::numbered(&rules, &documents)
             .iter()
@@ -508,23 +493,16 @@ mod tests {
     #[test]
     fn issues_stay_under_their_own_document() {
         let rules = RuleSet::compile(rules::builtin()).rules;
-        let document = |display: &str, source: &str| {
-            let linted = lint::document(&rules, Format::Markdown, source, Options::default());
-            Document::new(
-                Source::new(display, None, Format::Markdown, source),
-                linted.issues,
-            )
-        };
         // A file, and standard input shown by the file's name.
         let documents = [
-            document("a.md", "We utilize it.\n"),
-            document("a.md", "Utilize the the synergy.\n"),
-            document("b.md", "Clean text.\n"),
+            document(&rules, "a.md", "We utilize it.\n"),
+            document(&rules, "a.md", "Utilize the the synergy.\n"),
+            document(&rules, "b.md", "Clean text.\n"),
         ];
         let mut report = super::build(&rules, &documents);
         let by_file = |report: &Report<'_>| -> Vec<(String, usize)> {
             report
-                .issues_by_file()
+                .by_file(&report.issues)
                 .map(|(d, issues)| (d.source.display.clone(), issues.len()))
                 .collect()
         };
@@ -541,7 +519,7 @@ mod tests {
         assert_eq!(by_file(&report), expected([1, 3, 0]));
         report.issues.retain(|i| i.rule.id == "default/repetition");
         assert_eq!(by_file(&report), expected([0, 1, 0]));
-        assert!(report.suppressed_by_file().all(|(_, s)| s.is_empty()));
+        assert!(report.suppressed.is_empty());
     }
 
     #[test]

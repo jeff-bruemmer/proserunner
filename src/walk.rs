@@ -92,8 +92,8 @@ impl Walking {
     }
 }
 
-/// A file's format, from config and its extension, or `None` when
-/// proserunner doesn't read it.
+/// The format of the file at a path (absolute), from config and its
+/// extension, or `None` when proserunner doesn't read it.
 pub type FormatOf<'walk> = &'walk dyn Fn(&Path) -> Option<Format>;
 
 /// What keeps a file from being checked, and what it's checked as.
@@ -174,7 +174,7 @@ pub fn inputs(paths: &[PathBuf], filters: Filters<'_>) -> Result<Walk> {
         if filters.force && named.excluded(&absolute, filters) {
             continue;
         }
-        let format = (filters.format)(path).ok_or_else(|| Error::Unsupported(path.clone()))?;
+        let format = (filters.format)(&absolute).ok_or_else(|| Error::Unsupported(path.clone()))?;
         if meta.len() > MAX_FILE_BYTES {
             return Err(Error::TooLarge(path.clone()));
         }
@@ -289,13 +289,13 @@ fn walk_dir(dir: &Path, filters: Filters<'_>, walk: &mut Walking) -> Result<()> 
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
-        let Some(format) = (filters.format)(path) else {
+        let absolute = ctx::absolute(filters.cwd, path);
+        let Some(format) = (filters.format)(&absolute) else {
             if let Some(ext) = path.extension() {
                 unread.insert(format!(".{}", ext.to_string_lossy().to_lowercase()));
             }
             continue;
         };
-        let absolute = ctx::absolute(filters.cwd, path);
         if filters.excludes(&absolute) {
             continue;
         }
@@ -450,35 +450,24 @@ mod tests {
 
     #[test]
     fn forced_excludes_apply_to_named_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tree(&[
+            (".proserunnerignore", "drafts/\n"),
+            ("a.md", "x"),
+            ("b.backup.md", "x"),
+            ("c.md", "x"),
+            ("drafts/d.md", "x"),
+        ]);
         let root = dir.path();
-        fs::create_dir_all(root.join("drafts")).unwrap();
-        for name in ["a.md", "b.backup.md", "c.md", "drafts/d.md"] {
-            fs::write(root.join(name), "x").unwrap();
-        }
-        fs::write(root.join(".proserunnerignore"), "drafts/\n").unwrap();
-        let named: Vec<PathBuf> = ["a.md", "b.backup.md", "c.md", "drafts/d.md"]
-            .iter()
-            .map(|n| root.join(n))
-            .collect();
+        let all = ["a.md", "b.backup.md", "c.md", "drafts/d.md"];
+        let named = all.map(|n| root.join(n));
         let exclude = excluding(root, &["*.backup.md", "c.md"]);
         let names = |force: bool| {
             let mut filters = Filters::new(root, &Format::of);
             filters.exclude = Some(&exclude);
             filters.force = force;
-            inputs(&named, filters)
-                .unwrap()
-                .inputs
-                .iter()
-                .map(|i| match i {
-                    Input::File { path, .. } => {
-                        path.strip_prefix(root).unwrap().display().to_string()
-                    }
-                    Input::Stdin => "-".into(),
-                })
-                .collect::<Vec<_>>()
+            found(filters, &named)
         };
-        assert_eq!(names(false), ["a.md", "b.backup.md", "c.md", "drafts/d.md"]);
+        assert_eq!(names(false), all);
         assert_eq!(names(true), ["a.md"]);
     }
 

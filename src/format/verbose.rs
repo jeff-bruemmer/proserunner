@@ -12,14 +12,14 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>) -> io::Result<()> 
     writeln!(out, "# Proserunner results")?;
     writeln!(out)?;
     let issues = &report.issues;
-    let files: Vec<(&str, usize)> = report
-        .issues_by_file()
-        .filter(|(_, issues)| !issues.is_empty())
-        .map(|(doc, issues)| (doc.source.display.as_str(), issues.len()))
-        .collect();
     if issues.is_empty() {
         return writeln!(out, "No issues found.");
     }
+    let files: Vec<(&str, usize)> = report
+        .by_file(issues)
+        .filter(|(_, issues)| !issues.is_empty())
+        .map(|(doc, issues)| (doc.source.display.as_str(), issues.len()))
+        .collect();
     writeln!(
         out,
         "{} in {}.",

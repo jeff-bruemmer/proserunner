@@ -121,7 +121,7 @@ pub(crate) fn shown(rules: &RuleSet, documents: &[Document]) -> Vec<Shown> {
 /// file's issues in a row, so this keeps every number.
 fn kept<'run>(report: &'run Report<'_>) -> Vec<KeptFile<'run>> {
     report
-        .issues_by_file()
+        .by_file(&report.issues)
         .filter(|(_, issues)| !issues.is_empty())
         .map(|(document, issues)| KeptFile {
             path: document.source.path.as_deref().map(Cow::Borrowed),

@@ -535,7 +535,7 @@ mod tests {
     }
 
     fn policy(text: &str, ignores: Ignores) -> Result<(RuleSet, Policy)> {
-        let config = config::from_texts(&ctx(), "/p", &[("/p", "config.toml", text)])?;
+        let config = config::from_texts(&ctx(), &[("/p", "config.toml", text)])?;
         let rules = rules();
         let policy = Policy::try_new(&config, &rules, ignores)?;
         Ok((rules, policy))
@@ -595,8 +595,7 @@ mod tests {
         assert!(compiled.errors.is_empty(), "{:?}", compiled.errors);
         let rules = compiled.rules;
         let found = |config: &str| {
-            let config =
-                config::from_texts(&ctx(), "/p", &[("/p", "config.toml", config)]).unwrap();
+            let config = config::from_texts(&ctx(), &[("/p", "config.toml", config)]).unwrap();
             let policy = Policy::try_new(&config, &rules, Ignores::default()).unwrap();
             let levels: Vec<Level> = super::tests::found(&rules, &policy, "/p/legal/a.md", TEXT)
                 .into_iter()
@@ -1037,7 +1036,6 @@ mod tests {
         let rules = compiled.rules;
         let config = config::from_texts(
             &ctx(),
-            "/p",
             &[(
                 "/p",
                 "config.toml",

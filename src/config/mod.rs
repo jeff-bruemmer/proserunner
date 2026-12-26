@@ -24,7 +24,6 @@ pub mod edit;
 mod paths;
 pub mod render;
 
-#[cfg(test)]
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::{self, Formatter};
@@ -480,7 +479,7 @@ pub struct Config {
     /// Whether code blocks are checked.
     pub code_blocks: Sourced<bool>,
     /// The front matter keys whose strings are checked.
-    pub front_matter: Sourced<Vec<String>>,
+    pub front_matter: Sourced<Vec<Cow<'static, str>>>,
     /// How issues are printed when `--output` doesn't say.
     pub output: Sourced<Output>,
     /// In order: a later row wins.
@@ -532,9 +531,7 @@ impl Default for Config {
             exclude: Paths::default(),
             quoted_text: Sourced::built_in(false),
             code_blocks: Sourced::built_in(false),
-            front_matter: Sourced::built_in(
-                scan::FRONT_MATTER.iter().map(|k| k.to_string()).collect(),
-            ),
+            front_matter: Sourced::built_in(scan::FRONT_MATTER.to_vec()),
             output: Sourced::built_in(Output::default()),
             formats: Vec::new(),
             rule: BTreeMap::new(),
@@ -550,10 +547,6 @@ struct Layer {
     extended: bool,
     /// Relative paths in the file resolve against this.
     base: PathBuf,
-    /// Where its path patterns without a `/` match: at any depth below
-    /// this directory, the project root, or below the working directory
-    /// when `None`.
-    within: Option<PathBuf>,
     /// How its path is shown.
     origin: String,
     /// Which config named on its own (the user's, the project's or
@@ -574,7 +567,6 @@ pub fn load(ctx: &Ctx, project: Option<&Path>, explicit: Option<&Path>) -> Resul
     // project that left it out.
     let mut read = Reading {
         ctx,
-        within: project,
         layers: Vec::new(),
         chain: Vec::new(),
     };
@@ -603,7 +595,7 @@ pub fn load(ctx: &Ctx, project: Option<&Path>, explicit: Option<&Path>) -> Resul
             read.named(&path, dir)?;
         }
     }
-    let mut config = merge(ctx, read.lowest_first())?;
+    let mut config = merge(ctx, project.unwrap_or(&ctx.cwd), read.lowest_first())?;
     config.inherited = inherited;
     Ok(config)
 }
@@ -612,7 +604,6 @@ pub fn load(ctx: &Ctx, project: Option<&Path>, explicit: Option<&Path>) -> Resul
 /// canonical path.
 struct Reading<'a> {
     ctx: &'a Ctx,
-    within: Option<&'a Path>,
     layers: Vec<(Layer, PathBuf)>,
     /// The configs whose `extends` are being read, to catch a cycle.
     chain: Vec<PathBuf>,
@@ -653,7 +644,6 @@ impl Reading<'_> {
             Layer {
                 extended,
                 base: base.to_path_buf(),
-                within: self.within.map(Path::to_path_buf),
                 origin: origin.clone(),
                 group,
                 file,
@@ -706,16 +696,17 @@ impl Reading<'_> {
     }
 }
 
-/// Merges layers, lowest first, over the built-in defaults. The error
-/// names every mistake in every layer.
-fn merge(ctx: &Ctx, layers: Vec<Layer>) -> Result<Config> {
+/// Merges layers, lowest first, over the built-in defaults. Path patterns
+/// that match at any depth do so below `within`. The error names every
+/// mistake in every layer.
+fn merge(ctx: &Ctx, within: &Path, layers: Vec<Layer>) -> Result<Config> {
     let mut config = Config::default();
     let mut errors = Vec::new();
     // The group of the layer that last set `rules`.
     let mut rules_group = None;
     for layer in layers {
         let origin = layer.origin.clone();
-        for problem in apply(ctx, &mut config, &mut rules_group, layer) {
+        for problem in apply(ctx, within, &mut config, &mut rules_group, layer) {
             errors.push(Error::config(&origin, problem));
         }
     }
@@ -724,10 +715,10 @@ fn merge(ctx: &Ctx, layers: Vec<Layer>) -> Result<Config> {
 }
 
 /// Config from `texts`, each a base directory, how its file is shown and
-/// what it says, lowest first, as `load` reads them in the project
-/// `within`.
+/// what it says, lowest first, as `load` reads them in a project at the
+/// working directory.
 #[cfg(test)]
-pub(crate) fn from_texts(ctx: &Ctx, within: &str, texts: &[(&str, &str, &str)]) -> Result<Config> {
+pub(crate) fn from_texts(ctx: &Ctx, texts: &[(&str, &str, &str)]) -> Result<Config> {
     let layers = texts
         .iter()
         .enumerate()
@@ -735,14 +726,13 @@ pub(crate) fn from_texts(ctx: &Ctx, within: &str, texts: &[(&str, &str, &str)]) 
             Ok(Layer {
                 extended: false,
                 base: base.into(),
-                within: Some(within.into()),
                 origin: origin.into(),
                 group,
                 file: parse(text).map_err(|m| Error::config(origin, m))?,
             })
         })
         .collect::<Result<_>>()?;
-    merge(ctx, layers)
+    merge(ctx, &ctx.cwd, layers)
 }
 
 /// Applies `layer` over `config`, leaving out each value with a mistake,
@@ -752,6 +742,7 @@ pub(crate) fn from_texts(ctx: &Ctx, within: &str, texts: &[(&str, &str, &str)]) 
 /// list that only collects is there already, and isn't added again.
 fn apply(
     ctx: &Ctx,
+    within: &Path,
     config: &mut Config,
     rules_group: &mut Option<usize>,
     layer: Layer,
@@ -761,7 +752,6 @@ fn apply(
     let Layer {
         extended: _,
         base,
-        within,
         origin,
         group,
         file,
@@ -826,7 +816,7 @@ fn apply(
         .filter(|p| !has(config.exclude.written(), p, origin))
         .map(|p| Sourced::new(p, origin))
         .collect();
-    if let Some(exclude) = problems.keep(Paths::try_new(ctx, &base, within.as_deref(), exclude)) {
+    if let Some(exclude) = problems.keep(Paths::try_new(ctx, &base, within, exclude)) {
         problems.keep(config.exclude.extend(exclude));
     }
     if let Some(v) = quoted_text {
@@ -841,6 +831,7 @@ fn apply(
             .filter_map(|k| front_matter_key(k).err())
             .collect();
         if mistakes.is_empty() {
+            let keys = keys.into_iter().map(Cow::Owned).collect();
             config.front_matter = Sourced::new(keys, origin);
         }
         for m in mistakes {
@@ -859,7 +850,7 @@ fn apply(
     {
         let format = Format::named(&name).ok_or_else(|| unknown_format(&pattern, &name));
         let written = vec![Sourced::new(pattern, origin)];
-        let paths = Paths::try_new(ctx, &base, within.as_deref(), written);
+        let paths = Paths::try_new(ctx, &base, within, written);
         if let (Some(format), Some(paths)) = (problems.keep(format), problems.keep(paths)) {
             config.formats.push(FormatRow { paths, format });
         }
@@ -880,7 +871,7 @@ fn apply(
             paths.into_iter().map(|p| Sourced::new(p, origin)).collect();
         let mut rule = BTreeMap::new();
         merge_rules(&mut rule, tables, origin, &mut problems);
-        let paths = problems.keep(Paths::try_new(ctx, &base, within.as_deref(), written));
+        let paths = problems.keep(Paths::try_new(ctx, &base, within, written));
         let accept = problems.keep(accepted(&accept));
         if let (Some(paths), Some(accept)) = (paths, accept) {
             config.overrides.push(Override {
@@ -1080,7 +1071,7 @@ mod tests {
             level = "error"
             "#,
         );
-        let c = from_texts(&ctx(), "/work/proj", &[user, project]).unwrap();
+        let c = from_texts(&ctx(), &[user, project]).unwrap();
         assert_eq!(c.files, ["user.toml", "project.toml"]);
         assert_eq!(c.fail_on.value, Level::Error);
         assert_eq!(c.fail_on.origin, "user.toml");
@@ -1114,7 +1105,7 @@ mod tests {
             "p",
             "schema = 1\nrules = [{ path = \".proserunner/rules\", prefix = \"project\" }]",
         );
-        let c = from_texts(&ctx(), "/work/proj", &[user, project]).unwrap();
+        let c = from_texts(&ctx(), &[user, project]).unwrap();
         assert_eq!(
             c.rules.value,
             [RuleDir::Dir {
@@ -1126,18 +1117,18 @@ mod tests {
 
     #[test]
     fn front_matter_keys_replace_lower_layers() {
-        let defaults = from_texts(&ctx(), "/work/proj", &[]).unwrap();
+        let defaults = from_texts(&ctx(), &[]).unwrap();
         assert_eq!(defaults.front_matter.value, scan::FRONT_MATTER);
         let user = (
             "/u",
             "u",
             "schema = 1\n[check]\nfront-matter = [\"title\", \"params.summary\"]",
         );
-        let c = from_texts(&ctx(), "/work/proj", &[user]).unwrap();
+        let c = from_texts(&ctx(), &[user]).unwrap();
         assert_eq!(c.front_matter.value, ["title", "params.summary"]);
         let project = ("/work/proj", "p", "schema = 1\n[check]\nfront-matter = []");
         let user = ("/u", "u", "schema = 1\n[check]\nfront-matter = [\"title\"]");
-        let c = from_texts(&ctx(), "/work/proj", &[user, project]).unwrap();
+        let c = from_texts(&ctx(), &[user, project]).unwrap();
         assert!(c.front_matter.value.is_empty());
         assert_eq!(c.front_matter.origin, "p");
     }
@@ -1198,7 +1189,7 @@ mod tests {
     #[test]
     fn bad_prefixes_and_masks_name_the_file() {
         let bad = |text: &str| {
-            from_texts(&ctx(), "/work/proj", &[("/u", "u.toml", text)])
+            from_texts(&ctx(), &[("/u", "u.toml", text)])
                 .unwrap_err()
                 .to_string()
         };
@@ -1230,7 +1221,7 @@ mod tests {
             "p.toml",
             "schema = 1\naccept = [\" \"]\n[formats]\n\"*.x\" = \"markdwn\"\n[[overrides]]\npaths = []",
         );
-        let e = from_texts(&ctx(), "/work/proj", &[user, project]).unwrap_err();
+        let e = from_texts(&ctx(), &[user, project]).unwrap_err();
         let lines: Vec<String> = e.each().iter().map(Error::to_string).collect();
         assert_eq!(lines.len(), 4, "{lines:?}");
         assert!(lines[0].starts_with("u.toml: invalid mask"), "{lines:?}");
@@ -1244,7 +1235,6 @@ mod tests {
     fn source_patterns_set_every_rule_from_a_source() {
         let c = from_texts(
             &ctx(),
-            "/work/proj",
             &[(
                 "/work/proj",
                 "p.toml",
@@ -1286,7 +1276,7 @@ mod tests {
             "p",
             "schema = 1\n[check]\nexclude = [\"docs/b.md\"]",
         );
-        let c = from_texts(&ctx(), "/work/proj", &[user, project]).unwrap();
+        let c = from_texts(&ctx(), &[user, project]).unwrap();
         assert!(c.exclude.is_match(Path::new("/u/notes/a.md")));
         assert!(c.exclude.is_match(Path::new("/work/proj/docs/b.md")));
         assert!(!c.exclude.is_match(Path::new("/work/proj/notes/a.md")));
@@ -1306,7 +1296,7 @@ mod tests {
             "p",
             "schema = 1\n[formats]\n\"*.mdx\" = \"markdown\"\n\"legacy/\" = \"text\"\n\"*.md\" = \"markdown\"",
         );
-        let c = from_texts(&ctx(), "/work/proj", &[user, project]).unwrap();
+        let c = from_texts(&ctx(), &[user, project]).unwrap();
         let of = |p: &str| c.format_of(Path::new(p));
         assert_eq!(of("/work/proj/a.mdx"), Some(Format::Markdown));
         assert_eq!(of("/elsewhere/b.rmd"), Some(Format::Markdown));
@@ -1321,7 +1311,7 @@ mod tests {
     fn unknown_format_names_get_a_hint() {
         let bad = |name: &str| {
             let text = format!("schema = 1\n[formats]\n\"*.x\" = \"{name}\"");
-            from_texts(&ctx(), "/work/proj", &[("/u", "u.toml", text.as_str())])
+            from_texts(&ctx(), &[("/u", "u.toml", text.as_str())])
                 .unwrap_err()
                 .to_string()
         };

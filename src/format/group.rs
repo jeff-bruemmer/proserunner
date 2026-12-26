@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use anstyle::{AnsiColor, Style};
 use unicode_width::UnicodeWidthStr;
 
-use crate::report::{Document, Report, Reported};
+use crate::report::{Report, Reported};
 use crate::rules::Level;
 
 /// A specimen wider than this is cut short, so a long match, such as a
@@ -102,33 +102,30 @@ fn cell(text: &str, width: usize, style: Style) -> Cell<'_> {
 /// Writes `report`, then the issues it hid, if it kept them, without
 /// numbers and with why; `styled` adds ANSI styles.
 pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, styled: bool) -> io::Result<()> {
-    rows(out, widths(&report.issues), report.issues_by_file(), styled)?;
+    rows(out, report, &report.issues, styled)?;
     if !report.suppressed.is_empty() {
         let style = if styled { BOLD } else { Style::new() };
         let heading = "Hidden by config, ignore lists and inline control:";
         writeln!(out)?;
         writeln!(out, "{}", cell(heading, 0, style))?;
-        rows(
-            out,
-            widths(&report.suppressed),
-            report.suppressed_by_file(),
-            styled,
-        )?;
+        rows(out, report, &report.suppressed, styled)?;
     }
     Ok(())
 }
 
-/// One row per issue, under a line for each file. A hidden issue's row
-/// has no number, and ends with why it's hidden.
-fn rows<'r: 'i, 'i>(
+/// One row for each of `issues`, which are some of `report`'s, under a
+/// line for each file. A hidden issue's row has no number, and ends with
+/// why it's hidden.
+fn rows<'report>(
     out: &mut dyn Write,
-    w: Widths,
-    files: impl Iterator<Item = (&'r Document, Vec<&'i Reported<'r>>)>,
+    report: &Report<'report>,
+    issues: &[Reported<'report>],
     styled: bool,
 ) -> io::Result<()> {
+    let w = widths(issues);
     let style = |s: Style| if styled { s } else { Style::new() };
 
-    for (doc, issues) in files {
+    for (doc, issues) in report.by_file(issues) {
         if issues.is_empty() {
             continue;
         }

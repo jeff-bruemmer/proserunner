@@ -58,11 +58,8 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     settings.keep.only = only_rules(&workspace.rules, &args.rules)?;
     settings.keep.suppressed = args.show_suppressed;
 
-    let exclude = config
-        .exclude
-        .and(ctx, &args.exclude, "--exclude")
-        .map_err(|m| Error::Usage(format!("--exclude: {m}")))?;
-    let format_of = |p: &Path| config.format_of(&ctx.absolute(p));
+    let exclude = config.exclude.and(ctx, &args.exclude, "--exclude")?;
+    let format_of = |p: &Path| config.format_of(p);
     let stdin = stdin_as(ctx, args, &format_of)?;
     let mut filters = Filters::new(&ctx.cwd, &format_of);
     filters.exclude = Some(&exclude);
@@ -290,20 +287,17 @@ fn stdin_as(ctx: &Ctx, args: &CheckArgs, format_of: FormatOf<'_>) -> Result<read
             args.stdin_format.unwrap_or(Format::Markdown),
         ));
     };
+    let path = ctx.absolute(name);
     let format = args
         .stdin_format
-        .or_else(|| format_of(name))
+        .or_else(|| format_of(&path))
         .ok_or_else(|| {
             Error::Usage(format!(
                 "--stdin-filename: {}; --stdin-format chooses one",
                 Error::Unsupported(name.clone())
             ))
         })?;
-    Ok(reading::Stdin::new(
-        ctx.display(name),
-        Some(ctx.absolute(name)),
-        format,
-    ))
+    Ok(reading::Stdin::new(ctx.display(name), Some(path), format))
 }
 
 /// An input checked, or skipped with the reason.

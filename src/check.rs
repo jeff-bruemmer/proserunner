@@ -44,20 +44,13 @@ impl RunSettings {
             quoted_text: config.quoted_text.value,
             code_blocks: config.code_blocks.value,
             mask,
-            front_matter: config
-                .front_matter
-                .value
-                .iter()
-                .cloned()
-                .map(Cow::Owned)
-                .collect(),
+            front_matter: config.front_matter.value.clone(),
             keep: Keep::default(),
         })
     }
 
     /// These settings, as a scan takes them.
-    #[must_use]
-    pub fn scan_options(&self) -> Options<'_> {
+    fn scan_options(&self) -> Options<'_> {
         Options {
             quoted_text: self.quoted_text,
             code_blocks: self.code_blocks,
@@ -205,7 +198,7 @@ mod tests {
 
     fn config(text: &str) -> Result<Config> {
         let ctx = Ctx::new("/p".into(), Some("/home/me".into()), None, false);
-        config::from_texts(&ctx, "/p", &[("/p", "config.toml", text)])
+        config::from_texts(&ctx, &[("/p", "config.toml", text)])
     }
 
     /// The built-in rules, and `mine/slow`, a pattern that backtracks too

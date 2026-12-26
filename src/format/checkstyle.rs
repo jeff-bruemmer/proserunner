@@ -16,7 +16,7 @@ const VERSION: &str = "4.3";
 pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io::Result<()> {
     writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
     writeln!(out, r#"<checkstyle version="{VERSION}">"#)?;
-    for (doc, errors) in report.issues_by_file() {
+    for (doc, errors) in report.by_file(&report.issues) {
         let doc = &doc.source;
         let name = match Located::of(doc.path.as_deref(), cwd) {
             Some(Located::Relative(rel)) => rel,

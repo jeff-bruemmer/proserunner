@@ -8,12 +8,13 @@ use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 
 use super::Sourced;
 use crate::ctx::{self, Ctx};
+use crate::error::{self, Error};
 
 /// Path patterns as written, and compiled (each against its own base) to
 /// match absolute paths.
 #[derive(Debug, Clone, Default)]
 pub struct Paths {
-    pub(super) written: Vec<Sourced<String>>,
+    written: Vec<Sourced<String>>,
     /// In the order `set` numbers them.
     globs: Vec<PathGlob>,
     set: GlobSet,
@@ -26,8 +27,8 @@ pub struct Paths {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PathGlob {
     glob: Glob,
-    /// For a pattern without a `/`, the directory it matches below. Its
-    /// glob is relative, and matches the part of a path that
+    /// For a pattern that matches at any depth, the directory it matches
+    /// below. Its glob is relative, and matches the part of a path that
     /// [`ctx::below`] gives.
     below: Option<PathBuf>,
     /// Whether it matches only directories, as `drafts/` does.
@@ -35,22 +36,29 @@ struct PathGlob {
 }
 
 impl Paths {
-    /// Compiles `written`. A pattern with a `/` is anchored to `base`; one
-    /// without matches at any depth below `within`, or below the working
-    /// directory when it's `None`.
+    /// Compiles `written`, each pattern anchored to `base`, or matching at
+    /// any depth below `within`, as [`compile`] says.
     pub(super) fn try_new(
         ctx: &Ctx,
         base: &Path,
-        within: Option<&Path>,
+        within: &Path,
         written: Vec<Sourced<String>>,
     ) -> Result<Paths, String> {
-        let root = within.unwrap_or(&ctx.cwd);
         let mut globs = Vec::new();
         for p in &written {
-            globs.extend(compile(ctx, base, root, &p.value)?);
+            globs.extend(compile(ctx, base, within, &p.value)?);
+        }
+        Paths::from_globs(written, globs)
+    }
+
+    /// The patterns `written`, which `globs` stand for.
+    fn from_globs(written: Vec<Sourced<String>>, globs: Vec<PathGlob>) -> Result<Paths, String> {
+        let mut set = GlobSetBuilder::new();
+        for g in &globs {
+            set.add(g.glob.clone());
         }
         Ok(Paths {
-            set: build_set(&globs)?,
+            set: set.build().map_err(|e| e.to_string())?,
             roots: roots(&globs),
             written,
             globs,
@@ -58,8 +66,9 @@ impl Paths {
     }
 
     /// These patterns, and `more` that a command line gives as `origin`,
-    /// relative to the working directory. Blank ones are left out.
-    pub fn and(&self, ctx: &Ctx, more: &[String], origin: &str) -> Result<Paths, String> {
+    /// relative to the working directory. Blank ones are left out. One that
+    /// doesn't compile is an [`Error::Usage`] that names `origin`.
+    pub fn and(&self, ctx: &Ctx, more: &[String], origin: &str) -> error::Result<Paths> {
         let written: Vec<Sourced<String>> = more
             .iter()
             .filter(|p| !p.trim().is_empty())
@@ -67,7 +76,9 @@ impl Paths {
             .collect();
         let mut all = self.clone();
         if !written.is_empty() {
-            all.extend(Paths::try_new(ctx, &ctx.cwd, None, written)?)?;
+            Paths::try_new(ctx, &ctx.cwd, &ctx.cwd, written)
+                .and_then(|more| all.extend(more))
+                .map_err(|m| Error::Usage(format!("{origin}: {m}")))?;
         }
         Ok(all)
     }
@@ -111,11 +122,17 @@ impl Paths {
         })
     }
 
+    /// Adds `more` after these patterns.
     pub(super) fn extend(&mut self, more: Paths) -> Result<(), String> {
-        self.written.extend(more.written);
-        self.globs.extend(more.globs);
-        self.set = build_set(&self.globs)?;
-        self.roots = roots(&self.globs);
+        // Compiling a set is most of the cost, and `more` has its own.
+        *self = if self.is_empty() {
+            more
+        } else {
+            Paths::from_globs(
+                [self.written.as_slice(), &more.written].concat(),
+                [self.globs.as_slice(), &more.globs].concat(),
+            )?
+        };
         Ok(())
     }
 }
@@ -131,21 +148,13 @@ fn roots(globs: &[PathGlob]) -> Vec<Option<PathBuf>> {
     roots
 }
 
-fn build_set(globs: &[PathGlob]) -> Result<GlobSet, String> {
-    let mut builder = GlobSetBuilder::new();
-    for g in globs {
-        builder.add(g.glob.clone());
-    }
-    builder.build().map_err(|e| e.to_string())
-}
-
 /// The globs a gitignore-style pattern stands for: one for what it names,
 /// and one for everything under a directory it names. A pattern with a `/`
 /// is anchored to `base`, so its globs are absolute. One without, or with
-/// only a leading `**/`, matches
-/// at any depth below `root`, as a `.gitignore`'s patterns match only below
-/// its directory, never a directory a whole run is inside.
-fn compile(ctx: &Ctx, base: &Path, root: &Path, pattern: &str) -> Result<[PathGlob; 2], String> {
+/// only a leading `**/`, matches at any depth below `within`, as a
+/// `.gitignore`'s patterns match only below its directory, never a
+/// directory a whole run is inside.
+fn compile(ctx: &Ctx, base: &Path, within: &Path, pattern: &str) -> Result<[PathGlob; 2], String> {
     let p = pattern.trim();
     if p.is_empty() {
         return Err("path patterns can't be empty".into());
@@ -186,7 +195,7 @@ fn compile(ctx: &Ctx, base: &Path, root: &Path, pattern: &str) -> Result<[PathGl
         }
         (format!("{}/{rest}", escaped(&base)), None)
     } else {
-        (format!("**/{p}"), Some(root.to_path_buf()))
+        (format!("**/{p}"), Some(within.to_path_buf()))
     };
     let glob = |text: &str| {
         GlobBuilder::new(text)
@@ -221,7 +230,7 @@ mod tests {
         let c = ctx();
         let base = Path::new("/work/proj");
         let written = |p: &str| vec![Sourced::built_in(p.to_owned())];
-        let set = |p: &str| Paths::try_new(&c, base, Some(base), written(p)).unwrap();
+        let set = |p: &str| Paths::try_new(&c, base, base, written(p)).unwrap();
         let any_depth = set("*.draft.md");
         assert!(any_depth.is_match(Path::new("/work/proj/a.draft.md")));
         assert!(any_depth.is_match(Path::new("/work/proj/deep/b.draft.md")));
@@ -237,7 +246,7 @@ mod tests {
         }
         assert!(!set("**/docs/legal").same_files(&set("docs/legal")));
         for nothing in ["/", "//"] {
-            let e = Paths::try_new(&c, base, Some(base), written(nothing)).unwrap_err();
+            let e = Paths::try_new(&c, base, base, written(nothing)).unwrap_err();
             assert!(e.contains("names no file"), "{e}");
         }
         // Only directories below the project root count, or for a file
@@ -247,12 +256,12 @@ mod tests {
         assert!(above.is_match(Path::new("/work/proj/work/a.md")));
         assert!(!above.is_match(Path::new("/work/other/a.md")));
         assert!(above.is_match(Path::new("/elsewhere/work/a.md")));
-        // With no project, the working directory is the root.
-        let drafts = Ctx::new("/x/drafts/novel".into(), None, None, false);
-        let no_project = Paths::try_new(&drafts, base, None, written("drafts")).unwrap();
-        assert!(!no_project.is_match(Path::new("/x/drafts/novel/a.md")));
-        assert!(!no_project.is_match(Path::new("/x/drafts/other/a.md")));
-        assert!(no_project.is_match(Path::new("/x/drafts/novel/drafts/a.md")));
+        // Nor do the directories `within` is in.
+        let novel = Path::new("/x/drafts/novel");
+        let drafts = Paths::try_new(&c, base, novel, written("drafts")).unwrap();
+        assert!(!drafts.is_match(Path::new("/x/drafts/novel/a.md")));
+        assert!(!drafts.is_match(Path::new("/x/drafts/other/a.md")));
+        assert!(drafts.is_match(Path::new("/x/drafts/novel/drafts/a.md")));
 
         let anchored = set("docs/legal");
         assert!(anchored.is_match(Path::new("/work/proj/docs/legal/a.md")));
@@ -297,7 +306,7 @@ mod tests {
         let config = Paths::try_new(
             &c,
             Path::new("/shared"),
-            None,
+            &c.cwd,
             vec![Sourced::built_in("docs/a.md".to_owned())],
         )
         .unwrap();
@@ -309,7 +318,8 @@ mod tests {
         assert_eq!(both.written().len(), 2);
         let e = config
             .and(&c, &["!a.md".to_owned()], "--exclude")
-            .unwrap_err();
-        assert!(e.contains("negated"), "{e}");
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("--exclude: ") && e.contains("negated"), "{e}");
     }
 }

@@ -78,7 +78,7 @@ impl Config {
         list(&mut out, "mask", mask);
 
         out.push_str("\n[check]\n");
-        list(&mut out, "exclude", &exclude.written);
+        list(&mut out, "exclude", exclude.written());
         line(
             &mut out,
             "quoted-text",
@@ -124,7 +124,7 @@ impl Config {
             } else {
                 ("", "")
             };
-            for p in &row.paths.written {
+            for p in row.paths.written() {
                 let _ = writeln!(
                     out,
                     "{comment}{} = {}  # {}{note}",
@@ -148,7 +148,7 @@ impl Config {
             } = o;
             let _ = writeln!(out, "\n[[overrides]]  # {origin}");
             let written: Vec<String> = paths
-                .written
+                .written()
                 .iter()
                 .map(|p| settings::quote(&p.value))
                 .collect();
@@ -175,7 +175,7 @@ fn line(out: &mut String, key: &str, value: &str, origin: &str) {
 
 /// Whether `a` and `b` are written the same, wherever each was.
 fn same_patterns(a: &Paths, b: &Paths) -> bool {
-    let (a, b) = (&a.written, &b.written);
+    let (a, b) = (a.written(), b.written());
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.value == y.value)
 }
 
@@ -227,9 +227,7 @@ mod tests {
             "~/.config/proserunner/config.toml",
             "schema = 1\naccept = [\"Kubernetes\"]\n[rule.\"default/hedging\"]\nlevel = \"off\"\n[[overrides]]\npaths = [\"legal/\"]\nrule.\"default/jargon\".level = \"error\"",
         );
-        let text = from_texts(&ctx(), "/work/proj", &[user])
-            .unwrap()
-            .render(&ctx());
+        let text = from_texts(&ctx(), &[user]).unwrap().render(&ctx());
         assert!(
             text.contains("fail-on = \"warning\"  # built-in default"),
             "{text}"
@@ -266,9 +264,7 @@ mod tests {
             "p.toml",
             "schema = 1\n[formats]\n\"*.mdx\" = \"markdown\"",
         );
-        let text = from_texts(&ctx(), "/work/proj", &[user, project])
-            .unwrap()
-            .render(&ctx());
+        let text = from_texts(&ctx(), &[user, project]).unwrap().render(&ctx());
         assert!(
             text.contains(
                 "\n[formats]\n\
@@ -292,9 +288,7 @@ mod tests {
             "p.toml",
             "schema = 1\n[formats]\n\"docs/*.txt\" = \"markdown\"",
         );
-        let text = from_texts(&ctx(), "/work/proj", &[user, project])
-            .unwrap()
-            .render(&ctx());
+        let text = from_texts(&ctx(), &[user, project]).unwrap().render(&ctx());
         assert!(
             text.contains(
                 "# \"docs/*.txt\" = \"org\"  # u.toml, still applies; its key repeats below\n\
@@ -303,9 +297,7 @@ mod tests {
             "{text}"
         );
         assert_eq!(parse(&text).unwrap().formats.len(), 1);
-        let none = from_texts(&ctx(), "/work/proj", &[])
-            .unwrap()
-            .render(&ctx());
+        let none = from_texts(&ctx(), &[]).unwrap().render(&ctx());
         assert!(!none.contains("[formats]"), "{none}");
     }
 
@@ -337,7 +329,7 @@ accept = ["herein"]
 level = "off"
 "#;
         let shown = |text: &str| {
-            from_texts(&ctx(), "/work/proj", &[("/work/proj", ORIGIN, text)])
+            from_texts(&ctx(), &[("/work/proj", ORIGIN, text)])
                 .unwrap()
                 .render(&ctx())
         };

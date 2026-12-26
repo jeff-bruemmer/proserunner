@@ -365,7 +365,7 @@ mod tests {
 
     fn config(text: &str) -> Config {
         let ctx = Ctx::new("/p".into(), Some("/home/me".into()), None, false);
-        config::from_texts(&ctx, "/p", &[("/p", ".proserunner/config.toml", text)]).unwrap()
+        config::from_texts(&ctx, &[("/p", ".proserunner/config.toml", text)]).unwrap()
     }
 
     #[test]
