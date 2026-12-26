@@ -34,7 +34,6 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
 use crate::ctx::{self, Ctx, ListScope};
 use crate::error::{Error, Result};
-use crate::migrate;
 use crate::prose;
 use crate::scan;
 use crate::settings;
@@ -52,6 +51,12 @@ const NEW_FILE: &str = "\
 # are kept.
 schema = 1
 ";
+
+const LIST: store::Kind = store::Kind {
+    name: FILE,
+    new: NEW_FILE,
+    check: |text| parse(text).map(drop),
+};
 
 /// A proserunner ignore list, written by `proserunner ignore` and
 /// `--ignore-issues`.
@@ -227,7 +232,6 @@ pub fn is_stale(ctx: &Ctx, scope: &ListScope, entry: &Entry) -> bool {
 /// each edit reads the list from it.
 #[derive(Debug)]
 pub struct Store {
-    path: PathBuf,
     /// The path as shown.
     origin: String,
     doc: DocumentMut,
@@ -237,33 +241,19 @@ pub struct Store {
 /// Runs `f` on a scope's list while holding the lock, then saves the list
 /// if `f` changed it. Fails while the scope has 0.8 settings to convert.
 pub fn edit<T>(ctx: &Ctx, scope: &ListScope, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
-    let path = path(ctx, scope)?;
-    migrate::config::require_converted(ctx, scope)?;
-    let _lock = store::lock(ctx, scope)?;
-    let mut store = Store::open(&path, &ctx.display(&path))?;
-    let out = f(&mut store)?;
-    if store.changed {
-        // An edit that left a list no run could read is never written.
-        let text = store.doc.to_string();
-        parsed(&text, &store.origin)?;
-        store::write(&store.path, &text)?;
-    }
-    Ok(out)
+    store::edit(ctx, scope, &LIST, |text, origin| {
+        let mut store = Store::open(text, origin)?;
+        let out = f(&mut store)?;
+        Ok((out, store.changed.then(|| store.doc.to_string())))
+    })
 }
 
 impl Store {
-    fn open(path: &Path, origin: &str) -> Result<Store> {
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::NotFound => NEW_FILE.to_owned(),
-            Err(e) => return Err(Error::io(path, e)),
-        };
-        parsed(&text, origin)?;
+    fn open(text: &str, origin: &str) -> Result<Store> {
         let doc = text
             .parse::<DocumentMut>()
             .map_err(|e| Error::config(origin, e.to_string().trim_end().to_owned()))?;
         Ok(Store {
-            path: path.to_path_buf(),
             origin: origin.to_owned(),
             doc,
             changed: false,

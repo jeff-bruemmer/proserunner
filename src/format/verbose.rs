@@ -12,8 +12,11 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>) -> io::Result<()> 
     writeln!(out, "# Proserunner results")?;
     writeln!(out)?;
     let issues = &report.issues;
-    let mut files: Vec<&str> = issues.iter().map(|i| i.file).collect();
-    files.dedup();
+    let files: Vec<(&str, usize)> = report
+        .issues_by_file()
+        .filter(|(_, issues)| !issues.is_empty())
+        .map(|(doc, issues)| (doc.source.display.as_str(), issues.len()))
+        .collect();
     if issues.is_empty() {
         return writeln!(out, "No issues found.");
     }
@@ -42,8 +45,7 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>) -> io::Result<()> 
         writeln!(out, "  - {name} ({}): {n}", code(id))?;
     }
     writeln!(out, "- **By file:**")?;
-    for file in files {
-        let n = issues.iter().filter(|i| i.file == file).count();
+    for (file, n) in files {
         writeln!(out, "  - {}: {}", code(file), english::count(n, "issue"))?;
     }
     Ok(())

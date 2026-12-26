@@ -152,8 +152,8 @@ pub(crate) struct CheckArgs {
     /// --stdin-format and --stdin-filename with no paths
     pub paths: Vec<PathBuf>,
 
-    /// Skip paths matching PATTERN (gitignore syntax, relative to each
-    /// directory checked; repeat for more)
+    /// Skip paths matching PATTERN (as check.exclude in config, relative to
+    /// the working directory; repeat for more)
     #[arg(short, long, value_name = "PATTERN", help_heading = INPUT)]
     pub exclude: Vec<String>,
 

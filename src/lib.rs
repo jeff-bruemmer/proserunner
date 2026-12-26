@@ -28,6 +28,7 @@
 //! use proserunner::report;
 //! use proserunner::rules::{self, RuleSet};
 //! use proserunner::scan::Format;
+//! use proserunner::source::Source;
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let compiled = RuleSet::compile(rules::builtin());
@@ -38,13 +39,8 @@
 //! let settings = RunSettings::try_new(&config)?;
 //! let checker = Checker::new(&rules, &policy, &settings);
 //!
-//! let source = "We utilize the the tools.\n";
-//! let checked = checker.check(
-//!     "notes.md".into(),
-//!     None,
-//!     Format::Markdown,
-//!     source.into(),
-//! )?;
+//! let text = "We utilize the the tools.\n";
+//! let checked = checker.check(Source::new("notes.md", None, Format::Markdown, text))?;
 //! let documents = [checked.document];
 //! let report = report::build(&rules, &documents);
 //!
@@ -72,6 +68,7 @@
 //! use proserunner::check::{Checker, RunSettings};
 //! use proserunner::ctx::Ctx;
 //! use proserunner::scan::Format;
+//! use proserunner::source::Source;
 //! use proserunner::workspace::{UseIgnores, Workspace};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -88,14 +85,9 @@
 //! let settings = RunSettings::try_new(&workspace.settings.config)?;
 //! let checker = Checker::new(&workspace.rules, &workspace.policy, &settings);
 //!
-//! let source = "We utilize the the tools.\n";
+//! let text = "We utilize the the tools.\n";
 //! let path = root.join("a.md");
-//! let checked = checker.check(
-//!     "a.md".into(),
-//!     Some(path),
-//!     Format::Markdown,
-//!     source.into(),
-//! )?;
+//! let checked = checker.check(Source::new("a.md", Some(path), Format::Markdown, text))?;
 //! let matched: Vec<&str> = checked.document.issues.iter().map(|i| i.matched.as_str()).collect();
 //! assert_eq!(matched, ["the the"]);
 //! # Ok(())
@@ -127,6 +119,7 @@ pub mod report;
 pub mod rules;
 pub mod scan;
 mod settings;
+pub mod source;
 mod store;
 mod typo;
 pub mod walk;

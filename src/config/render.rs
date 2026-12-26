@@ -2,7 +2,7 @@
 
 use std::fmt::{self, Display, Formatter, Write as _};
 
-use crate::config::{Config, Paths, RuleDir, RuleSettings, Setting, Sourced};
+use crate::config::{Config, Override, Paths, RuleDir, RuleSettings, Setting, Sourced};
 use crate::ctx::Ctx;
 use crate::rules::DEFAULT_SOURCE;
 use crate::settings;
@@ -21,19 +21,36 @@ impl Config {
     /// came from.
     #[must_use]
     pub fn render(&self, ctx: &Ctx) -> String {
+        // Named in full, so a setting added to config doesn't compile until
+        // it's shown.
+        let Config {
+            files,
+            inherited,
+            rules,
+            fail_on,
+            accept,
+            mask,
+            exclude,
+            quoted_text,
+            code_blocks,
+            front_matter,
+            output,
+            formats,
+            rule,
+            overrides,
+        } = self;
         let mut out = String::new();
-        if self.files.is_empty() {
+        if files.is_empty() {
             out.push_str("# No config files; every value is a built-in default.\n");
         } else {
-            let _ = writeln!(out, "# Merged from: {}", self.files.join(", "));
+            let _ = writeln!(out, "# Merged from: {}", files.join(", "));
         }
-        if !self.inherited.global || !self.inherited.project {
+        if !inherited.global || !inherited.project {
             out.push_str("# inherit = false: lower layers and their ignores are left out.\n");
         }
         out.push_str("schema = 1\n");
 
-        let rules: Vec<String> = self
-            .rules
+        let dirs: Vec<String> = rules
             .value
             .iter()
             .map(|d| match d {
@@ -48,34 +65,33 @@ impl Config {
         line(
             &mut out,
             "rules",
-            &format!("[{}]", rules.join(", ")),
-            &self.rules.origin,
+            &format!("[{}]", dirs.join(", ")),
+            &rules.origin,
         );
         line(
             &mut out,
             "fail-on",
-            &settings::quote(self.fail_on.value.as_str()),
-            &self.fail_on.origin,
+            &settings::quote(fail_on.value.as_str()),
+            &fail_on.origin,
         );
-        list(&mut out, "accept", &self.accept);
-        list(&mut out, "mask", &self.mask);
+        list(&mut out, "accept", accept);
+        list(&mut out, "mask", mask);
 
         out.push_str("\n[check]\n");
-        list(&mut out, "exclude", &self.exclude.written);
+        list(&mut out, "exclude", &exclude.written);
         line(
             &mut out,
             "quoted-text",
-            &self.quoted_text.value.to_string(),
-            &self.quoted_text.origin,
+            &quoted_text.value.to_string(),
+            &quoted_text.origin,
         );
         line(
             &mut out,
             "code-blocks",
-            &self.code_blocks.value.to_string(),
-            &self.code_blocks.origin,
+            &code_blocks.value.to_string(),
+            &code_blocks.origin,
         );
-        let keys: Vec<String> = self
-            .front_matter
+        let keys: Vec<String> = front_matter
             .value
             .iter()
             .map(|k| settings::quote(k))
@@ -84,24 +100,24 @@ impl Config {
             &mut out,
             "front-matter",
             &format!("[{}]", keys.join(", ")),
-            &self.front_matter.origin,
+            &front_matter.origin,
         );
         line(
             &mut out,
             "output",
-            &settings::quote(self.output.value.as_str()),
-            &self.output.origin,
+            &settings::quote(output.value.as_str()),
+            &output.origin,
         );
 
-        if !self.formats.is_empty() {
+        if !formats.is_empty() {
             out.push_str("\n[formats]\n");
         }
-        for (i, row) in self.formats.iter().enumerate() {
+        for (i, row) in formats.iter().enumerate() {
             // A key can't come twice, so a row whose key comes again is a
             // comment. It never wins when it matches the same files, but
             // a key from another config's base still matches its own.
-            let later = &self.formats[i + 1..];
-            let (comment, note) = if later.iter().any(|l| l.paths.globs == row.paths.globs) {
+            let later = &formats[i + 1..];
+            let (comment, note) = if later.iter().any(|l| l.paths.same_files(&row.paths)) {
                 ("# ", ", replaced below")
             } else if later.iter().any(|l| same_patterns(&l.paths, &row.paths)) {
                 ("# ", ", still applies; its key repeats below")
@@ -119,24 +135,29 @@ impl Config {
             }
         }
 
-        for (id, settings) in &self.rule {
+        for (id, settings) in rule {
             let _ = writeln!(out, "\n[rule.{}]", settings::quote(id));
             rule_settings(&mut out, "", settings);
         }
-        for o in &self.overrides {
-            let _ = writeln!(out, "\n[[overrides]]  # {}", o.origin);
-            let written: Vec<String> = o
-                .paths
+        for o in overrides {
+            let Override {
+                origin,
+                paths,
+                accept,
+                rule,
+            } = o;
+            let _ = writeln!(out, "\n[[overrides]]  # {origin}");
+            let written: Vec<String> = paths
                 .written
                 .iter()
                 .map(|p| settings::quote(&p.value))
                 .collect();
             let _ = writeln!(out, "paths = [{}]", written.join(", "));
-            if !o.accept.is_empty() {
-                let accept: Vec<String> = o.accept.iter().map(|a| settings::quote(a)).collect();
+            if !accept.is_empty() {
+                let accept: Vec<String> = accept.iter().map(|a| settings::quote(a)).collect();
                 let _ = writeln!(out, "accept = [{}]", accept.join(", "));
             }
-            for (id, settings) in &o.rule {
+            for (id, settings) in rule {
                 rule_settings(
                     &mut out,
                     &format!("rule.{}.", settings::quote(id)),
@@ -176,7 +197,8 @@ fn list(out: &mut String, key: &str, items: &[Sourced<String>]) {
 }
 
 fn rule_settings(out: &mut String, prefix: &str, settings: &RuleSettings) {
-    if let Some(level) = &settings.level {
+    let RuleSettings { level, accept } = settings;
+    if let Some(level) = level {
         line(
             out,
             &format!("{prefix}level"),
@@ -184,42 +206,30 @@ fn rule_settings(out: &mut String, prefix: &str, settings: &RuleSettings) {
             &level.origin,
         );
     }
-    if !settings.accept.is_empty() {
-        list(out, &format!("{prefix}accept"), &settings.accept);
+    if !accept.is_empty() {
+        list(out, &format!("{prefix}accept"), accept);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Layer, LayerKind, merge, parse};
+    use crate::config::{from_texts, parse};
 
     fn ctx() -> Ctx {
         Ctx::new("/work/proj".into(), Some("/home/me".into()), None, false)
     }
 
-    /// A layer as `load` reads it, in the project `/work/proj`, in a group
-    /// of its own.
-    fn layer(kind: LayerKind, base: &str, origin: &str, text: &str) -> Layer {
-        Layer {
-            kind,
-            base: base.into(),
-            within: Some("/work/proj".into()),
-            origin: origin.into(),
-            group: kind as usize,
-            file: parse(text).unwrap(),
-        }
-    }
-
     #[test]
     fn render_shows_where_values_came_from() {
-        let user = layer(
-            LayerKind::User,
+        let user = (
             "/u",
             "~/.config/proserunner/config.toml",
             "schema = 1\naccept = [\"Kubernetes\"]\n[rule.\"default/hedging\"]\nlevel = \"off\"\n[[overrides]]\npaths = [\"legal/\"]\nrule.\"default/jargon\".level = \"error\"",
         );
-        let text = merge(&ctx(), vec![user]).unwrap().render(&ctx());
+        let text = from_texts(&ctx(), "/work/proj", &[user])
+            .unwrap()
+            .render(&ctx());
         assert!(
             text.contains("fail-on = \"warning\"  # built-in default"),
             "{text}"
@@ -246,19 +256,19 @@ mod tests {
 
     #[test]
     fn render_shows_formats_and_replaced_rows() {
-        let user = layer(
-            LayerKind::User,
+        let user = (
             "/u",
             "u.toml",
             "schema = 1\n[formats]\n\"*.mdx\" = \"org\"\n\"docs/*.txt\" = \"org\"",
         );
-        let project = layer(
-            LayerKind::Project,
+        let project = (
             "/work/proj",
             "p.toml",
             "schema = 1\n[formats]\n\"*.mdx\" = \"markdown\"",
         );
-        let text = merge(&ctx(), vec![user, project]).unwrap().render(&ctx());
+        let text = from_texts(&ctx(), "/work/proj", &[user, project])
+            .unwrap()
+            .render(&ctx());
         assert!(
             text.contains(
                 "\n[formats]\n\
@@ -272,19 +282,19 @@ mod tests {
 
         // The same key from two bases matches different files, so both
         // apply, but only the last can be a key.
-        let user = layer(
-            LayerKind::User,
+        let user = (
             "/u",
             "u.toml",
             "schema = 1\n[formats]\n\"docs/*.txt\" = \"org\"",
         );
-        let project = layer(
-            LayerKind::Project,
+        let project = (
             "/work/proj",
             "p.toml",
             "schema = 1\n[formats]\n\"docs/*.txt\" = \"markdown\"",
         );
-        let text = merge(&ctx(), vec![user, project]).unwrap().render(&ctx());
+        let text = from_texts(&ctx(), "/work/proj", &[user, project])
+            .unwrap()
+            .render(&ctx());
         assert!(
             text.contains(
                 "# \"docs/*.txt\" = \"org\"  # u.toml, still applies; its key repeats below\n\
@@ -293,7 +303,46 @@ mod tests {
             "{text}"
         );
         assert_eq!(parse(&text).unwrap().formats.len(), 1);
-        let none = merge(&ctx(), vec![]).unwrap().render(&ctx());
+        let none = from_texts(&ctx(), "/work/proj", &[])
+            .unwrap()
+            .render(&ctx());
         assert!(!none.contains("[formats]"), "{none}");
+    }
+
+    /// Every key set to something other than its default comes back the
+    /// same when what's shown is read again.
+    #[test]
+    fn what_render_shows_reads_back_the_same() {
+        const ORIGIN: &str = "p.toml";
+        let every_key = r#"schema = 1
+rules = [{ path = "house", prefix = "house" }]
+fail-on = "error"
+accept = ["kubernetes"]
+mask = ['x+']
+[check]
+exclude = ["drafts/", "docs/a.md"]
+quoted-text = true
+code-blocks = true
+front-matter = ["title"]
+output = "json"
+[formats]
+"*.mdx" = "org"
+[rule."default/jargon"]
+level = "hint"
+accept = ["synergy"]
+[[overrides]]
+paths = ["legal/"]
+accept = ["herein"]
+[overrides.rule."default/jargon"]
+level = "off"
+"#;
+        let shown = |text: &str| {
+            from_texts(&ctx(), "/work/proj", &[("/work/proj", ORIGIN, text)])
+                .unwrap()
+                .render(&ctx())
+        };
+        let once = shown(every_key);
+        assert!(!once.contains("built-in default"), "{once}");
+        assert_eq!(shown(&once), once);
     }
 }

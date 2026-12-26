@@ -1,23 +1,113 @@
-//! `--ignore-issues` and `--ignore-all`: which issues a check ignores, and
-//! adding them to an ignore list.
+//! `--ignore-issues` and `--ignore-all`: ignoring what a run found.
 //!
-//! [`select`] chooses, and does no I/O. [`ignore_reported`] prints what it
-//! chose, writes the list, and returns the files it wrote ignores for, so
-//! the check can read the list again and hide them as the next run will.
+//! A [`Run`] knows which run of the same paths came before it. Its
+//! [`ignore`](Run::ignore) chooses issues by the numbers that run showed,
+//! writes them to an ignore list, and checks their files again, so the
+//! report hides what the next run's will. [`remember`](Run::remember)
+//! keeps this run's numbers for the next, and takes the `Run`, since the
+//! last run's are gone after it.
+//!
+//! [`select`] chooses, and does no I/O.
 
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
+use proserunner::check::{Checker, RunSettings};
 use proserunner::ctx::Ctx;
 use proserunner::ignores::{self, Entry, Ignores};
-use proserunner::rules::RuleIndex;
+use proserunner::report::{Document, Report};
 use proserunner::workspace::{Workspace, Writer};
 use proserunner::{Error, Result, english};
 
-use super::last_run::Shown;
+use super::last_run::{self, Shown};
 use super::{console, ignore};
-use crate::cli::ScopeArgs;
+use crate::cli::{CheckArgs, ScopeArgs};
+
+/// What `--ignore-issues` or `--ignore-all` asks for.
+pub(crate) struct Request {
+    /// `--ignore-issues`' numbers, or `None` for `--ignore-all`.
+    numbers: Option<Vec<RangeInclusive<usize>>>,
+    scope: ScopeArgs,
+}
+
+impl Request {
+    /// What the flags ask for, or `None` when neither is there.
+    /// `reads_stdin` is whether the run checks standard input.
+    pub(crate) fn from_args(args: &CheckArgs, reads_stdin: bool) -> Result<Option<Request>> {
+        if !args.ignore_all && args.ignore_issues.is_none() {
+            if args.scope.given() {
+                return Err(Error::Usage(
+                    "--global and --project choose where --ignore-issues and --ignore-all write"
+                        .into(),
+                ));
+            }
+            return Ok(None);
+        }
+        if reads_stdin && args.stdin_filename.is_none() {
+            return Err(Error::Usage(
+                "--ignore-issues and --ignore-all need files: issues in standard input have no file to belong to unless --stdin-filename names one"
+                    .into(),
+            ));
+        }
+        let numbers = args
+            .ignore_issues
+            .as_deref()
+            .map(ignores::parse_numbers)
+            .transpose()
+            .map_err(|m| Error::Usage(format!("--ignore-issues: {m}")))?;
+        Ok(Some(Request {
+            numbers,
+            scope: args.scope,
+        }))
+    }
+}
+
+/// A run of `check`: what it checks with, and which paths.
+pub(crate) struct Run<'run> {
+    pub ctx: &'run Ctx,
+    pub workspace: &'run Workspace,
+    pub settings: &'run RunSettings,
+    pub key: last_run::Key,
+}
+
+impl Run<'_> {
+    /// Ignores the issues of `documents` that `request` names, and returns
+    /// the documents as the next run will see them.
+    pub(crate) fn ignore(
+        &self,
+        request: &Request,
+        documents: Vec<Document>,
+    ) -> Result<Vec<Document>> {
+        let last = request
+            .numbers
+            .as_ref()
+            .and_then(|_| last_run::load(self.ctx, &self.key));
+        let current = last_run::shown(&self.workspace.rules, &documents);
+        let ignored_in = self.write(request, last, current)?;
+        if ignored_in.is_empty() {
+            return Ok(documents);
+        }
+        let policy = self.workspace.reread_policy(self.ctx)?;
+        let checker = Checker::new(&self.workspace.rules, &policy, self.settings);
+        documents
+            .into_iter()
+            .map(|document| match &document.source.path {
+                // It has its text still: only a document without issues
+                // forgets it, and one of those has none to hide.
+                Some(path) if ignored_in.contains(path) => {
+                    Ok(checker.check(document.source)?.document)
+                }
+                _ => Ok(document),
+            })
+            .collect()
+    }
+
+    /// Keeps the numbers `report` shows, for the next run of these paths.
+    pub(crate) fn remember(self, report: &Report<'_>) {
+        last_run::save(self.ctx, &self.key, report);
+    }
+}
 
 /// The issues to ignore, and those the numbers name that this run can't.
 #[derive(Debug, PartialEq, Eq)]
@@ -129,93 +219,104 @@ fn described(s: &Shown) -> String {
     format!("\"{}\" in {} ({})", s.matched, s.file, s.rule)
 }
 
-/// `--ignore-issues` and `--ignore-all`: adds the issues [`select`]
-/// chooses to the ignore list `scope` names, and returns the files they're
-/// in. `only` is the rules `--rule` keeps, if it was given.
-pub(crate) fn ignore_reported(
-    ctx: &Ctx,
-    workspace: &Workspace,
-    scope: ScopeArgs,
-    numbers: Option<&[RangeInclusive<usize>]>,
-    last: Option<Vec<Shown>>,
-    current: Vec<Shown>,
-    only: Option<&HashSet<RuleIndex>>,
-) -> Result<HashSet<PathBuf>> {
-    let kept_rules: Option<HashSet<String>> = only.map(|only| {
-        only.iter()
-            .filter_map(|&rule| workspace.rules.get(rule))
-            .map(|rule| rule.id.clone())
-            .collect()
-    });
-    let Selection {
-        chosen,
-        missing,
-        numbered_now,
-    } = select(numbers, last, current, kept_rules.as_ref())?;
-    if numbered_now {
-        console::status(
+impl Run<'_> {
+    /// Adds the issues [`select`] chooses to the ignore list the request
+    /// names, says so, and returns the files they're in.
+    fn write(
+        &self,
+        request: &Request,
+        last: Option<Vec<Shown>>,
+        current: Vec<Shown>,
+    ) -> Result<HashSet<PathBuf>> {
+        let Run {
             ctx,
-            "No earlier run of these paths from here was kept, so the numbers are this run's.",
-        );
-    }
-    for (s, why) in &missing {
-        let why = match why {
-            Missing::Gone => "isn't there any more",
-            Missing::LeftOutByRule => "isn't ignored: --rule leaves its rule out of this run",
-        };
-        console::status(ctx, &format!("[{}] {} {why}.", s.number, described(s)));
-    }
-    if chosen.is_empty() {
-        console::status(ctx, "No issues to ignore.");
-        return Ok(HashSet::new());
-    }
-
-    let writer = if numbers.is_some() {
-        Writer::Issues
-    } else {
-        Writer::All
-    };
-    let scope = workspace.settings.target(scope.choice(), writer)?;
-    let entries: Vec<Entry> = chosen
-        .iter()
-        .filter_map(|s| Some(entry(s, ignores::file_for(ctx, &scope, s.path.as_deref()?))))
-        .collect();
-    let added = ignores::edit(ctx, &scope, |store| store.add_issues(entries))?;
-    let path = ignores::path(ctx, &scope)?;
-    let list = format!("{} ({})", ignore::list_name(&scope), ctx.display(&path));
-    let ignored = english::count(chosen.len(), "issue");
-    if numbers.is_some() {
-        console::status(
-            ctx,
-            &format!("Ignored {ignored} in {list}, each wherever its match is in its file:"),
-        );
-        for s in chosen.iter().take(LISTED) {
-            console::status(ctx, &format!("  [{}] {}", s.number, described(s)));
-        }
-        if chosen.len() > LISTED {
+            workspace,
+            settings,
+            ..
+        } = *self;
+        let Request { numbers, scope } = request;
+        let kept_rules: Option<HashSet<String>> = settings.keep.only.as_ref().map(|only| {
+            only.iter()
+                .filter_map(|&rule| workspace.rules.get(rule))
+                .map(|rule| rule.id.clone())
+                .collect()
+        });
+        let Selection {
+            chosen,
+            missing,
+            numbered_now,
+        } = select(numbers.as_deref(), last, current, kept_rules.as_ref())?;
+        if numbered_now {
             console::status(
                 ctx,
-                &format!("  and {} more.", english::number(chosen.len() - LISTED)),
+                "No earlier run of these paths from here was kept, so the numbers are this run's.",
             );
         }
-    } else {
-        console::status(ctx, &format!("Ignored {ignored} in {list}."));
+        for (s, why) in &missing {
+            let why = match why {
+                Missing::Gone => "isn't there any more",
+                Missing::LeftOutByRule => "isn't ignored: --rule leaves its rule out of this run",
+            };
+            console::status(ctx, &format!("[{}] {} {why}.", s.number, described(s)));
+        }
+        if chosen.is_empty() {
+            console::status(ctx, "No issues to ignore.");
+            return Ok(HashSet::new());
+        }
+
+        let writer = if numbers.is_some() {
+            Writer::Issues
+        } else {
+            Writer::All
+        };
+        let scope = workspace.settings.target(scope.choice(), writer)?;
+        let entries: Vec<Entry> = chosen
+            .iter()
+            .filter_map(|s| Some(entry(s, ignores::file_for(ctx, &scope, s.path.as_deref()?))))
+            .collect();
+        let added = ignores::edit(ctx, &scope, |store| store.add_issues(entries))?;
+        let path = ignores::path(ctx, &scope)?;
+        let list = format!("{} ({})", ignore::list_name(&scope), ctx.display(&path));
+        let ignored = english::count(chosen.len(), "issue");
+        if numbers.is_some() {
+            console::status(
+                ctx,
+                &format!("Ignored {ignored} in {list}, each wherever its match is in its file:"),
+            );
+            for s in chosen.iter().take(LISTED) {
+                console::status(ctx, &format!("  [{}] {}", s.number, described(s)));
+            }
+            if chosen.len() > LISTED {
+                console::status(
+                    ctx,
+                    &format!("  and {} more.", english::number(chosen.len() - LISTED)),
+                );
+            }
+        } else {
+            console::status(ctx, &format!("Ignored {ignored} in {list}."));
+        }
+        if added < chosen.len() {
+            console::status(
+                ctx,
+                &format!(
+                    "{} already had an ignore.",
+                    english::count(chosen.len() - added, "issue")
+                ),
+            );
+        }
+        Ok(chosen.into_iter().filter_map(|s| s.path).collect())
     }
-    if added < chosen.len() {
-        console::status(
-            ctx,
-            &format!(
-                "{} already had an ignore.",
-                english::count(chosen.len() - added, "issue")
-            ),
-        );
-    }
-    Ok(chosen.into_iter().filter_map(|s| s.path).collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::fs;
+    use std::path::Path;
+
+    use proserunner::report;
+    use proserunner::scan::Format;
+    use proserunner::source::Source;
+    use proserunner::workspace::UseIgnores;
 
     use super::*;
 
@@ -331,5 +432,65 @@ mod tests {
         let selection = select(Some(&numbers("1")), Some(issues()), vec![elsewhere], None).unwrap();
         assert!(selection.chosen.is_empty());
         assert_eq!(selection.missing[0].1, Missing::Gone);
+    }
+
+    /// Checks `name` in the project `ctx` is in, as `check` does, ignores
+    /// what `ignore` says to, and returns the matches left to report.
+    fn run(ctx: &Ctx, name: &str, ignore: Option<Request>) -> Vec<String> {
+        let workspace = Workspace::load(ctx, ctx.project(), None, UseIgnores::Yes).unwrap();
+        let settings = RunSettings::try_new(&workspace.settings.config).unwrap();
+        let path = ctx.absolute(Path::new(name));
+        let text = fs::read_to_string(&path).unwrap();
+        let source = Source::new(name, Some(path.clone()), Format::Markdown, text);
+        let checked = Checker::new(&workspace.rules, &workspace.policy, &settings)
+            .check(source)
+            .unwrap();
+        let run = Run {
+            ctx,
+            workspace: &workspace,
+            settings: &settings,
+            key: last_run::Key::new(ctx, &[path], None),
+        };
+        let mut documents = vec![checked.document];
+        if let Some(request) = &ignore {
+            documents = run.ignore(request, documents).unwrap();
+        }
+        let report = report::build(&workspace.rules, &documents);
+        run.remember(&report);
+        report.issues.iter().map(|i| i.matched.to_owned()).collect()
+    }
+
+    /// `--ignore-issues` with these numbers, or `--ignore-all`.
+    fn request(typed: Option<&str>) -> Option<Request> {
+        Some(Request {
+            numbers: typed.map(numbers),
+            scope: ScopeArgs {
+                global: false,
+                project: false,
+            },
+        })
+    }
+
+    #[test]
+    fn a_run_ignores_what_the_last_one_numbered_and_reports_as_the_next_will() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("proj");
+        fs::create_dir_all(root.join(".proserunner")).unwrap();
+        let ctx = Ctx::new(root.clone(), Some(dir.path().join("home")), None, true);
+        let write = |text: &str| fs::write(root.join("a.md"), text).unwrap();
+
+        write("We utilize synergy, per your request.\n");
+        let first = run(&ctx, "a.md", None);
+        assert_eq!(first, ["utilize", "synergy", "per your request"]);
+
+        // Fixing the first moves the others up, but 2 still means what the
+        // last run showed.
+        write("We use synergy, per your request.\n");
+        let left = run(&ctx, "a.md", request(Some("2")));
+        assert_eq!(left, ["per your request"]);
+        assert_eq!(run(&ctx, "a.md", None), left);
+
+        assert!(run(&ctx, "a.md", request(None)).is_empty());
+        assert!(run(&ctx, "a.md", None).is_empty());
     }
 }

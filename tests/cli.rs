@@ -1242,6 +1242,37 @@ fn force_exclude_applies_excludes_and_ignore_files_to_named_files() {
     assert!(r.stdout.contains("c.md"), "{}", r.stdout);
 }
 
+/// `--exclude` leaves out the same files from a directory check and from
+/// one that names each file, as a hook does.
+#[test]
+fn exclude_agrees_for_directories_and_named_files() {
+    let env = Env::new();
+    env.write("docs/a.md", DIRTY);
+    env.write("docs/drafts/x.md", DIRTY);
+    let check = |paths: &[&str], pattern: &str| {
+        run(env
+            .cmd()
+            .args(paths)
+            .args(["-o", "plain", "--exclude", pattern]))
+    };
+    let named = ["docs/a.md", "docs/drafts/x.md", "--force-exclude"];
+    for (pattern, kept) in [
+        ("docs/drafts/", false),
+        ("drafts/x.md", true),
+        ("x.md", false),
+    ] {
+        let (walked, named) = (check(&["docs"], pattern), check(&named, pattern));
+        assert_eq!(walked.stdout, named.stdout, "{pattern}");
+        assert_eq!(walked.stdout.contains("x.md"), kept, "{pattern}");
+    }
+    let r = check(&["docs"], "!a.md");
+    assert_eq!(r.code, 2);
+    assert_eq!(
+        r.stderr,
+        "proserunner: --exclude: `!a.md`: negated patterns aren't supported\n"
+    );
+}
+
 #[test]
 fn force_exclude_applies_to_the_stdin_filename() {
     let env = Env::new();

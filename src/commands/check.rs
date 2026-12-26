@@ -10,9 +10,8 @@ use proserunner::check::{Checked, Checker, RunSettings, Warning};
 use proserunner::config;
 use proserunner::ctx::Ctx;
 use proserunner::format::Output;
-use proserunner::ignores;
 use proserunner::reading;
-use proserunner::report::{self, Report};
+use proserunner::report::{self, Document, Report};
 use proserunner::rules::{Level, RuleIndex, RuleSet};
 use proserunner::scan::Format;
 use proserunner::walk::{self, Filters, FormatOf, Input};
@@ -31,25 +30,8 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
 
     let start = Instant::now();
     let paths = paths(args)?;
-    let ignoring = args.ignore_all || args.ignore_issues.is_some();
-    if args.scope.given() && !ignoring {
-        return Err(Error::Usage(
-            "--global and --project choose where --ignore-issues and --ignore-all write".into(),
-        ));
-    }
     let reads_stdin = paths.iter().any(|p| p.as_os_str() == walk::STDIN);
-    if ignoring && reads_stdin && args.stdin_filename.is_none() {
-        return Err(Error::Usage(
-            "--ignore-issues and --ignore-all need files: issues in standard input have no file to belong to unless --stdin-filename names one"
-                .into(),
-        ));
-    }
-    let numbers = args
-        .ignore_issues
-        .as_deref()
-        .map(ignores::parse_numbers)
-        .transpose()
-        .map_err(|m| Error::Usage(format!("--ignore-issues: {m}")))?;
+    let ignoring = ignore_by_number::Request::from_args(args, reads_stdin)?;
 
     let checked = paths
         .iter()
@@ -76,12 +58,14 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     settings.keep.only = only_rules(&workspace.rules, &args.rules)?;
     settings.keep.suppressed = args.show_suppressed;
 
-    let excluded = |p: &Path| config.exclude.is_match(&ctx.absolute(p));
+    let exclude = config
+        .exclude
+        .and(ctx, &args.exclude, "--exclude")
+        .map_err(|m| Error::Usage(format!("--exclude: {m}")))?;
     let format_of = |p: &Path| config.format_of(&ctx.absolute(p));
     let stdin = stdin_as(ctx, args, &format_of)?;
     let mut filters = Filters::new(&ctx.cwd, &format_of);
-    filters.exclude = &args.exclude;
-    filters.excluded = &excluded;
+    filters.exclude = Some(&exclude);
     filters.force = args.force_exclude;
     filters.stdin_name = args.stdin_filename.as_deref();
     let walk = walk::inputs(&paths, filters)?;
@@ -92,7 +76,7 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         eprintln!("Reading from standard input; press Ctrl-D to finish.");
     }
 
-    let reader = reading::Files::new(ctx, &stdin, &walk.named);
+    let reader = reading::Files::new(ctx, &stdin);
     let checker = Checker::new(&workspace.rules, &workspace.policy, &settings);
     let check = |input: &Input| check_input(&reader, &checker, input);
     let read: Vec<CheckedInput> = match walk.inputs.as_slice() {
@@ -100,57 +84,32 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         [input] => vec![check(input)?],
         inputs => inputs.par_iter().map(check).collect::<Result<_>>()?,
     };
-    let mut documents = Vec::with_capacity(read.len());
-    let mut formats = Vec::with_capacity(read.len());
-    for r in read {
-        match r {
-            CheckedInput::Linted(checked, format) => {
+    let mut documents: Vec<Document> = read
+        .into_iter()
+        .filter_map(|r| match r {
+            CheckedInput::Checked(checked) => {
                 for w in &checked.warnings {
                     console::warn(&warning_text(w));
                 }
-                documents.push(checked.document);
-                formats.push(format);
+                Some(checked.document)
             }
-            CheckedInput::Skipped(why) => console::warn(&why),
-        }
-    }
-    let key = last_run::Key::new(ctx, &paths, args.stdin_filename.as_deref());
-
-    if ignoring {
-        let last = numbers.as_ref().and_then(|_| last_run::load(ctx, &key));
-        let ignored_in = ignore_by_number::ignore_reported(
-            ctx,
-            &workspace,
-            args.scope,
-            numbers.as_deref(),
-            last,
-            last_run::shown(&workspace.rules, &documents),
-            settings.keep.only.as_ref(),
-        )?;
-        // Check those files again with the list as it is now, so the
-        // report hides what the next run's will.
-        let policy = workspace.reread_policy(ctx)?;
-        let checker = Checker::new(&workspace.rules, &policy, &settings);
-        for (document, format) in documents.iter_mut().zip(&formats) {
-            let affected = document
-                .path
-                .as_ref()
-                .is_some_and(|p| ignored_in.contains(p));
-            if !affected {
-                continue;
+            CheckedInput::Skipped(why) => {
+                console::warn(&why);
+                None
             }
-            let checked = checker.check(
-                document.display.clone(),
-                document.path.clone(),
-                *format,
-                document.source.clone(),
-            )?;
-            *document = checked.document;
-        }
+        })
+        .collect();
+    let run = ignore_by_number::Run {
+        ctx,
+        workspace: &workspace,
+        settings: &settings,
+        key: last_run::Key::new(ctx, &paths, args.stdin_filename.as_deref()),
+    };
+    if let Some(request) = &ignoring {
+        documents = run.ignore(request, documents)?;
     }
-
     let report = report::build(&workspace.rules, &documents);
-    last_run::save(ctx, &key, &report);
+    run.remember(&report);
     if output.has_styles() && console::wants_styles() {
         console::styled_stdout(|out| format::write_styled(out, &report, output, &ctx.cwd))?;
     } else {
@@ -349,7 +308,7 @@ fn stdin_as(ctx: &Ctx, args: &CheckArgs, format_of: FormatOf<'_>) -> Result<read
 
 /// An input checked, or skipped with the reason.
 enum CheckedInput {
-    Linted(Checked, Format),
+    Checked(Checked),
     Skipped(String),
 }
 
@@ -360,15 +319,10 @@ fn check_input(
     input: &Input,
 ) -> Result<CheckedInput> {
     match reader.read(input)? {
-        reading::Read::Text {
-            display,
-            path,
-            format,
-            source,
-        } => {
-            let mut checked = checker.check(display, path, format, source)?;
+        reading::Read::Text(source) => {
+            let mut checked = checker.check(source)?;
             checked.document.forget_unneeded_source();
-            Ok(CheckedInput::Linted(checked, format))
+            Ok(CheckedInput::Checked(checked))
         }
         reading::Read::Skipped(why) => Ok(CheckedInput::Skipped(why)),
     }

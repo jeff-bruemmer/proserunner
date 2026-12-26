@@ -24,6 +24,7 @@ use proserunner::policy::Policy;
 use proserunner::report;
 use proserunner::rules::{self, RuleSet, RuleSource};
 use proserunner::scan::{self, Format, Options, Scope};
+use proserunner::source::Source;
 use proserunner::{contain, prose};
 
 /// The built-in rules, and one that matches every word, so that spans all
@@ -97,12 +98,7 @@ fuzz_target!(init: contain::quiet_hook(), |data: &[u8]| {
     let checker = Checker::new(&RULES, &POLICY, &settings);
     // A comment that turns off a rule no one has is an error, as it is in
     // a run.
-    let Ok(checked) = checker.check(
-        "fuzz".into(),
-        None,
-        format,
-        source.to_owned(),
-    ) else {
+    let Ok(checked) = checker.check(Source::new("fuzz", None, format, source)) else {
         return;
     };
     let document = checked.document;

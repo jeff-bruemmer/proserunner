@@ -502,7 +502,7 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
-    use crate::config::{self, Layer, LayerKind};
+    use crate::config;
     use crate::ctx::Ctx;
     use crate::lint;
     use crate::rules::{EntryRef, RuleSource};
@@ -535,15 +535,7 @@ mod tests {
     }
 
     fn policy(text: &str, ignores: Ignores) -> Result<(RuleSet, Policy)> {
-        let layer = Layer {
-            kind: LayerKind::Project,
-            base: "/p".into(),
-            within: Some("/p".into()),
-            origin: "config.toml".into(),
-            group: 0,
-            file: config::parse(text).unwrap(),
-        };
-        let config = config::merge(&ctx(), vec![layer])?;
+        let config = config::from_texts(&ctx(), "/p", &[("/p", "config.toml", text)])?;
         let rules = rules();
         let policy = Policy::try_new(&config, &rules, ignores)?;
         Ok((rules, policy))
@@ -603,15 +595,8 @@ mod tests {
         assert!(compiled.errors.is_empty(), "{:?}", compiled.errors);
         let rules = compiled.rules;
         let found = |config: &str| {
-            let layer = Layer {
-                kind: LayerKind::Project,
-                base: "/p".into(),
-                within: Some("/p".into()),
-                origin: "config.toml".into(),
-                group: 0,
-                file: config::parse(config).unwrap(),
-            };
-            let config = config::merge(&ctx(), vec![layer]).unwrap();
+            let config =
+                config::from_texts(&ctx(), "/p", &[("/p", "config.toml", config)]).unwrap();
             let policy = Policy::try_new(&config, &rules, Ignores::default()).unwrap();
             let levels: Vec<Level> = super::tests::found(&rules, &policy, "/p/legal/a.md", TEXT)
                 .into_iter()
@@ -1050,19 +1035,17 @@ mod tests {
         let compiled = RuleSet::compile(sources);
         assert_eq!(compiled.errors.len(), 1, "{:?}", compiled.errors);
         let rules = compiled.rules;
-        let layer = Layer {
-            kind: LayerKind::Project,
-            base: "/p".into(),
-            within: Some("/p".into()),
-            origin: "config.toml".into(),
-            group: 0,
-            file: config::parse(
+        let config = config::from_texts(
+            &ctx(),
+            "/p",
+            &[(
+                "/p",
+                "config.toml",
                 "schema = 1\nrules = [{ path = \"x\", prefix = \"mine\" }]\n\
                  [rule.\"mine/broken\"]\nlevel = \"error\"",
-            )
-            .unwrap(),
-        };
-        let config = config::merge(&ctx(), vec![layer]).unwrap();
+            )],
+        )
+        .unwrap();
         let policy = Policy::try_new(&config, &rules, Ignores::default()).unwrap();
         let source = "<!-- proserunner-disable mine/broken -->\nsynergy";
         let linted = lint::document(&rules, Format::Markdown, source, Options::default());

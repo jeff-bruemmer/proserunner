@@ -157,7 +157,7 @@ pub fn convert(ctx: &Ctx, project: Option<&Path>) -> Result<Vec<String>> {
         return Ok(Vec::new());
     }
     for (path, text) in &plan.writes {
-        store::write(path, text)?;
+        fsutil::write_atomic(path, text)?;
     }
     for path in &plan.replaced {
         let backup = path.with_extension("edn.bak");

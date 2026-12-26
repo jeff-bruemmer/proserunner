@@ -150,8 +150,8 @@ pattern an extension (`"legacy/*.md"`), or it takes images too.
 
 ## Path patterns
 
-`check.exclude`, `overrides.paths` and `[formats]` use gitignore's
-rules:
+`check.exclude`, `--exclude`, `overrides.paths` and `[formats]` use
+gitignore's rules:
 
 | Pattern | Matches |
 | --- | --- |
@@ -161,10 +161,10 @@ rules:
 | `/docs/*.md` | Markdown files directly in `docs/` under the base directory |
 | `~/notes/**` | everything under `~/notes` |
 
-The base directory is the project root, or the config's directory, and
-`../` climbs from it. A pattern with no `/` before its end matches at
+The base directory is the project root, or the config's directory, or
+for `--exclude`, the working directory, and `../` climbs from it. A pattern with no `/` before its end matches at
 any depth below the project root, or below the working directory
-outside a project. `*` doesn't cross a `/`, and `**` does. Negated
+outside a project and for `--exclude`. `*` doesn't cross a `/`, and `**` does. Negated
 patterns (`!…`) aren't supported.
 
 `.proserunnerignore` files (gitignore syntax) and `--exclude PATTERN`

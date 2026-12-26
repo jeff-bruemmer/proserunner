@@ -244,6 +244,10 @@ pub fn absolute(base: &Path, path: &Path) -> PathBuf {
 /// goes through to reach `path`, and none of the directories it starts
 /// in.
 pub fn below<'p>(path: &'p Path, root: &Path) -> &'p Path {
+    // Most paths are under the root, and need only one comparison.
+    if let Ok(rel) = path.strip_prefix(root) {
+        return rel;
+    }
     path.ancestors()
         .find(|a| root.starts_with(a))
         .and_then(|a| path.strip_prefix(a).ok())

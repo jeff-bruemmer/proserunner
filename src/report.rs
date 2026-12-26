@@ -2,25 +2,21 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::lint::Issue;
 use crate::policy::{Suppressed, Suppression};
 use crate::rules::{Level, Rule, RuleSet};
 use crate::scan::{BOM, PLACEHOLDER};
+use crate::source::Source;
 
 /// A checked document and what was found in it.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Document {
-    /// How the path is shown: relative to the working directory when it's
-    /// under it, `~/…` under the home directory, otherwise as given.
-    pub display: String,
-    /// Absolute, or `None` for standard input.
-    pub path: Option<PathBuf>,
-    /// The whole text, or empty after
+    /// What was checked. Its text is empty after
     /// [`Document::forget_unneeded_source`] found no need for it.
-    pub source: String,
+    pub source: Source,
     /// What [`Policy::apply`](crate::policy::Policy::apply) kept, in source
     /// order.
     pub issues: Vec<Issue>,
@@ -34,11 +30,9 @@ pub struct Document {
 
 impl Document {
     /// A checked document; see the fields for each part.
-    pub fn new(display: String, path: Option<PathBuf>, source: String, issues: Vec<Issue>) -> Self {
-        let index = LineIndex::new(&source);
+    pub fn new(source: Source, issues: Vec<Issue>) -> Self {
+        let index = LineIndex::new(&source.text);
         Document {
-            display,
-            path,
             source,
             issues,
             suppressed: Vec::new(),
@@ -50,7 +44,7 @@ impl Document {
     /// run holds every document until it reports, and most have none.
     pub fn forget_unneeded_source(&mut self) {
         if self.issues.is_empty() && self.suppressed.is_empty() {
-            self.source = String::new();
+            self.source.text = String::new();
             self.index = LineIndex::new("");
         }
     }
@@ -213,7 +207,7 @@ fn shown(matched: &str) -> Cow<'_, str> {
 pub struct Report<'report> {
     /// Every document checked, with issues or without, in the order its
     /// issues are numbered.
-    pub files: Vec<&'report Document>,
+    pub files: Vec<ReportedFile<'report>>,
     /// In file, then source, order.
     pub issues: Vec<Reported<'report>>,
     /// The issues config, ignore lists and inline control hid, when the
@@ -222,6 +216,51 @@ pub struct Report<'report> {
     /// The `group`, `plain` and `json` formats show them; the others are
     /// for tools that act on issues, and leave them out.
     pub suppressed: Vec<Reported<'report>>,
+}
+
+/// A document in a [`Report`], and which of the report's issues are its:
+/// see [`Report::issues_by_file`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ReportedFile<'report> {
+    /// The document.
+    pub document: &'report Document,
+    /// Where its issues end in [`Report::issues`]. They start where the
+    /// file before it ends.
+    issues_end: usize,
+    /// The same, in [`Report::suppressed`].
+    suppressed_end: usize,
+}
+
+impl<'report> Report<'report> {
+    /// Each document with its issues, in order, and none for a document
+    /// without. Two documents shown by one name stay apart.
+    pub fn issues_by_file(
+        &self,
+    ) -> impl Iterator<Item = (&'report Document, &[Reported<'report>])> {
+        by_file(&self.files, &self.issues, |f| f.issues_end)
+    }
+
+    /// Like [`Report::issues_by_file`], for the hidden issues.
+    pub fn suppressed_by_file(
+        &self,
+    ) -> impl Iterator<Item = (&'report Document, &[Reported<'report>])> {
+        by_file(&self.files, &self.suppressed, |f| f.suppressed_end)
+    }
+}
+
+/// Each of `files` with its part of `issues`, which stops at `end`.
+fn by_file<'list, 'report>(
+    files: &'list [ReportedFile<'report>],
+    issues: &'list [Reported<'report>],
+    end: impl Fn(&ReportedFile<'report>) -> usize + 'list,
+) -> impl Iterator<Item = (&'report Document, &'list [Reported<'report>])> {
+    let mut start = 0;
+    files.iter().map(move |f| {
+        let own = start..end(f);
+        start = own.end;
+        (f.document, &issues[own])
+    })
 }
 
 /// An issue as [`build`] numbers it, without the work of placing and
@@ -298,7 +337,7 @@ fn numbering<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Vec<Numbering
 /// shown.
 fn in_order(documents: &[Document]) -> Vec<&Document> {
     let mut files: Vec<&Document> = documents.iter().collect();
-    files.sort_by(|a, b| a.display.cmp(&b.display));
+    files.sort_by(|a, b| a.source.display.cmp(&b.source.display));
     files
 }
 
@@ -310,7 +349,6 @@ pub fn build<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Report<'a> {
     let mut suppressed = Vec::new();
     for group in numbering(rules, documents) {
         let doc = group.document;
-        files.push(doc);
         for (number, issue) in group.issues {
             if let Some(mut r) = reported(rules, doc, doc.index(), issue) {
                 r.number = number;
@@ -327,6 +365,11 @@ pub fn build<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Report<'a> {
                 suppressed.push(r);
             }
         }
+        files.push(ReportedFile {
+            document: doc,
+            issues_end: issues.len(),
+            suppressed_end: suppressed.len(),
+        });
     }
     Report {
         files,
@@ -344,8 +387,8 @@ fn reported<'a>(
     issue: &'a Issue,
 ) -> Option<Reported<'a>> {
     let rule = rules.get(issue.rule)?;
-    let Position { line, column } = index.position(&doc.source, issue.span.start);
-    let end = index.position(&doc.source, issue.span.end);
+    let Position { line, column } = index.position(&doc.source.text, issue.span.start);
+    let end = index.position(&doc.source.text, issue.span.end);
     let wording = rule.wording(issue.entry);
     let suggestions = wording
         .map(|w| w.suggestions(&issue.matched, &rule.name, &issue.args))
@@ -361,8 +404,8 @@ fn reported<'a>(
     };
     Some(Reported {
         number: 0,
-        file: &doc.display,
-        path: doc.path.as_deref(),
+        file: &doc.source.display,
+        path: doc.source.path.as_deref(),
         line,
         column,
         end_line: end.line,
@@ -373,8 +416,8 @@ fn reported<'a>(
         message,
         suggestions,
         level: issue.level,
-        source: &doc.source,
-        lines: index.lines(&doc.source, line, last_line),
+        source: &doc.source.text,
+        lines: index.lines(&doc.source.text, line, last_line),
         hidden: None,
     })
 }
@@ -384,7 +427,7 @@ fn reason(why: &Suppression, doc: &Document, index: &LineIndex) -> String {
     match why {
         Suppression::Directive { at } => format!(
             "off by the comment on line {}",
-            index.position(&doc.source, *at).line
+            index.position(&doc.source.text, *at).line
         ),
         Suppression::Off { origin } => format!("off in {origin}"),
         Suppression::Accepted { origin } => format!("accepted in {origin}"),
@@ -399,13 +442,17 @@ mod tests {
     use crate::policy::{Suppressed, Suppression};
     use crate::rules::{self, RuleIndex, RuleSet};
     use crate::scan::{Format, Options};
+    use crate::source::Source;
 
     #[test]
     fn numbered_gives_the_numbers_build_does() {
         let rules = RuleSet::compile(rules::builtin()).rules;
         let document = |display: &str, source: &str| {
             let linted = lint::document(&rules, Format::Markdown, source, Options::default());
-            Document::new(display.into(), None, source.into(), linted.issues)
+            Document::new(
+                Source::new(display, None, Format::Markdown, source),
+                linted.issues,
+            )
         };
         // Out of order, so both sort them.
         let documents = [
@@ -417,7 +464,7 @@ mod tests {
             .map(|n| {
                 (
                     n.number,
-                    n.document.display.as_str(),
+                    n.document.source.display.as_str(),
                     n.issue.matched.as_str(),
                 )
             })
@@ -440,7 +487,8 @@ mod tests {
         let hidden = issues.pop().unwrap();
         // Neither entry point numbers an issue whose rule isn't in `rules`.
         issues[0].rule = RuleIndex::new(rules.len());
-        let mut document = Document::new("a.md".into(), None, source.into(), issues);
+        let mut document =
+            Document::new(Source::new("a.md", None, Format::Markdown, source), issues);
         document.suppressed = vec![Suppressed {
             issue: hidden,
             why: Suppression::Off {
@@ -453,7 +501,7 @@ mod tests {
             .map(|n| {
                 (
                     n.number,
-                    n.document.display.as_str(),
+                    n.document.source.display.as_str(),
                     n.issue.matched.as_str(),
                 )
             })
@@ -470,11 +518,37 @@ mod tests {
     }
 
     #[test]
+    fn issues_stay_under_their_own_document() {
+        let rules = RuleSet::compile(rules::builtin()).rules;
+        let document = |display: &str, source: &str| {
+            let linted = lint::document(&rules, Format::Markdown, source, Options::default());
+            Document::new(
+                Source::new(display, None, Format::Markdown, source),
+                linted.issues,
+            )
+        };
+        // A file, and standard input shown by the file's name.
+        let documents = [
+            document("a.md", "We utilize it.\n"),
+            document("a.md", "Utilize the the synergy.\n"),
+            document("b.md", "Clean text.\n"),
+        ];
+        let report = super::build(&rules, &documents);
+        let by_file: Vec<(&str, usize)> = report
+            .issues_by_file()
+            .map(|(d, issues)| (d.source.display.as_str(), issues.len()))
+            .collect();
+        assert_eq!(by_file, [("a.md", 1), ("a.md", 3), ("b.md", 0)]);
+        assert!(report.suppressed_by_file().all(|(_, s)| s.is_empty()));
+    }
+
+    #[test]
     fn a_document_carries_its_line_index() {
         let src = "first\nnaïve test\n";
-        let document = Document::new("a.md".into(), None, src.into(), Vec::new());
+        let document = Document::new(Source::new("a.md", None, Format::Markdown, src), Vec::new());
         let at = |offset| {
-            let Position { line, column } = document.index().position(&document.source, offset);
+            let Position { line, column } =
+                document.index().position(&document.source.text, offset);
             (line, column)
         };
         assert_eq!(at(src.find("test").unwrap()), (2, 7));

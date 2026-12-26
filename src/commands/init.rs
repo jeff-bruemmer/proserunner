@@ -4,8 +4,6 @@ use std::fs;
 
 use proserunner::config;
 use proserunner::ctx::{Ctx, ListScope, PROJECT_DIR};
-use proserunner::fsutil;
-use proserunner::migrate;
 use proserunner::{Error, Result};
 
 use super::{EXIT_OK, console};
@@ -32,18 +30,10 @@ pub(crate) fn init(ctx: &Ctx) -> Result<u8> {
                 .into(),
         ));
     }
-    let dir = ctx.cwd.join(PROJECT_DIR);
-    let path = dir.join(config::FILE);
-    if path.exists() {
-        return Err(Error::Usage(format!(
-            "{} already exists",
-            ctx.display(&path)
-        )));
-    }
-    migrate::config::require_converted(ctx, &ListScope::Project(ctx.cwd.clone()))?;
-    let rules_dir = dir.join("rules");
+    let project = ListScope::Project(ctx.cwd.clone());
+    let path = config::edit::create(ctx, &project, PROJECT_CONFIG)?;
+    let rules_dir = ctx.cwd.join(PROJECT_DIR).join("rules");
     fs::create_dir_all(&rules_dir).map_err(|e| Error::io(&rules_dir, e))?;
-    fsutil::write_atomic(&path, PROJECT_CONFIG)?;
     console::status(
         ctx,
         &format!(

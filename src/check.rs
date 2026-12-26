@@ -3,9 +3,9 @@
 //!
 //! The binary, editors and tests check text the same way: make
 //! [`RunSettings`] from config, change what a command line changes, and
-//! give each document to a [`Checker`].
+//! give each [`Source`] to a [`Checker`].
 
-use std::path::PathBuf;
+use std::borrow::Cow;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -13,7 +13,8 @@ use crate::lint::{self, Exhausted};
 use crate::policy::{Keep, Policy};
 use crate::report::{Document, Position};
 use crate::rules::RuleSet;
-use crate::scan::{Format, Mask, Options};
+use crate::scan::{Mask, Options};
+use crate::source::Source;
 
 /// How a run reads documents, and what it keeps of their issues: config,
 /// with the command line over it.
@@ -27,7 +28,7 @@ pub struct RunSettings {
     /// Config `mask` patterns, compiled.
     pub mask: Mask,
     /// The front matter keys whose strings are prose.
-    pub front_matter: Vec<String>,
+    pub front_matter: Vec<Cow<'static, str>>,
     /// Which rules' issues are kept, and whether [`Document::suppressed`]
     /// holds the issues the policy hid. The default keeps every rule's,
     /// and no hidden ones.
@@ -43,9 +44,26 @@ impl RunSettings {
             quoted_text: config.quoted_text.value,
             code_blocks: config.code_blocks.value,
             mask,
-            front_matter: config.front_matter.value.clone(),
+            front_matter: config
+                .front_matter
+                .value
+                .iter()
+                .cloned()
+                .map(Cow::Owned)
+                .collect(),
             keep: Keep::default(),
         })
+    }
+
+    /// These settings, as a scan takes them.
+    #[must_use]
+    pub fn scan_options(&self) -> Options<'_> {
+        Options {
+            quoted_text: self.quoted_text,
+            code_blocks: self.code_blocks,
+            mask: Some(&self.mask),
+            front_matter: &self.front_matter,
+        }
     }
 }
 
@@ -55,8 +73,6 @@ pub struct Checker<'run> {
     rules: &'run RuleSet,
     policy: &'run Policy,
     settings: &'run RunSettings,
-    /// `settings.front_matter`, as scan options take it.
-    front_matter: Vec<&'run str>,
 }
 
 /// A pattern that gave up.
@@ -93,45 +109,34 @@ impl<'run> Checker<'run> {
             rules,
             policy,
             settings,
-            front_matter: settings.front_matter.iter().map(String::as_str).collect(),
         }
     }
 
-    /// Scans, lints and applies the policy to one document. `display` is
-    /// its path as shown, and `path` is absolute, so config and ignores
-    /// for it apply; `None` for standard input. An inline control comment
-    /// that names an unknown rule is an [`Error::Control`] at
-    /// `display:line:col`.
-    pub fn check(
-        &self,
-        display: String,
-        path: Option<PathBuf>,
-        format: Format,
-        source: String,
-    ) -> Result<Checked> {
+    /// Scans, lints and applies the policy to one document. An inline
+    /// control comment that names an unknown rule is an
+    /// [`Error::Control`] at `display:line:col`.
+    pub fn check(&self, source: Source) -> Result<Checked> {
         let settings = self.settings;
-        let options = Options {
-            quoted_text: settings.quoted_text,
-            code_blocks: settings.code_blocks,
-            mask: Some(&settings.mask),
-            front_matter: &self.front_matter,
-        };
-
-        let linted = lint::document(self.rules, format, &source, options);
-        let mut document = Document::new(display, path, source, Vec::new());
+        let linted = lint::document(
+            self.rules,
+            source.format,
+            &source.text,
+            settings.scan_options(),
+        );
+        let mut document = Document::new(source, Vec::new());
         let applied = self
             .policy
             .apply(
-                document.path.as_deref(),
-                &document.source,
+                document.source.path.as_deref(),
+                &document.source.text,
                 linted,
                 document.index(),
                 &settings.keep,
             )
             .map_err(|e| {
-                let at = document.index().position(&document.source, e.at);
+                let at = document.index().position(&document.source.text, e.at);
                 Error::Control {
-                    origin: format!("{}:{}:{}", document.display, at.line, at.column),
+                    origin: format!("{}:{}:{}", document.source.display, at.line, at.column),
                     message: e.message,
                 }
             })?;
@@ -177,10 +182,10 @@ fn exhausted_warnings(
             continue;
         };
         warnings.push(Warning {
-            display: document.display.clone(),
+            display: document.source.display.clone(),
             rule: rule.id.clone(),
             pattern: pattern.into_owned(),
-            position: document.index().position(&document.source, e.at),
+            position: document.index().position(&document.source.text, e.at),
             others: more,
         });
     }
@@ -192,22 +197,15 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::config::{self, Layer, LayerKind};
+    use crate::config;
     use crate::ctx::Ctx;
     use crate::ignores::Ignores;
     use crate::rules::{self, RuleIndex, RuleSource};
+    use crate::scan::Format;
 
     fn config(text: &str) -> Result<Config> {
-        let layer = Layer {
-            kind: LayerKind::Project,
-            base: "/p".into(),
-            within: Some("/p".into()),
-            origin: "config.toml".into(),
-            group: 0,
-            file: config::parse(text).unwrap(),
-        };
         let ctx = Ctx::new("/p".into(), Some("/home/me".into()), None, false);
-        config::merge(&ctx, vec![layer])
+        config::from_texts(&ctx, "/p", &[("/p", "config.toml", text)])
     }
 
     /// The built-in rules, and `mine/slow`, a pattern that backtracks too
@@ -226,12 +224,12 @@ mod tests {
     fn check(config: &Config, settings: &RunSettings, source: &str) -> Result<Checked> {
         let rules = rules();
         let policy = Policy::try_new(config, &rules, Ignores::default())?;
-        Checker::new(&rules, &policy, settings).check(
-            "doc.md".into(),
+        Checker::new(&rules, &policy, settings).check(Source::new(
+            "doc.md",
             Some("/p/doc.md".into()),
             Format::Markdown,
-            source.into(),
-        )
+            source,
+        ))
     }
 
     #[test]
