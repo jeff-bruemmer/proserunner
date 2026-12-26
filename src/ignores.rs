@@ -216,10 +216,12 @@ pub fn stale<'a>(ctx: &Ctx, scope: &ListScope, list: &'a IgnoreFile) -> Vec<&'a 
 
 /// Whether an entry's file no longer exists. A relative `file` in the
 /// global list never is: it's relative to wherever a run is, so it may be
-/// there from another directory.
+/// there from another directory. Nor is a `~/` one when there's no home
+/// directory to look in.
 pub fn is_stale(ctx: &Ctx, scope: &ListScope, entry: &Entry) -> bool {
-    let absolute = entry.file.starts_with("~/") || Path::new(&entry.file).is_absolute();
-    if *scope == ListScope::Global && !absolute {
+    let in_home = entry.file.starts_with("~/");
+    let absolute = in_home || Path::new(&entry.file).is_absolute();
+    if (*scope == ListScope::Global && !absolute) || (in_home && ctx.home.is_none()) {
         return false;
     }
     !resolve(ctx, scope, &entry.file).exists()
@@ -551,6 +553,18 @@ mod tests {
     fn keys_ignore_case_spacing_and_how_hidden_text_is_shown() {
         assert_eq!(key("Due to\n the  FACT"), "due to the fact");
         assert_eq!(key("See \u{1A} for"), key("See … for"));
+    }
+
+    #[test]
+    fn home_entries_arent_stale_without_a_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = entry("~/gone.md", "utilize");
+        let mut ctx = ctx(dir.path());
+        assert!(is_stale(&ctx, &ListScope::Global, &gone));
+        ctx.home = None;
+        let project = ListScope::Project(dir.path().join("work"));
+        assert!(!is_stale(&ctx, &ListScope::Global, &gone));
+        assert!(!is_stale(&ctx, &project, &gone));
     }
 
     #[test]

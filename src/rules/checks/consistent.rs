@@ -2,7 +2,9 @@
 //! as long as a document keeps to one. The first a document uses wins,
 //! and each other spelling in its group is reported.
 
-use super::{Check, Description, Doc, Found, FoundIn, Spec, Want};
+use std::cmp::Reverse;
+
+use super::{Candidate, Check, Description, Doc, Found, FoundIn, Spec, Want};
 use crate::prose;
 use crate::rules::expand;
 use crate::rules::rule_file::Case;
@@ -117,10 +119,7 @@ impl Consistent {
     /// another form after it is reported, suggesting the winner's.
     pub(super) fn document(&self, doc: &Doc<'_>, out: &mut Vec<FoundIn>) {
         let mut first: Vec<Option<usize>> = vec![None; self.groups.len()];
-        for c in doc.candidates {
-            let Some(&(g, f, k)) = self.tags.get(c.tag as usize) else {
-                continue;
-            };
+        for (c, (g, f, k)) in self.longest(doc.candidates) {
             match first[g] {
                 None => first[g] = Some(f),
                 Some(winner) if winner != f => out.push(FoundIn {
@@ -133,6 +132,31 @@ impl Consistent {
                 Some(_) => {}
             }
         }
+    }
+
+    /// Each candidate with its tag, less those that overlap another of
+    /// their group: as with `words`, the first wins, then the longest, so
+    /// "Actions" isn't found in "GitHub Actions".
+    fn longest<'doc>(
+        &self,
+        candidates: &'doc [Candidate<'doc>],
+    ) -> Vec<(&'doc Candidate<'doc>, (usize, usize, usize))> {
+        let mut found: Vec<_> = candidates
+            .iter()
+            .filter_map(|c| self.tags.get(c.tag as usize).map(|&tag| (c, tag)))
+            .collect();
+        found.sort_by_key(|(c, _)| (c.at, Reverse(c.range.end)));
+        // Where each group's last match ends: its block, and the offset there.
+        let mut last: Vec<Option<(u32, usize)>> = vec![None; self.groups.len()];
+        found.retain(|&(c, (g, ..))| {
+            let overlaps =
+                last[g].is_some_and(|(block, end)| block == c.block && c.range.start < end);
+            if !overlaps {
+                last[g] = Some((c.block, c.range.end));
+            }
+            !overlaps
+        });
+        found
     }
 
     pub(super) fn describe(&self) -> Description {
@@ -188,6 +212,24 @@ mod tests {
             ]
         );
         assert!(found(RULE, "An advisor and an advisor.").is_empty());
+    }
+
+    #[test]
+    fn a_form_inside_a_longer_one_isnt_a_rival() {
+        for forms in [
+            r#""GitHub Actions", "Actions""#,
+            r#""Actions", "GitHub Actions""#,
+        ] {
+            let rule = format!("schema = 1\nconsistent = [[{forms}]]");
+            assert!(found(&rule, "We use GitHub Actions. GitHub Actions is fine.").is_empty());
+            assert_eq!(
+                found(&rule, "We use GitHub Actions. Actions is fine."),
+                [("Actions".into(), vec!["GitHub Actions".into()])]
+            );
+        }
+        // Forms that start together.
+        let rule = "schema = 1\nconsistent = [[\"web\", \"web site\"]]";
+        assert!(found(rule, "A web site, then a web site.").is_empty());
     }
 
     #[test]

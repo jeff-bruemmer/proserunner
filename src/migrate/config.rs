@@ -322,10 +322,6 @@ fn plan_project(ctx: &Ctx, root: &Path, plan: &mut Plan) -> Result<()> {
     };
     settings.inherit =
         keyword("ignore-mode") != Some("replace") && keyword("config-mode") != Some("project-only");
-    plan.write(
-        dir.join(config::FILE),
-        render_config("config.edn", &settings),
-    );
 
     let (accept, issues) =
         ignores_of(&data, &plan.names).map_err(|m| invalid(ctx, &edn_config, &m))?;
@@ -335,6 +331,12 @@ fn plan_project(ctx: &Ctx, root: &Path, plan: &mut Plan) -> Result<()> {
             render_ignores("config.edn", &accept, &issues),
         );
     }
+    // Last, because a project with a `config.toml` counts as converted: a
+    // run that stops before it leaves the rest for the next to finish.
+    plan.write(
+        dir.join(config::FILE),
+        render_config("config.edn", &settings),
+    );
     plan.replace(edn_config);
     Ok(())
 }
@@ -665,6 +667,27 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(i.issue, [entry]);
+    }
+
+    #[test]
+    fn a_projects_config_is_written_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let settings = root.join(PROJECT_DIR);
+        fs::create_dir_all(&settings).unwrap();
+        fs::write(
+            settings.join("config.edn"),
+            r#"{:checks ["default"] :ignore #{"synergy"}}"#,
+        )
+        .unwrap();
+        let ctx = Ctx::new(root.to_path_buf(), None, None, false);
+        let mut plan = Plan::default();
+        plan_project(&ctx, root, &mut plan).unwrap();
+        let written: Vec<_> = plan.writes.iter().map(|(path, _)| path.clone()).collect();
+        assert_eq!(
+            written,
+            [settings.join(ignores::FILE), settings.join(config::FILE)]
+        );
     }
 
     #[test]
