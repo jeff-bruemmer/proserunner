@@ -43,17 +43,13 @@ fn collect(text: &str, out: &mut Vec<Range<usize>>) {
             }
             _ => None,
         };
-        let single = matches!(c, '\'' | '\u{2018}');
 
         if let Some(close) = close
             && let Some(j) = closers.next(close, i + 1)
         {
-            let after = chars.get(j + 1).map(|&(_, x)| x);
-            if !single || delimits(after) {
-                out.push(start..end_of(j));
-                i = j + 1;
-                continue;
-            }
+            out.push(start..end_of(j));
+            i = j + 1;
+            continue;
         }
         i += 1;
     }
@@ -82,8 +78,13 @@ impl Closers<'_> {
         let chars = self.chars;
         let char_at = |j: Option<usize>| j.and_then(|j| chars.get(j)).map(|&(_, c)| c);
         let found = (from..chars.len()).find(|&j| {
+            let (before, after) = (char_at(j.checked_sub(1)), char_at(Some(j + 1)));
             chars[j].1 == close
-                && (close != '"' || closes(char_at(j.checked_sub(1)), char_at(Some(j + 1))))
+                && match close {
+                    '"' => closes(before, after),
+                    '\'' | '\u{2019}' => delimits(after),
+                    _ => true,
+                }
         });
         match last {
             Some(k) => self.found[k] = (close, from, found),
@@ -150,6 +151,19 @@ mod tests {
             ["'hello there'", "'bye'"]
         );
         assert_eq!(quoted("A ‘curly’ one."), ["‘curly’"]);
+    }
+
+    #[test]
+    fn apostrophes_dont_close_single_quotes() {
+        assert_eq!(
+            quoted("She said 'it's a thing' loudly."),
+            ["'it's a thing'"]
+        );
+        assert_eq!(
+            quoted("She said ‘it’s a thing’ loudly."),
+            ["‘it’s a thing’"]
+        );
+        assert_eq!(quoted("She said 'it's a thing."), Vec::<&str>::new());
     }
 
     #[test]

@@ -88,12 +88,14 @@ struct Scanner<'src, 'a> {
 }
 
 impl<'a> Scanner<'_, 'a> {
-    /// Markup that makes blocks of its own: each paragraph in it is a
-    /// block of `kind`.
-    fn flow(&mut self, markup: &LinkedNode<'a>, kind: Scope, level: Option<u8>) {
-        self.close();
-        self.current = Some(ViewBuilder::new(kind, level));
-        self.items(markup, kind, level);
+    /// Content that makes blocks of its own, markup or a call: each
+    /// paragraph in it is a block of `kind`.
+    fn flow(&mut self, content: &LinkedNode<'a>, kind: Scope, level: Option<u8>) {
+        self.resume(kind, level);
+        match content.kind() {
+            K::FuncCall => self.func_call(content, kind, level),
+            _ => self.items(content, kind, level),
+        }
         self.close();
     }
 
@@ -171,10 +173,7 @@ impl<'a> Scanner<'_, 'a> {
         let Some(args) = child(node, K::Args) else {
             return;
         };
-        let content: Vec<LinkedNode<'a>> = args
-            .children()
-            .filter(|c| matches!(c.kind(), K::ContentBlock | K::FuncCall))
-            .collect();
+        let content: Vec<LinkedNode<'a>> = args.children().filter(is_content).collect();
         let named = |key: &str| {
             args.children()
                 .filter(|c| c.kind() == K::Named)
@@ -207,10 +206,7 @@ impl<'a> Scanner<'_, 'a> {
             }
             Call::Cells(cells) => {
                 for c in &content {
-                    match c.kind() {
-                        K::FuncCall => self.func_call(c, cells, None),
-                        _ => self.flow(c, cells, None),
-                    }
+                    self.flow(c, cells, None);
                 }
                 self.resume(kind, level);
             }
@@ -237,12 +233,9 @@ impl<'a> Scanner<'_, 'a> {
             }
             Call::Figure => {
                 for c in &content {
-                    match c.kind() {
-                        K::FuncCall => self.func_call(c, Scope::Paragraph, None),
-                        _ => self.flow(c, Scope::Paragraph, None),
-                    }
+                    self.flow(c, Scope::Paragraph, None);
                 }
-                if let Some(caption) = named("caption").filter(|c| c.kind() == K::ContentBlock) {
+                if let Some(caption) = named("caption").filter(is_content) {
                     self.flow(&caption, Scope::Paragraph, None);
                 }
                 self.resume(kind, level);
@@ -319,6 +312,11 @@ impl<'a> Scanner<'_, 'a> {
             self.flow(&note, Scope::Paragraph, None);
         }
     }
+}
+
+/// Whether an argument can hold prose: `[…]`, or a call.
+fn is_content(argument: &LinkedNode<'_>) -> bool {
+    matches!(argument.kind(), K::ContentBlock | K::FuncCall)
 }
 
 /// `node`'s first child of `kind`.
@@ -413,6 +411,45 @@ mod tests {
                 (Scope::Blockquote, "Quoted text.".into()),
                 (Scope::Paragraph, "She said “obviously” no.".into()),
             ]
+        );
+    }
+
+    #[test]
+    fn calls_in_arguments_are_prose() {
+        let one = |src: &str, scope: Scope, text: &str| {
+            assert_eq!(kinds(src), [(scope, text.to_owned())], "{src}");
+        };
+        one(
+            "#align(center, text(size: 2em)[Some text.])",
+            Scope::Paragraph,
+            "Some text.",
+        );
+        one(
+            "#align(center, block(emph[Some text.]))",
+            Scope::Paragraph,
+            "Some text.",
+        );
+        one(
+            "#quote(block: true, emph[Some text.])",
+            Scope::Blockquote,
+            "Some text.",
+        );
+        one(
+            "#figure(image(\"a.png\"), caption: text(red)[A caption.])",
+            Scope::Paragraph,
+            "A caption.",
+        );
+        assert_eq!(
+            prose("Main#footnote(text(red)[The note.]) text."),
+            ["Main# text.", "The note."]
+        );
+    }
+
+    #[test]
+    fn calls_that_make_blocks_dont_join_their_neighbors() {
+        assert_eq!(
+            prose("Before #table(table.cell[One], table.cell[Two]) after."),
+            ["Before", "One", "Two", "after."]
         );
     }
 
