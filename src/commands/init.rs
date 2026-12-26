@@ -1,14 +1,13 @@
 //! `init`: a project's config and rules directory.
 
-use std::fs;
-
 use proserunner::config;
-use proserunner::ctx::{Ctx, ListScope, PROJECT_DIR};
-use proserunner::fsutil;
-use proserunner::migrate;
+use proserunner::ctx::{Ctx, ListScope};
 use proserunner::{Error, Result};
 
 use super::{EXIT_OK, console};
+
+/// Where a project's own rules go, in its settings directory.
+const RULES_DIR: &str = "rules";
 
 const PROJECT_CONFIG: &str = r#"# proserunner project config. Paths are relative to the project root.
 # 'proserunner config' shows the merged config and where each value
@@ -32,18 +31,9 @@ pub(crate) fn init(ctx: &Ctx) -> Result<u8> {
                 .into(),
         ));
     }
-    let dir = ctx.cwd.join(PROJECT_DIR);
-    let path = dir.join(config::FILE);
-    if path.exists() {
-        return Err(Error::Usage(format!(
-            "{} already exists",
-            ctx.display(&path)
-        )));
-    }
-    migrate::config::require_converted(ctx, &ListScope::Project(ctx.cwd.clone()))?;
-    let rules_dir = dir.join("rules");
-    fs::create_dir_all(&rules_dir).map_err(|e| Error::io(&rules_dir, e))?;
-    fsutil::write_atomic(&path, PROJECT_CONFIG)?;
+    let project = ListScope::Project(ctx.cwd.clone());
+    let path = config::edit::create(ctx, &project, &[RULES_DIR], PROJECT_CONFIG)?;
+    let rules_dir = project.dir(ctx)?.join(RULES_DIR);
     console::status(
         ctx,
         &format!(

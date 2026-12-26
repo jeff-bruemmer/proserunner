@@ -102,53 +102,71 @@ fn cell(text: &str, width: usize, style: Style) -> Cell<'_> {
 /// Writes `report`, then the issues it hid, if it kept them, without
 /// numbers and with why; `styled` adds ANSI styles.
 pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, styled: bool) -> io::Result<()> {
-    rows(out, &report.issues, styled)?;
+    rows(out, report, &report.issues, styled)?;
     if !report.suppressed.is_empty() {
         let style = if styled { BOLD } else { Style::new() };
         let heading = "Hidden by config, ignore lists and inline control:";
         writeln!(out)?;
         writeln!(out, "{}", cell(heading, 0, style))?;
-        rows(out, &report.suppressed, styled)?;
+        rows(out, report, &report.suppressed, styled)?;
     }
     Ok(())
 }
 
-/// One row per issue, under a line for each file. A hidden issue's row
-/// has no number, and ends with why it's hidden.
-fn rows(out: &mut dyn Write, issues: &[Reported<'_>], styled: bool) -> io::Result<()> {
+/// One row for each of `issues`, which are some of `report`'s, under a
+/// line for each file. A hidden issue's row has no number, and ends with
+/// why it's hidden.
+fn rows<'report>(
+    out: &mut dyn Write,
+    report: &Report<'report>,
+    issues: &[Reported<'report>],
+    styled: bool,
+) -> io::Result<()> {
     let w = widths(issues);
     let style = |s: Style| if styled { s } else { Style::new() };
-    let mut file: Option<&str> = None;
 
-    for i in issues {
-        if file != Some(i.file) {
-            writeln!(out)?;
-            writeln!(out, "{}", cell(i.file, 0, style(BOLD)))?;
-            file = Some(i.file);
+    for (doc, issues) in report.by_file(issues) {
+        if issues.is_empty() {
+            continue;
         }
-        if i.hidden.is_none() {
-            let number = format!("[{}]", i.number);
-            write!(out, "{}{GAP}", cell(&number, w.number, Style::new()))?;
+        writeln!(out)?;
+        writeln!(out, "{}", cell(&doc.source.display, 0, style(BOLD)))?;
+        for i in issues {
+            row(out, &w, i, style)?;
         }
-        // Right-justify lines and left-justify columns so the colons line up.
-        let position = format!("{:>width$}:{}", i.line, i.column, width = w.line);
-        write!(
+    }
+    Ok(())
+}
+
+/// One issue's row, in columns `w` wide.
+fn row(
+    out: &mut dyn Write,
+    w: &Widths,
+    i: &Reported<'_>,
+    style: impl Fn(Style) -> Style,
+) -> io::Result<()> {
+    if i.hidden.is_none() {
+        let number = format!("[{}]", i.number);
+        write!(out, "{}{GAP}", cell(&number, w.number, Style::new()))?;
+    }
+    // Right-justify lines and left-justify columns so the colons line up.
+    let position = format!("{:>width$}:{}", i.line, i.column, width = w.line);
+    write!(
+        out,
+        "{}{GAP}{}{GAP}{} -> {}{GAP}",
+        cell(&position, w.line + 1 + w.column, style(DIM)),
+        cell(i.level.as_str(), w.level, style(level_style(i.level))),
+        cell(&specimen(&i.shown()), w.specimen, style(BOLD)),
+        cell(&i.message, w.message, Style::new()),
+    )?;
+    match &i.hidden {
+        None => writeln!(out, "{}", cell(&i.rule.id, 0, style(DIM)))?,
+        Some(hidden) => writeln!(
             out,
-            "{}{GAP}{}{GAP}{} -> {}{GAP}",
-            cell(&position, w.line + 1 + w.column, style(DIM)),
-            cell(i.level.as_str(), w.level, style(level_style(i.level))),
-            cell(&specimen(&i.shown()), w.specimen, style(BOLD)),
-            cell(&i.message, w.message, Style::new()),
-        )?;
-        match &i.hidden {
-            None => writeln!(out, "{}", cell(&i.rule.id, 0, style(DIM)))?,
-            Some(hidden) => writeln!(
-                out,
-                "{}{GAP}{}",
-                cell(&i.rule.id, w.rule, style(DIM)),
-                hidden.reason
-            )?,
-        }
+            "{}{GAP}{}",
+            cell(&i.rule.id, w.rule, style(DIM)),
+            hidden.reason
+        )?,
     }
     Ok(())
 }

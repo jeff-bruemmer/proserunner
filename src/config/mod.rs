@@ -21,16 +21,15 @@
 //! Every value remembers the file it came from, for `proserunner config`.
 
 pub mod edit;
+mod paths;
 pub mod render;
 
-#[cfg(test)]
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt::{self, Formatter};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use regex::Regex;
 #[cfg(test)]
 use schemars::{JsonSchema, Schema, SchemaGenerator};
@@ -38,7 +37,7 @@ use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 
-use crate::ctx::{self, Ctx, ListScope, PROJECT_DIR};
+use crate::ctx::{Ctx, ListScope, PROJECT_DIR};
 use crate::english;
 use crate::error::{Error, Result};
 use crate::format::Output;
@@ -47,6 +46,8 @@ use crate::rules::{self, DEFAULT_SOURCE, Level};
 use crate::scan::{self, Format};
 use crate::settings::{self, Problems};
 use crate::typo;
+
+pub use paths::Paths;
 
 /// The only config format this version reads.
 pub const SCHEMA: u32 = 1;
@@ -394,60 +395,6 @@ impl RuleDir {
     }
 }
 
-/// Path patterns as written, and compiled (each against its own layer's
-/// base) to match absolute paths.
-#[derive(Debug, Clone, Default)]
-pub struct Paths {
-    written: Vec<Sourced<String>>,
-    globs: Vec<Glob>,
-    /// Per glob: for a pattern without a `/`, the directory it matches
-    /// below. Its glob is relative, and matches the part of a path that
-    /// [`ctx::below`] gives.
-    below: Vec<Option<PathBuf>>,
-    set: GlobSet,
-}
-
-impl Paths {
-    /// The patterns as written, with where each was.
-    pub fn written(&self) -> &[Sourced<String>] {
-        &self.written
-    }
-
-    /// True when there are no patterns.
-    pub fn is_empty(&self) -> bool {
-        self.globs.is_empty()
-    }
-
-    /// Whether a pattern matches `path` (absolute).
-    pub fn is_match(&self, path: &Path) -> bool {
-        if self.is_empty() {
-            return false;
-        }
-        let hit = |candidate: &Path, root: Option<&Path>| {
-            self.set
-                .matches(candidate)
-                .into_iter()
-                .any(|i| self.below.get(i).and_then(Option::as_deref) == root)
-        };
-        if hit(path, None) {
-            return true;
-        }
-        let mut roots: Vec<&Path> = self.below.iter().flatten().map(PathBuf::as_path).collect();
-        roots.dedup();
-        roots
-            .into_iter()
-            .any(|root| hit(ctx::below(path, root), Some(root)))
-    }
-
-    fn extend(&mut self, more: Paths) -> Result<(), String> {
-        self.written.extend(more.written);
-        self.globs.extend(more.globs);
-        self.below.extend(more.below);
-        self.set = build_set(&self.globs)?;
-        Ok(())
-    }
-}
-
 /// A rule's `[rule."…"]` tables, merged.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -493,6 +440,12 @@ pub struct Inherited {
 }
 
 impl Inherited {
+    /// Every list applies: nothing says `inherit = false`.
+    const ALL: Inherited = Inherited {
+        global: true,
+        project: true,
+    };
+
     /// Whether `scope`'s ignore list applies.
     pub fn includes(self, scope: &ListScope) -> bool {
         match scope {
@@ -526,7 +479,7 @@ pub struct Config {
     /// Whether code blocks are checked.
     pub code_blocks: Sourced<bool>,
     /// The front matter keys whose strings are checked.
-    pub front_matter: Sourced<Vec<String>>,
+    pub front_matter: Sourced<Vec<Cow<'static, str>>>,
     /// How issues are printed when `--output` doesn't say.
     pub output: Sourced<Output>,
     /// In order: a later row wins.
@@ -570,10 +523,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             files: Vec::new(),
-            inherited: Inherited {
-                global: true,
-                project: true,
-            },
+            inherited: Inherited::ALL,
             rules: Sourced::built_in(vec![RuleDir::Builtin]),
             fail_on: Sourced::built_in(Level::Warning),
             accept: Vec::new(),
@@ -581,9 +531,7 @@ impl Default for Config {
             exclude: Paths::default(),
             quoted_text: Sourced::built_in(false),
             code_blocks: Sourced::built_in(false),
-            front_matter: Sourced::built_in(
-                scan::FRONT_MATTER.iter().map(|k| (*k).to_owned()).collect(),
-            ),
+            front_matter: Sourced::built_in(scan::FRONT_MATTER.to_vec()),
             output: Sourced::built_in(Output::default()),
             formats: Vec::new(),
             rule: BTreeMap::new(),
@@ -592,40 +540,21 @@ impl Default for Config {
     }
 }
 
-/// Which config a layer is, which decides what `inherit = false` drops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum LayerKind {
-    /// The user config, in the config directory.
-    User,
-    /// The project config, in `.proserunner/`.
-    Project,
-    /// `--config FILE`.
-    Explicit,
-    /// A config another one names in `extends`.
-    Extended,
-}
-
 /// One config file, read.
 #[derive(Debug)]
-#[non_exhaustive]
-pub struct Layer {
-    /// Which config it is.
-    pub kind: LayerKind,
+struct Layer {
+    /// Whether another config names it in `extends`.
+    extended: bool,
     /// Relative paths in the file resolve against this.
-    pub base: PathBuf,
-    /// Where its path patterns without a `/` match: at any depth below
-    /// this directory, the project root, or below the working directory
-    /// when `None`.
-    pub within: Option<PathBuf>,
+    base: PathBuf,
     /// How its path is shown.
-    pub origin: String,
+    origin: String,
     /// Which config named on its own (the user's, the project's or
     /// `--config`) this one is, or extends, counting from 0. `rules` add
     /// up within a group, and a later group's replace an earlier one's.
-    pub group: usize,
+    group: usize,
     /// What it says.
-    pub file: ConfigFile,
+    file: ConfigFile,
 }
 
 /// Reads and merges every layer that applies: the user config, the
@@ -638,39 +567,43 @@ pub fn load(ctx: &Ctx, project: Option<&Path>, explicit: Option<&Path>) -> Resul
     // project that left it out.
     let mut read = Reading {
         ctx,
-        within: project,
         layers: Vec::new(),
         chain: Vec::new(),
     };
-    let mut inherits = true;
+    let mut inherited = Inherited::ALL;
     if let Some(given) = explicit {
         let path = ctx.absolute(given);
         if !path.is_file() {
             return Err(Error::NotFound(given.to_path_buf()));
         }
         let base = path.parent().unwrap_or(Path::new("/")).to_path_buf();
-        inherits = read.named(LayerKind::Explicit, &path, &base)?;
+        let inherits = read.named(&path, &base)?;
+        inherited = Inherited {
+            global: inherits,
+            project: inherits,
+        };
     }
-    if let Some(root) = project.filter(|_| inherits) {
+    if let Some(root) = project.filter(|_| inherited.project) {
         let path = root.join(PROJECT_DIR).join(FILE);
         if path.is_file() {
-            inherits = read.named(LayerKind::Project, &path, root)?;
+            inherited.global = read.named(&path, root)?;
         }
     }
-    if let Some(dir) = ctx.config_dir.as_deref().filter(|_| inherits) {
+    if let Some(dir) = ctx.config_dir.as_deref().filter(|_| inherited.global) {
         let path = dir.join(FILE);
         if path.is_file() {
-            read.named(LayerKind::User, &path, dir)?;
+            read.named(&path, dir)?;
         }
     }
-    merge(ctx, read.lowest_first())
+    let mut config = merge(ctx, project.unwrap_or(&ctx.cwd), read.lowest_first())?;
+    config.inherited = inherited;
+    Ok(config)
 }
 
 /// The layers `load` has read, highest first, each with its file's
 /// canonical path.
 struct Reading<'a> {
     ctx: &'a Ctx,
-    within: Option<&'a Path>,
     layers: Vec<(Layer, PathBuf)>,
     /// The configs whose `extends` are being read, to catch a cycle.
     chain: Vec<PathBuf>,
@@ -679,20 +612,20 @@ struct Reading<'a> {
 impl Reading<'_> {
     /// Reads a config named on its own, and what it extends; returns
     /// whether the layers below it apply (no `inherit = false`).
-    fn named(&mut self, kind: LayerKind, path: &Path, base: &Path) -> Result<bool> {
+    fn named(&mut self, path: &Path, base: &Path) -> Result<bool> {
         let first = self.layers.len();
-        self.layer(kind, path, base)?;
+        self.layer(/*extended=*/ false, path, base)?;
         Ok(self.layers[first].0.file.inherit != Some(false))
     }
 
     /// Reads the config at `path`, then the configs it extends, the last
     /// first, so each lands below the one before it.
-    fn layer(&mut self, kind: LayerKind, path: &Path, base: &Path) -> Result<()> {
+    fn layer(&mut self, extended: bool, path: &Path, base: &Path) -> Result<()> {
         let ctx = self.ctx;
         let origin = ctx.display(path);
         let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
         let file = parse(&text).map_err(|m| Error::config(&origin, m))?;
-        if kind == LayerKind::Extended && file.inherit.is_some() {
+        if extended && file.inherit.is_some() {
             return Err(Error::config(
                 &origin,
                 "`inherit` can't be in a config another extends: it decides which layers apply, so it goes in the config that names this one",
@@ -701,20 +634,16 @@ impl Reading<'_> {
         let extends: Vec<PathBuf> = file.extends.iter().map(|p| ctx.resolve(base, p)).collect();
         // An extended config is in the group of the config named on its
         // own that it's below.
-        let group = match kind {
-            LayerKind::Extended => self.layers.last().map_or(0, |(l, _)| l.group),
-            _ => self
-                .layers
-                .iter()
-                .filter(|(l, _)| l.kind != LayerKind::Extended)
-                .count(),
+        let group = if extended {
+            self.layers.last().map_or(0, |(l, _)| l.group)
+        } else {
+            self.layers.iter().filter(|(l, _)| !l.extended).count()
         };
         let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         self.layers.push((
             Layer {
-                kind,
+                extended,
                 base: base.to_path_buf(),
-                within: self.within.map(Path::to_path_buf),
                 origin: origin.clone(),
                 group,
                 file,
@@ -740,7 +669,7 @@ impl Reading<'_> {
                 ));
             }
             let dir = target.parent().unwrap_or(Path::new("/")).to_path_buf();
-            self.layer(LayerKind::Extended, target, &dir)?;
+            self.layer(/*extended=*/ true, target, &dir)?;
         }
         self.chain.pop();
         Ok(())
@@ -754,7 +683,7 @@ impl Reading<'_> {
         let mut seen: Vec<(usize, PathBuf)> = Vec::new();
         let mut out = Vec::new();
         for (layer, canonical) in self.layers.into_iter().rev() {
-            if layer.kind == LayerKind::Extended {
+            if layer.extended {
                 let place = (layer.group, canonical);
                 if seen.contains(&place) {
                     continue;
@@ -767,49 +696,43 @@ impl Reading<'_> {
     }
 }
 
-/// Merges layers, lowest first, over the built-in defaults. The error
-/// names every mistake in every layer. A config named on its own with
-/// `inherit = false` drops the layers below it, but not the configs it
-/// extends: its group starts afresh, below them.
-pub fn merge(ctx: &Ctx, layers: Vec<Layer>) -> Result<Config> {
-    // The groups whose config named on its own says `inherit = false`,
-    // with that config's kind.
-    let afresh: HashMap<usize, LayerKind> = layers
-        .iter()
-        .filter(|l| l.kind != LayerKind::Extended && l.file.inherit == Some(false))
-        .map(|l| (l.group, l.kind))
-        .collect();
+/// Merges layers, lowest first, over the built-in defaults. Path patterns
+/// that match at any depth do so below `within`. The error names every
+/// mistake in every layer.
+fn merge(ctx: &Ctx, within: &Path, layers: Vec<Layer>) -> Result<Config> {
     let mut config = Config::default();
     let mut errors = Vec::new();
-    let mut group = None;
     // The group of the layer that last set `rules`.
     let mut rules_group = None;
     for layer in layers {
-        let starts_group = group != Some(layer.group);
-        group = Some(layer.group);
-        if let Some(&kind) = afresh.get(&layer.group).filter(|_| starts_group) {
-            let mut inherited = config.inherited;
-            match kind {
-                LayerKind::User | LayerKind::Extended => {}
-                LayerKind::Project => inherited.global = false,
-                LayerKind::Explicit => {
-                    inherited.global = false;
-                    inherited.project = false;
-                }
-            }
-            config = Config {
-                inherited,
-                ..Config::default()
-            };
-            rules_group = None;
-        }
         let origin = layer.origin.clone();
-        for problem in apply(ctx, &mut config, &mut rules_group, layer) {
+        for problem in apply(ctx, within, &mut config, &mut rules_group, layer) {
             errors.push(Error::config(&origin, problem));
         }
     }
     Error::all(errors)?;
     Ok(config)
+}
+
+/// Config from `texts`, each a base directory, how its file is shown and
+/// what it says, lowest first, as `load` reads them in a project at the
+/// working directory.
+#[cfg(test)]
+pub(crate) fn from_texts(ctx: &Ctx, texts: &[(&str, &str, &str)]) -> Result<Config> {
+    let layers = texts
+        .iter()
+        .enumerate()
+        .map(|(group, &(base, origin, text))| {
+            Ok(Layer {
+                extended: false,
+                base: base.into(),
+                origin: origin.into(),
+                group,
+                file: parse(text).map_err(|m| Error::config(origin, m))?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    merge(ctx, &ctx.cwd, layers)
 }
 
 /// Applies `layer` over `config`, leaving out each value with a mistake,
@@ -819,77 +742,103 @@ pub fn merge(ctx: &Ctx, layers: Vec<Layer>) -> Result<Config> {
 /// list that only collects is there already, and isn't added again.
 fn apply(
     ctx: &Ctx,
+    within: &Path,
     config: &mut Config,
     rules_group: &mut Option<usize>,
     layer: Layer,
 ) -> Vec<String> {
-    let origin = layer.origin.as_str();
+    // Named in full, here and in the tables below, so a key added to the
+    // file's types doesn't compile until it's merged.
+    let Layer {
+        extended: _,
+        base,
+        origin,
+        group,
+        file,
+    } = layer;
+    let ConfigFile {
+        schema: _,
+        // `load` decides which layers there are.
+        inherit: _,
+        extends: _,
+        rules,
+        fail_on,
+        accept,
+        mask,
+        check,
+        formats,
+        rule,
+        overrides,
+    } = file;
+    let CheckTable {
+        exclude,
+        quoted_text,
+        code_blocks,
+        front_matter,
+        output,
+    } = check;
+    let origin = origin.as_str();
     let mut problems = Problems::default();
-    let f = layer.file;
     if !config.files.iter().any(|file| file == origin) {
         config.files.push(origin.to_owned());
     }
 
-    if let Some(specs) = f.rules {
-        let dirs: Result<Vec<RuleDir>, String> = specs
-            .iter()
-            .map(|s| rule_dir(ctx, &layer.base, s))
-            .collect();
+    if let Some(specs) = rules {
+        let dirs: Result<Vec<RuleDir>, String> =
+            specs.iter().map(|s| rule_dir(ctx, &base, s)).collect();
         if let Some(dirs) = problems.keep(dirs) {
-            config.rules = if *rules_group == Some(layer.group) {
+            config.rules = if *rules_group == Some(group) {
                 let mut added = config.rules.value.clone();
                 added.extend(dirs.into_iter().filter(|d| !config.rules.value.contains(d)));
                 Sourced::new(added, &format!("{}, {origin}", config.rules.origin))
             } else {
                 Sourced::new(dirs, origin)
             };
-            *rules_group = Some(layer.group);
+            *rules_group = Some(group);
         }
     }
-    if let Some(level) = f.fail_on {
+    if let Some(level) = fail_on {
         config.fail_on = Sourced::new(level, origin);
     }
-    if let Some(accept) = problems.keep(accepted(&f.accept)) {
+    if let Some(accept) = problems.keep(accepted(&accept)) {
         for a in accept {
             add_new(&mut config.accept, a, origin);
         }
     }
-    for m in f.mask {
+    for m in mask {
         let valid = Regex::new(&m).map_err(|e| format!("invalid mask `{m}`: {e}"));
         if problems.keep(valid).is_some() {
             add_new(&mut config.mask, m, origin);
         }
     }
-    let exclude: Vec<Sourced<String>> = f
-        .check
-        .exclude
+    let exclude: Vec<Sourced<String>> = exclude
         .into_iter()
         .filter(|p| !has(config.exclude.written(), p, origin))
         .map(|p| Sourced::new(p, origin))
         .collect();
-    if let Some(exclude) = problems.keep(paths(ctx, &layer.base, layer.within.as_deref(), exclude))
-    {
+    if let Some(exclude) = problems.keep(Paths::try_new(ctx, &base, within, exclude)) {
         problems.keep(config.exclude.extend(exclude));
     }
-    if let Some(v) = f.check.quoted_text {
+    if let Some(v) = quoted_text {
         config.quoted_text = Sourced::new(v, origin);
     }
-    if let Some(v) = f.check.code_blocks {
+    if let Some(v) = code_blocks {
         config.code_blocks = Sourced::new(v, origin);
     }
-    if let Some(keys) = f.check.front_matter {
+    if let Some(keys) = front_matter {
         let mistakes: Vec<String> = keys
             .iter()
             .filter_map(|k| front_matter_key(k).err())
             .collect();
         if mistakes.is_empty() {
+            let keys = keys.into_iter().map(Cow::Owned).collect();
             config.front_matter = Sourced::new(keys, origin);
         }
         for m in mistakes {
             problems.add(m);
         }
     }
-    if let Some(v) = f.check.output {
+    if let Some(v) = output {
         config.output = Sourced::new(v, origin);
     }
     // Rows and overrides apply in order, the last that matches winning, so
@@ -897,31 +846,33 @@ fn apply(
     for FormatPattern {
         pattern,
         format: name,
-    } in f.formats
+    } in formats
     {
         let format = Format::named(&name).ok_or_else(|| unknown_format(&pattern, &name));
         let written = vec![Sourced::new(pattern, origin)];
-        let paths = paths(ctx, &layer.base, layer.within.as_deref(), written);
+        let paths = Paths::try_new(ctx, &base, within, written);
         if let (Some(format), Some(paths)) = (problems.keep(format), problems.keep(paths)) {
             config.formats.push(FormatRow { paths, format });
         }
     }
-    merge_rules(&mut config.rule, f.rule, origin, &mut problems);
+    merge_rules(&mut config.rule, rule, origin, &mut problems);
 
-    for o in f.overrides {
-        if o.paths.is_empty() {
+    for o in overrides {
+        let OverrideTable {
+            paths,
+            accept,
+            rule: tables,
+        } = o;
+        if paths.is_empty() {
             problems.add("an [[overrides]] entry needs `paths`".into());
             continue;
         }
-        let written: Vec<Sourced<String>> = o
-            .paths
-            .into_iter()
-            .map(|p| Sourced::new(p, origin))
-            .collect();
+        let written: Vec<Sourced<String>> =
+            paths.into_iter().map(|p| Sourced::new(p, origin)).collect();
         let mut rule = BTreeMap::new();
-        merge_rules(&mut rule, o.rule, origin, &mut problems);
-        let paths = problems.keep(paths(ctx, &layer.base, layer.within.as_deref(), written));
-        let accept = problems.keep(accepted(&o.accept));
+        merge_rules(&mut rule, tables, origin, &mut problems);
+        let paths = problems.keep(Paths::try_new(ctx, &base, within, written));
+        let accept = problems.keep(accepted(&accept));
         if let (Some(paths), Some(accept)) = (paths, accept) {
             config.overrides.push(Override {
                 origin: origin.to_owned(),
@@ -950,11 +901,12 @@ fn merge_rules(
             ));
             continue;
         }
-        let Some(accept) = problems.keep(accepted(&table.accept)) else {
+        let RuleTable { level, accept } = table;
+        let Some(accept) = problems.keep(accepted(&accept)) else {
             continue;
         };
         let settings = into.entry(id).or_default();
-        if let Some(level) = table.level {
+        if let Some(level) = level {
             settings.level = Some(Sourced::new(level, origin));
         }
         for a in accept {
@@ -1063,112 +1015,13 @@ fn rule_dir(ctx: &Ctx, base: &Path, spec: &SourceSpec) -> Result<RuleDir, String
     })
 }
 
-fn paths(
-    ctx: &Ctx,
-    base: &Path,
-    within: Option<&Path>,
-    written: Vec<Sourced<String>>,
-) -> Result<Paths, String> {
-    let root = within.unwrap_or(&ctx.cwd);
-    let mut compiled = Vec::new();
-    let mut below = Vec::new();
-    for p in &written {
-        for (glob, relative) in globs(ctx, base, &p.value)? {
-            compiled.push(
-                GlobBuilder::new(&glob)
-                    .literal_separator(true)
-                    .build()
-                    .map_err(|e| format!("`{}`: {e}", p.value))?,
-            );
-            below.push(relative.then(|| root.to_path_buf()));
-        }
-    }
-    Ok(Paths {
-        set: build_set(&compiled)?,
-        written,
-        globs: compiled,
-        below,
-    })
-}
-
-fn build_set(globs: &[Glob]) -> Result<GlobSet, String> {
-    let mut builder = GlobSetBuilder::new();
-    for g in globs {
-        builder.add(g.clone());
-    }
-    builder.build().map_err(|e| e.to_string())
-}
-
-/// The globs a gitignore-style pattern stands for, each with whether it's
-/// relative. A pattern also matches everything under a directory it
-/// matches. One with a `/` is absolute. One without is relative: it
-/// matches at any depth below a root (see [`Paths::below`]), as a
-/// `.gitignore`'s patterns match only below its directory, never a
-/// directory a whole run is inside.
-fn globs(ctx: &Ctx, base: &Path, pattern: &str) -> Result<Vec<(String, bool)>, String> {
-    let p = pattern.trim();
-    if p.is_empty() {
-        return Err("path patterns can't be empty".into());
-    }
-    if p.starts_with('!') {
-        return Err(format!("`{p}`: negated patterns aren't supported"));
-    }
-    let (p, dir_only) = match p.strip_suffix('/') {
-        Some(stripped) => (stripped, true),
-        None => (p, false),
-    };
-    let escaped = |dir: &Path| {
-        let text = globset::escape(&dir.display().to_string());
-        text.trim_end_matches('/').to_owned()
-    };
-    let anchored = if let Some(rest) = p.strip_prefix("~/") {
-        let home = ctx
-            .home
-            .as_deref()
-            .ok_or_else(|| format!("`{pattern}`: `~/` needs HOME to be set"))?;
-        vec![(format!("{}/{rest}", escaped(home)), false)]
-    } else if p.contains('/') {
-        // Leading `../` climbs from the base, since matching compares
-        // paths with `..` already resolved.
-        let mut base = base.to_path_buf();
-        let mut rest = p.trim_start_matches("./").trim_start_matches('/');
-        while let Some(up) = rest.strip_prefix("../") {
-            base.pop();
-            rest = up;
-        }
-        vec![(format!("{}/{rest}", escaped(&base)), false)]
-    } else {
-        vec![(format!("**/{p}"), true)]
-    };
-    let mut out = Vec::new();
-    for (glob, relative) in anchored {
-        if !dir_only {
-            out.push((glob.clone(), relative));
-        }
-        out.push((format!("{glob}/**"), relative));
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ctx;
 
     fn ctx() -> Ctx {
         Ctx::new("/work/proj".into(), Some("/home/me".into()), None, false)
-    }
-
-    /// A layer as `load` reads it, in the project `/work/proj`, in a group
-    /// of its own.
-    fn layer(kind: LayerKind, base: &str, origin: &str, text: &str) -> Layer {
-        Layer {
-            kind,
-            base: base.into(),
-            within: Some("/work/proj".into()),
-            origin: origin.into(),
-            group: kind as usize,
-            file: parse(text).unwrap(),
-        }
     }
 
     #[test]
@@ -1193,8 +1046,7 @@ mod tests {
 
     #[test]
     fn layers_merge_in_order() {
-        let user = layer(
-            LayerKind::User,
+        let user = (
             "/home/me/.config/proserunner",
             "user.toml",
             r#"schema = 1
@@ -1208,8 +1060,7 @@ mod tests {
             accept = ["I think"]
             "#,
         );
-        let project = layer(
-            LayerKind::Project,
+        let project = (
             "/work/proj",
             "project.toml",
             r#"schema = 1
@@ -1220,7 +1071,7 @@ mod tests {
             level = "error"
             "#,
         );
-        let c = merge(&ctx(), vec![user, project]).unwrap();
+        let c = from_texts(&ctx(), &[user, project]).unwrap();
         assert_eq!(c.files, ["user.toml", "project.toml"]);
         assert_eq!(c.fail_on.value, Level::Error);
         assert_eq!(c.fail_on.origin, "user.toml");
@@ -1248,19 +1099,13 @@ mod tests {
 
     #[test]
     fn later_lists_replace_rules() {
-        let user = layer(
-            LayerKind::User,
-            "/u",
-            "u",
-            "schema = 1\nrules = [\"default\", \"mine\"]",
-        );
-        let project = layer(
-            LayerKind::Project,
+        let user = ("/u", "u", "schema = 1\nrules = [\"default\", \"mine\"]");
+        let project = (
             "/work/proj",
             "p",
             "schema = 1\nrules = [{ path = \".proserunner/rules\", prefix = \"project\" }]",
         );
-        let c = merge(&ctx(), vec![user, project]).unwrap();
+        let c = from_texts(&ctx(), &[user, project]).unwrap();
         assert_eq!(
             c.rules.value,
             [RuleDir::Dir {
@@ -1272,76 +1117,79 @@ mod tests {
 
     #[test]
     fn front_matter_keys_replace_lower_layers() {
-        let defaults = merge(&ctx(), vec![]).unwrap();
+        let defaults = from_texts(&ctx(), &[]).unwrap();
         assert_eq!(defaults.front_matter.value, scan::FRONT_MATTER);
-        let user = layer(
-            LayerKind::User,
+        let user = (
             "/u",
             "u",
             "schema = 1\n[check]\nfront-matter = [\"title\", \"params.summary\"]",
         );
-        let c = merge(&ctx(), vec![user]).unwrap();
+        let c = from_texts(&ctx(), &[user]).unwrap();
         assert_eq!(c.front_matter.value, ["title", "params.summary"]);
-        let project = layer(
-            LayerKind::Project,
-            "/work/proj",
-            "p",
-            "schema = 1\n[check]\nfront-matter = []",
-        );
-        let user = layer(
-            LayerKind::User,
-            "/u",
-            "u",
-            "schema = 1\n[check]\nfront-matter = [\"title\"]",
-        );
-        let c = merge(&ctx(), vec![user, project]).unwrap();
+        let project = ("/work/proj", "p", "schema = 1\n[check]\nfront-matter = []");
+        let user = ("/u", "u", "schema = 1\n[check]\nfront-matter = [\"title\"]");
+        let c = from_texts(&ctx(), &[user, project]).unwrap();
         assert!(c.front_matter.value.is_empty());
         assert_eq!(c.front_matter.origin, "p");
     }
 
+    /// `load`s the config of a project in a new directory, with `files`
+    /// under it, each a path and its text.
+    fn loaded(files: &[(&str, &str)], explicit: Option<&str>) -> Config {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let root = dir.path().join("proj");
+        let ctx = Ctx::new(root.clone(), None, Some(dir.path().join("config")), true);
+        load(&ctx, Some(&root), explicit.map(Path::new)).unwrap()
+    }
+
+    fn accepted_by(c: &Config) -> Vec<&str> {
+        c.accept.iter().map(|a| a.value.as_str()).collect()
+    }
+
+    const USER: (&str, &str) = (
+        "config/proserunner/config.toml",
+        "schema = 1\naccept = [\"x\"]\nfail-on = \"error\"",
+    );
+    const PROJECT: &str = "proj/.proserunner/config.toml";
+
     #[test]
     fn inherit_false_drops_lower_layers_and_their_ignores() {
-        let user = layer(
-            LayerKind::User,
-            "/u",
-            "u",
-            "schema = 1\naccept = [\"x\"]\nfail-on = \"error\"",
-        );
-        let project = layer(LayerKind::Project, "/p", "p", "schema = 1\ninherit = false");
-        let c = merge(&ctx(), vec![user, project]).unwrap();
+        let c = loaded(&[USER, (PROJECT, "schema = 1\ninherit = false")], None);
         assert!(c.accept.is_empty());
         assert_eq!(c.fail_on.value, Level::Warning);
-        assert_eq!(c.files, ["p"]);
-        assert_eq!(
-            c.inherited,
-            Inherited {
-                global: false,
-                project: true
-            }
-        );
+        assert_eq!(c.files.len(), 1);
+        assert!(!c.inherited.global && c.inherited.project);
+
+        // `--config` is above the project, so it leaves out both.
+        let own = ("proj/own.toml", "schema = 1\ninherit = false");
+        let project = (PROJECT, "schema = 1\naccept = [\"y\"]");
+        let c = loaded(&[USER, project, own], Some("own.toml"));
+        assert!(c.accept.is_empty());
+        assert!(!c.inherited.global && !c.inherited.project);
+
+        let c = loaded(&[USER, project], None);
+        assert_eq!(accepted_by(&c), ["x", "y"]);
+        assert_eq!(c.inherited, Inherited::ALL);
     }
 
     #[test]
     fn inherit_false_keeps_the_configs_it_extends() {
-        let user = layer(LayerKind::User, "/u", "u", "schema = 1\naccept = [\"x\"]");
-        let project = layer(LayerKind::Project, "/p", "p", "schema = 1\ninherit = false");
-        let mut team = layer(
-            LayerKind::Extended,
-            "/t",
-            "t",
-            "schema = 1\naccept = [\"y\"]",
-        );
-        team.group = project.group;
-        let c = merge(&ctx(), vec![user, team, project]).unwrap();
-        let accept: Vec<&str> = c.accept.iter().map(|a| a.value.as_str()).collect();
-        assert_eq!(accept, ["y"]);
-        assert_eq!(c.files, ["t", "p"]);
+        let project = "schema = 1\ninherit = false\nextends = [\"team.toml\"]";
+        let team = ("proj/team.toml", "schema = 1\naccept = [\"y\"]");
+        let c = loaded(&[USER, (PROJECT, project), team], None);
+        assert_eq!(accepted_by(&c), ["y"]);
+        assert_eq!(c.files.len(), 2);
     }
 
     #[test]
     fn bad_prefixes_and_masks_name_the_file() {
         let bad = |text: &str| {
-            merge(&ctx(), vec![layer(LayerKind::User, "/u", "u.toml", text)])
+            from_texts(&ctx(), &[("/u", "u.toml", text)])
                 .unwrap_err()
                 .to_string()
         };
@@ -1358,7 +1206,8 @@ mod tests {
         for key in ["", "params..summary", ".title", "title."] {
             let text = format!("schema = 1\n[check]\nfront-matter = [\"title\", \"{key}\"]");
             assert!(
-                bad(&text).starts_with(&format!("u.toml: invalid front-matter key `{key}`")),
+                bad(text.as_str())
+                    .starts_with(&format!("u.toml: invalid front-matter key `{key}`")),
                 "{key:?}"
             );
         }
@@ -1366,19 +1215,13 @@ mod tests {
 
     #[test]
     fn every_mistake_in_every_layer_is_reported() {
-        let user = layer(
-            LayerKind::User,
-            "/u",
-            "u.toml",
-            "schema = 1\nmask = [\"(\"]",
-        );
-        let project = layer(
-            LayerKind::Project,
+        let user = ("/u", "u.toml", "schema = 1\nmask = [\"(\"]");
+        let project = (
             "/work/proj",
             "p.toml",
             "schema = 1\naccept = [\" \"]\n[formats]\n\"*.x\" = \"markdwn\"\n[[overrides]]\npaths = []",
         );
-        let e = merge(&ctx(), vec![user, project]).unwrap_err();
+        let e = from_texts(&ctx(), &[user, project]).unwrap_err();
         let lines: Vec<String> = e.each().iter().map(Error::to_string).collect();
         assert_eq!(lines.len(), 4, "{lines:?}");
         assert!(lines[0].starts_with("u.toml: invalid mask"), "{lines:?}");
@@ -1390,10 +1233,9 @@ mod tests {
 
     #[test]
     fn source_patterns_set_every_rule_from_a_source() {
-        let c = merge(
+        let c = from_texts(
             &ctx(),
-            vec![layer(
-                LayerKind::Project,
+            &[(
                 "/work/proj",
                 "p.toml",
                 r#"schema = 1
@@ -1428,84 +1270,33 @@ mod tests {
 
     #[test]
     fn excludes_keep_their_own_base() {
-        let user = layer(
-            LayerKind::User,
-            "/u",
-            "u",
-            "schema = 1\n[check]\nexclude = [\"notes/a.md\"]",
-        );
-        let project = layer(
-            LayerKind::Project,
+        let user = ("/u", "u", "schema = 1\n[check]\nexclude = [\"notes/a.md\"]");
+        let project = (
             "/work/proj",
             "p",
             "schema = 1\n[check]\nexclude = [\"docs/b.md\"]",
         );
-        let c = merge(&ctx(), vec![user, project]).unwrap();
+        let c = from_texts(&ctx(), &[user, project]).unwrap();
         assert!(c.exclude.is_match(Path::new("/u/notes/a.md")));
         assert!(c.exclude.is_match(Path::new("/work/proj/docs/b.md")));
         assert!(!c.exclude.is_match(Path::new("/work/proj/notes/a.md")));
     }
 
     #[test]
-    fn path_patterns_follow_gitignore() {
-        let c = ctx();
-        let base = Path::new("/work/proj");
-        let written = |p: &str| vec![Sourced::built_in(p.to_owned())];
-        let set = |p: &str| paths(&c, base, Some(base), written(p)).unwrap();
-        let any_depth = set("*.draft.md");
-        assert!(any_depth.is_match(Path::new("/work/proj/a.draft.md")));
-        assert!(any_depth.is_match(Path::new("/work/proj/deep/b.draft.md")));
-        assert!(any_depth.is_match(Path::new("/elsewhere/deep/b.draft.md")));
-        assert!(!any_depth.is_match(Path::new("/work/proj/a.md")));
-
-        let dir = set("drafts/");
-        assert!(dir.is_match(Path::new("/work/proj/docs/drafts/a.md")));
-        assert!(!dir.is_match(Path::new("/work/proj/drafts.md")));
-        // Only directories below the project root count, or for a file
-        // outside it, those below the directory they share.
-        let above = set("work/");
-        assert!(!above.is_match(Path::new("/work/proj/docs/a.md")));
-        assert!(above.is_match(Path::new("/work/proj/work/a.md")));
-        assert!(!above.is_match(Path::new("/work/other/a.md")));
-        assert!(above.is_match(Path::new("/elsewhere/work/a.md")));
-        // With no project, the working directory is the root.
-        let drafts = Ctx::new("/x/drafts/novel".into(), None, None, false);
-        let no_project = paths(&drafts, base, None, written("drafts")).unwrap();
-        assert!(!no_project.is_match(Path::new("/x/drafts/novel/a.md")));
-        assert!(!no_project.is_match(Path::new("/x/drafts/other/a.md")));
-        assert!(no_project.is_match(Path::new("/x/drafts/novel/drafts/a.md")));
-
-        let anchored = set("docs/legal");
-        assert!(anchored.is_match(Path::new("/work/proj/docs/legal/a.md")));
-        assert!(!anchored.is_match(Path::new("/work/proj/sub/docs/legal/a.md")));
-
-        let star = set("/docs/*.md");
-        assert!(star.is_match(Path::new("/work/proj/docs/a.md")));
-        assert!(!star.is_match(Path::new("/work/proj/docs/sub/a.md")));
-
-        assert!(set("~/notes/**").is_match(Path::new("/home/me/notes/x/a.md")));
-        assert!(set("../shared/*.md").is_match(Path::new("/work/shared/a.md")));
-        assert!(!set("../shared/*.md").is_match(Path::new("/work/proj/shared/a.md")));
-        assert!(!Paths::default().is_match(Path::new("/a.md")));
-    }
-
-    #[test]
     fn formats_rows_apply_in_order_over_extensions() {
-        let user = layer(
-            LayerKind::User,
+        let user = (
             "/u",
             "u",
             "schema = 1\n[formats]\n\"*.mdx\" = \"org\"\n\"*.rmd\" = \"markdown\"",
         );
         // `*.md` sorts before `legacy/`, so a sorted table would let
         // `legacy/` win.
-        let project = layer(
-            LayerKind::Project,
+        let project = (
             "/work/proj",
             "p",
             "schema = 1\n[formats]\n\"*.mdx\" = \"markdown\"\n\"legacy/\" = \"text\"\n\"*.md\" = \"markdown\"",
         );
-        let c = merge(&ctx(), vec![user, project]).unwrap();
+        let c = from_texts(&ctx(), &[user, project]).unwrap();
         let of = |p: &str| c.format_of(Path::new(p));
         assert_eq!(of("/work/proj/a.mdx"), Some(Format::Markdown));
         assert_eq!(of("/elsewhere/b.rmd"), Some(Format::Markdown));
@@ -1520,7 +1311,7 @@ mod tests {
     fn unknown_format_names_get_a_hint() {
         let bad = |name: &str| {
             let text = format!("schema = 1\n[formats]\n\"*.x\" = \"{name}\"");
-            merge(&ctx(), vec![layer(LayerKind::User, "/u", "u.toml", &text)])
+            from_texts(&ctx(), &[("/u", "u.toml", text.as_str())])
                 .unwrap_err()
                 .to_string()
         };

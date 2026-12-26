@@ -1,14 +1,12 @@
 //! Writing a setting to a config file, and keeping the rest of its text.
 
-use std::fs;
-use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::config::{self, FILE, Setting};
 use crate::ctx::{Ctx, ListScope};
 use crate::error::{Error, Result};
-use crate::migrate;
 use crate::settings;
 use crate::store;
 
@@ -19,13 +17,17 @@ const NEW_FILE: &str = "\
 schema = 1
 ";
 
+const CONFIG: store::Kind = store::Kind {
+    name: FILE,
+    new: NEW_FILE,
+    check: |text| config::parse(text).map(drop),
+};
+
 /// Sets `[rule."ID"] level` in `text`, a config file's contents, and
 /// returns the file to write, or `None` when it already has the level.
-/// `id` is a rule's id or a `source/*` pattern. A file that doesn't parse,
-/// before or after, is an error and gets no text back.
-///
-/// The error is a message for [`Error::config`].
-pub fn set_rule_level(text: &str, id: &str, level: Setting) -> Result<Option<String>, String> {
+/// `id` is a rule's id or a `source/*` pattern. The error is a message for
+/// [`Error::config`].
+fn set_rule_level(text: &str, id: &str, level: Setting) -> Result<Option<String>, String> {
     let written = config::parse(text)?;
     if written.rule.get(id).and_then(|t| t.level) == Some(level) {
         return Ok(None);
@@ -80,9 +82,7 @@ pub fn set_rule_level(text: &str, id: &str, level: Setting) -> Result<Option<Str
     if moved {
         doc.set_trailing("");
     }
-    let edited = doc.to_string();
-    config::parse(&edited)?;
-    Ok(Some(edited))
+    Ok(Some(doc.to_string()))
 }
 
 /// Sets `[rule."ID"] level` in `scope`'s config file: the user config, or
@@ -91,23 +91,17 @@ pub fn set_rule_level(text: &str, id: &str, level: Setting) -> Result<Option<Str
 /// before or after. Fails while the scope has 0.8 settings to convert.
 /// Returns whether the file changed.
 pub(crate) fn write(ctx: &Ctx, scope: &ListScope, id: &str, level: Setting) -> Result<bool> {
-    let dir = scope.dir(ctx)?;
-    let path = dir.join(FILE);
-    let origin = ctx.display(&path);
-    migrate::config::require_converted(ctx, scope)?;
-    let _lock = store::lock(ctx, scope)?;
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => NEW_FILE.to_owned(),
-        Err(e) => return Err(Error::io(&path, e)),
-    };
-    let edited = set_rule_level(&text, id, level).map_err(|m| Error::config(&origin, m))?;
-    let Some(edited) = edited else {
-        return Ok(false);
-    };
-    fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-    store::write(&path, &edited)?;
-    Ok(true)
+    store::edit(ctx, scope, &CONFIG, |text, origin| {
+        let edited = set_rule_level(text, id, level).map_err(|m| Error::config(origin, m))?;
+        Ok((edited.is_some(), edited))
+    })
+}
+
+/// Makes `dirs` in `scope`'s directory, then writes `text` as its config
+/// file, and returns the file's path. A config that exists already is an
+/// error, and so are 0.8 settings to convert.
+pub fn create(ctx: &Ctx, scope: &ListScope, dirs: &[&str], text: &str) -> Result<PathBuf> {
+    store::create(ctx, scope, &CONFIG, dirs, text)
 }
 
 #[cfg(test)]

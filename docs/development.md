@@ -12,6 +12,7 @@ walk → read → [scan → lint → policy] → report → format
 | --- | --- |
 | `walk` | Finds the files to check |
 | `check` | Connects scan, lint and policy for one document, with the settings a run reads documents with |
+| `source` | A document to check: its text, name, path and format, from reading to report |
 | `scan` | Turns a document into prose blocks and inline control directives, one scanner per format |
 | `rules` | Reads rule files and compiles them into one matcher for all of them |
 | `lint` | Matches every rule against each block in one pass |
@@ -20,7 +21,8 @@ walk → read → [scan → lint → policy] → report → format
 | `report` | Orders and numbers the issues |
 | `format` | Writes them in each output format |
 | `workspace` | Reads a command's settings and rules: config layers, rules, which ignore lists apply and which one a command can write, and the policy |
-| `config`, `ignores`, `ctx` | Settings, and where they live |
+| `config`, `ignores`, `ctx` | Settings, and where they live. `config::Paths` matches path patterns, for `exclude` in a walk or a named file |
+| `store` | Writes a settings file: one writer at a time, whole or not at all |
 | `migrate` | Converts 0.8's EDN files, when `proserunner migrate` asks |
 
 `scan`, `lint`, `policy`, `check` and `report` do no I/O, so other tools
@@ -188,5 +190,9 @@ numbers stay comparable.
   finds; `block`; and `document`), a variant in `checks/check.rs`, and
   its key in `src/rules/rule_file.rs`. Regenerate the schemas and
   document it in [Rules](rules.md).
+- **A config setting:** add it to `ConfigFile` and `Config` in
+  `src/config/mod.rs`; it compiles once `apply` merges it and `render`
+  shows it. Add it to `every_key` in `render`'s tests, regenerate the
+  schemas, and document it in [Configuration](config.md).
 - **An output format:** add a module in `src/format/`, and a variant of
   `Output` with its arms in `src/format/output.rs`.

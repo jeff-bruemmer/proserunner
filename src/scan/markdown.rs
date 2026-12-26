@@ -4,6 +4,7 @@
 //! link destinations never reach the rules, so there's no need for rules
 //! to guess at markup. Inline control directives go in HTML comments.
 
+use std::borrow::Cow;
 use std::iter::Peekable;
 use std::ops::Range;
 
@@ -90,7 +91,7 @@ fn metadata(source: &str) -> ParserOptions {
 fn take_front_matter<'a>(
     events: &mut Peekable<impl Iterator<Item = (Event<'a>, Range<usize>)>>,
     source: &str,
-    keys: &[&str],
+    keys: &[Cow<'_, str>],
 ) -> (Vec<Block>, usize) {
     let syntax = match events.peek() {
         Some((Event::Start(Tag::MetadataBlock(kind)), range)) if range.start == 0 => match kind {

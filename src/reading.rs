@@ -4,7 +4,6 @@
 //! line, and skipped when a walk found it. Standard input follows the
 //! same size and UTF-8 rules as a named file.
 
-use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
@@ -12,6 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::ctx::Ctx;
 use crate::error::{Error, Result};
 use crate::scan::Format;
+use crate::source::Source;
 use crate::walk::{self, Input};
 
 /// What standard input is called in a report and an error.
@@ -24,17 +24,8 @@ pub const STDIN_NAME: &str = "<stdin>";
     reason = "closed: the input's text, or a reason it was skipped"
 )]
 pub enum Read {
-    /// The input's text, ready to lint.
-    Text {
-        /// The path as shown in the report.
-        display: String,
-        /// The file it belongs to, absolute; `None` for standard input.
-        path: Option<PathBuf>,
-        /// What to read it as.
-        format: Format,
-        /// The text.
-        source: String,
-    },
+    /// The input's text, ready to check.
+    Text(Source),
     /// The input was skipped, with the reason to show.
     Skipped(String),
 }
@@ -67,14 +58,12 @@ impl Stdin {
 pub struct Files<'a> {
     ctx: &'a Ctx,
     stdin: &'a Stdin,
-    /// The files named on the command line, absolute.
-    named: &'a HashSet<PathBuf>,
 }
 
 impl<'a> Files<'a> {
-    /// A reader for `stdin` and for files, `named` keyed by absolute path.
-    pub fn new(ctx: &'a Ctx, stdin: &'a Stdin, named: &'a HashSet<PathBuf>) -> Self {
-        Files { ctx, stdin, named }
+    /// A reader for `stdin` and for files.
+    pub fn new(ctx: &'a Ctx, stdin: &'a Stdin) -> Self {
+        Files { ctx, stdin }
     }
 }
 
@@ -84,20 +73,22 @@ impl Files<'_> {
     pub fn read(&self, input: &Input) -> Result<Read> {
         match input {
             Input::Stdin => self.stdin_text(),
-            Input::File { path, format } => self.file(path, *format),
+            Input::File {
+                path,
+                format,
+                named,
+            } => self.file(path, *format, *named),
         }
     }
 
     /// A file's text, as a named file or one a walk found.
-    fn file(&self, path: &Path, format: Format) -> Result<Read> {
-        let absolute = self.ctx.absolute(path);
-        let named = self.named.contains(&absolute);
+    fn file(&self, path: &Path, format: Format, named: bool) -> Result<Read> {
         let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
         text(
             bytes,
             path,
             self.ctx.display(path),
-            Some(absolute),
+            Some(self.ctx.absolute(path)),
             format,
             named,
         )
@@ -141,12 +132,7 @@ fn text(
     named: bool,
 ) -> Result<Read> {
     match String::from_utf8(bytes) {
-        Ok(source) => Ok(Read::Text {
-            display,
-            path,
-            format,
-            source,
-        }),
+        Ok(text) => Ok(Read::Text(Source::new(display, path, format, text))),
         Err(_) if named => Err(Error::NotText(origin.to_path_buf())),
         Err(_) => Ok(Read::Skipped(format!(
             "{}: skipped, {}",
@@ -170,10 +156,11 @@ mod tests {
         Stdin::new(STDIN_NAME, None, Format::Markdown)
     }
 
-    fn read_file(reader: &Files<'_>, path: &Path) -> Result<Read> {
+    fn read_file(reader: &Files<'_>, path: &Path, named: bool) -> Result<Read> {
         reader.read(&Input::File {
             path: path.to_path_buf(),
             format: Format::Markdown,
+            named,
         })
     }
 
@@ -183,17 +170,16 @@ mod tests {
         let root = dir.path();
         let path = root.join("a.md");
         fs::write(&path, "Clean text.\n").unwrap();
-        let named = HashSet::from([path.clone()]);
         let (ctx, stdin) = (ctx(root), stdin());
-        let reader = Files::new(&ctx, &stdin, &named);
+        let reader = Files::new(&ctx, &stdin);
         assert_eq!(
-            read_file(&reader, &path).unwrap(),
-            Read::Text {
-                display: "a.md".into(),
-                path: Some(path),
-                format: Format::Markdown,
-                source: "Clean text.\n".into(),
-            }
+            read_file(&reader, &path, true).unwrap(),
+            Read::Text(Source::new(
+                "a.md",
+                Some(path),
+                Format::Markdown,
+                "Clean text.\n"
+            ))
         );
     }
 
@@ -203,11 +189,10 @@ mod tests {
         let root = dir.path();
         let path = root.join("latin1.md");
         fs::write(&path, b"caf\xe9\n").unwrap();
-        let named = HashSet::from([path.clone()]);
         let (ctx, stdin) = (ctx(root), stdin());
-        let reader = Files::new(&ctx, &stdin, &named);
+        let reader = Files::new(&ctx, &stdin);
         assert!(matches!(
-            read_file(&reader, &path),
+            read_file(&reader, &path, true),
             Err(Error::NotText(p)) if p == path
         ));
     }
@@ -218,28 +203,26 @@ mod tests {
         let root = dir.path();
         let path = root.join("latin1.md");
         fs::write(&path, b"caf\xe9\n").unwrap();
-        let named = HashSet::new();
         let (ctx, stdin) = (ctx(root), stdin());
-        let reader = Files::new(&ctx, &stdin, &named);
+        let reader = Files::new(&ctx, &stdin);
         assert_eq!(
-            read_file(&reader, &path).unwrap(),
+            read_file(&reader, &path, false).unwrap(),
             Read::Skipped(format!("{}: skipped, {}", path.display(), Error::NOT_TEXT))
         );
     }
 
     #[test]
     fn standard_input_is_text_under_the_size_limit() {
-        let named = HashSet::new();
         let (ctx, stdin) = (ctx(Path::new("/work")), stdin());
-        let reader = Files::new(&ctx, &stdin, &named);
+        let reader = Files::new(&ctx, &stdin);
         assert_eq!(
             reader.stdin_source(b"Clean text.\n".to_vec()).unwrap(),
-            Read::Text {
-                display: STDIN_NAME.into(),
-                path: None,
-                format: Format::Markdown,
-                source: "Clean text.\n".into(),
-            }
+            Read::Text(Source::new(
+                STDIN_NAME,
+                None,
+                Format::Markdown,
+                "Clean text.\n"
+            ))
         );
         assert!(matches!(
             reader.stdin_source(b"caf\xe9\n".to_vec()),

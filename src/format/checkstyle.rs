@@ -5,7 +5,6 @@
 
 use std::io::{self, Write};
 use std::path::Path;
-use std::ptr;
 
 use super::located::Located;
 use crate::report::{Report, Reported};
@@ -17,18 +16,13 @@ const VERSION: &str = "4.3";
 pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io::Result<()> {
     writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
     writeln!(out, r#"<checkstyle version="{VERSION}">"#)?;
-    let mut issues = report.issues.iter().peekable();
-    for doc in &report.files {
+    for (doc, errors) in report.by_file(&report.issues) {
+        let doc = &doc.source;
         let name = match Located::of(doc.path.as_deref(), cwd) {
             Some(Located::Relative(rel)) => rel,
             Some(Located::Absolute(path)) => path.display().to_string(),
             None => doc.display.clone(),
         };
-        // Issues come in file order, each pointing at its file's display.
-        let mut errors = Vec::new();
-        while let Some(i) = issues.next_if(|i| ptr::eq(i.file, doc.display.as_str())) {
-            errors.push(i);
-        }
         if errors.is_empty() {
             writeln!(out, r#"  <file name="{}"/>"#, escape(&name))?;
             continue;

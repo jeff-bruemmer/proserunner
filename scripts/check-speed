@@ -27,6 +27,14 @@ def sample(path, size=2048):
     return text[: cut + 1 if cut > 0 else size]
 
 
+def median_seconds(result):
+    """The median wall time in one hyperfine result. Version 2 nests what
+    version 1 has at the top level."""
+    if "summary" in result:
+        return result["summary"]["time_wall_clock"]["median"]
+    return result["median"]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--proserunner", default=str(ROOT / "target" / "release" / "proserunner"))
@@ -52,7 +60,7 @@ def main():
             check=True, env=env, stdout=subprocess.DEVNULL,
         )
         result = json.loads(report.read_text())["results"][0]
-        median_ms = result["median"] * 1000
+        median_ms = median_seconds(result) * 1000
         print(f"2 KB cold run: median {median_ms:.2f} ms (budget {args.max_ms:.0f} ms)")
         if median_ms > args.max_ms:
             sys.exit(f"too slow: {median_ms:.2f} ms > {args.max_ms:.0f} ms")

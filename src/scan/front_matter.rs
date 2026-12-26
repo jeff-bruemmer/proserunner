@@ -25,7 +25,7 @@ pub(super) enum Syntax {
 
 /// The prose of front matter `text`, which starts at source offset `at`:
 /// a block per string under one of `keys`, in source order.
-pub(super) fn blocks(syntax: Syntax, text: &str, at: usize, keys: &[&str]) -> Vec<Block> {
+pub(super) fn blocks(syntax: Syntax, text: &str, at: usize, keys: &[Cow<'_, str>]) -> Vec<Block> {
     if keys.is_empty() {
         return Vec::new();
     }
@@ -46,7 +46,7 @@ pub(super) fn blocks(syntax: Syntax, text: &str, at: usize, keys: &[&str]) -> Ve
 struct Found<'a> {
     text: &'a str,
     at: usize,
-    keys: &'a [&'a str],
+    keys: &'a [Cow<'a, str>],
     blocks: Vec<Block>,
 }
 
@@ -71,7 +71,7 @@ impl Found<'_> {
 }
 
 /// Whether one of `keys` is where `path` starts.
-fn selected(keys: &[&str], path: &[&str]) -> bool {
+fn selected(keys: &[Cow<'_, str>], path: &[&str]) -> bool {
     keys.iter().any(|key| {
         key.split('.').count() <= path.len() && key.split('.').zip(path).all(|(k, p)| k == *p)
     })
@@ -237,7 +237,7 @@ mod tests {
             .collect()
     }
 
-    fn texts(syntax: Syntax, text: &str, keys: &[&str]) -> Vec<String> {
+    fn texts(syntax: Syntax, text: &str, keys: &[Cow<'_, str>]) -> Vec<String> {
         blocks(syntax, text, AT, keys)
             .into_iter()
             .map(|b| b.text)
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn dotted_paths() {
-        let keys = ["params.summary"];
+        let keys = ["params.summary".into()];
         let yaml = "summary: top\nparams:\n  summary: nested\n";
         assert_eq!(texts(Syntax::Yaml, yaml, &keys), ["nested"]);
         let toml = "summary = 'top'\nparams.summary = 'dotted'\n";
@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(texts(Syntax::Toml, toml, &keys), ["table"]);
         let yaml = "faq:\n  - question: Why?\n    answer: Because.\n  - answer: Still.\n";
         assert_eq!(
-            texts(Syntax::Yaml, yaml, &["faq.answer"]),
+            texts(Syntax::Yaml, yaml, &["faq.answer".into()]),
             ["Because.", "Still."]
         );
     }
@@ -373,7 +373,7 @@ mod tests {
     fn toml_blocks_are_in_source_order() {
         let toml =
             "[a]\ndescription = 'one'\n[b]\ndescription = 'two'\n[a.c]\ndescription = 'three'\n";
-        let keys = ["a", "b"];
+        let keys = ["a".into(), "b".into()];
         assert_eq!(texts(Syntax::Toml, toml, &keys), ["one", "two", "three"]);
     }
 

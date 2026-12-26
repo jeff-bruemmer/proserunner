@@ -348,7 +348,7 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
-    use crate::config::{self, Layer, LayerKind};
+    use crate::config;
     use crate::ctx::Ctx;
     use crate::ignores;
     use crate::rules::{RuleSet, RuleSource};
@@ -365,15 +365,7 @@ mod tests {
 
     fn config(text: &str) -> Config {
         let ctx = Ctx::new("/p".into(), Some("/home/me".into()), None, false);
-        let layer = Layer {
-            kind: LayerKind::Project,
-            base: "/p".into(),
-            within: Some("/p".into()),
-            origin: ".proserunner/config.toml".into(),
-            group: 0,
-            file: config::parse(text).unwrap(),
-        };
-        config::merge(&ctx, vec![layer]).unwrap()
+        config::from_texts(&ctx, &[("/p", ".proserunner/config.toml", text)]).unwrap()
     }
 
     #[test]

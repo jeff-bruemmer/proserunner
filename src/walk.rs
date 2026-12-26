@@ -1,23 +1,24 @@
 //! Finds the files to check. Directories are walked with gitignore rules:
 //! `.proserunnerignore`, `.ignore` and, inside a git repository,
 //! `.gitignore` at any level, then git's `info/exclude` and global
-//! excludes file, plus `--exclude` globs (relative to each directory
-//! checked) and config `exclude` patterns. `--force-exclude` applies
-//! proserunner's own of these to files named directly: `--exclude`,
-//! config `exclude` and `.proserunnerignore`. The ignore files that belong
+//! excludes file, plus `--exclude` and config `exclude` patterns.
+//! `--force-exclude` applies proserunner's own of these to files named
+//! directly: `--exclude`, config `exclude` and `.proserunnerignore`. The
+//! patterns are one [`Paths`], so they exclude the same files either way. The ignore files that belong
 //! to git and other tools stay with the walker that reads them, and so
 //! does skipping hidden files, which those files can undo.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::{self, Debug, Formatter};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use ignore::overrides::OverrideBuilder;
 use ignore::{Match, WalkBuilder};
 
+use crate::config::Paths;
 use crate::ctx;
 use crate::english;
 use crate::error::{Error, Result};
@@ -41,6 +42,9 @@ pub enum Input {
         path: PathBuf,
         /// What to read it as.
         format: Format,
+        /// Whether it was named directly, and not only found in a
+        /// directory.
+        named: bool,
     },
 }
 
@@ -54,9 +58,6 @@ pub struct Walk {
     /// directories or ignore files it couldn't read, and a directory named
     /// with nothing to check in it.
     pub skipped: Vec<String>,
-    /// The absolute paths of the files named directly, rather than found
-    /// in a directory.
-    pub named: HashSet<PathBuf>,
 }
 
 /// A walk underway, and what's in its inputs, so a repeat is found in
@@ -64,40 +65,44 @@ pub struct Walk {
 #[derive(Default)]
 struct Walking {
     walk: Walk,
-    /// Each input's absolute path, or `None` for standard input, so a
-    /// file named two ways (`a.md`, `./a.md`) comes once.
-    seen: HashSet<Option<PathBuf>>,
+    /// Each input's absolute path, or `None` for standard input, and its
+    /// place in the inputs, so a file named two ways (`a.md`, `./a.md`)
+    /// comes once.
+    seen: HashMap<Option<PathBuf>, usize>,
 }
 
 impl Walking {
-    /// Adds `input`, unless it's there already.
-    fn push(&mut self, input: Input, cwd: &Path) {
-        let key = match &input {
-            Input::Stdin => None,
-            Input::File { path, .. } => Some(ctx::absolute(cwd, path)),
-        };
-        if self.seen.insert(key) {
-            self.walk.inputs.push(input);
+    /// Adds `input`, whose absolute path is `key`, unless it's there
+    /// already. A file both found and named counts as named.
+    fn push(&mut self, input: Input, key: Option<PathBuf>) {
+        let inputs = &mut self.walk.inputs;
+        match self.seen.entry(key) {
+            Entry::Vacant(new) => {
+                new.insert(inputs.len());
+                inputs.push(input);
+            }
+            Entry::Occupied(old) => {
+                if let Input::File { named: true, .. } = input
+                    && let Some(Input::File { named, .. }) = inputs.get_mut(*old.get())
+                {
+                    *named = true;
+                }
+            }
         }
     }
 }
 
-/// Whether config excludes a file.
-pub type Excluded<'walk> = &'walk dyn Fn(&Path) -> bool;
-
-/// A file's format, from config and its extension, or `None` when
-/// proserunner doesn't read it.
+/// The format of the file at a path (absolute), from config and its
+/// extension, or `None` when proserunner doesn't read it.
 pub type FormatOf<'walk> = &'walk dyn Fn(&Path) -> Option<Format>;
 
 /// What keeps a file from being checked, and what it's checked as.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct Filters<'walk> {
-    /// `--exclude` patterns.
-    pub exclude: &'walk [String],
-    /// Config `exclude`.
-    pub excluded: Excluded<'walk>,
-    /// Apply both, and `.proserunnerignore`, to files named directly too.
+    /// Files to leave out: config `exclude` and `--exclude`.
+    pub exclude: Option<&'walk Paths>,
+    /// Apply it, and `.proserunnerignore`, to files named directly too.
     pub force: bool,
     /// What each file is read as. A file it has no format for is skipped
     /// when found, and an error when named.
@@ -113,19 +118,18 @@ impl<'walk> Filters<'walk> {
     /// Assign the other fields to exclude more.
     pub fn new(cwd: &'walk Path, format: FormatOf<'walk>) -> Self {
         Filters {
-            exclude: &[],
-            excluded: &never,
+            exclude: None,
             force: false,
             format,
             stdin_name: None,
             cwd,
         }
     }
-}
 
-/// The default [`Filters::excluded`]: nothing is.
-fn never(_: &Path) -> bool {
-    false
+    /// Whether a pattern excludes the file at `path` (absolute).
+    fn excludes(&self, path: &Path) -> bool {
+        self.exclude.is_some_and(|e| e.is_match(path))
+    }
 }
 
 impl Debug for Filters<'_> {
@@ -148,11 +152,13 @@ pub fn inputs(paths: &[PathBuf], filters: Filters<'_>) -> Result<Walk> {
     for path in paths {
         if path.as_os_str() == STDIN {
             let excluded = match filters.stdin_name {
-                Some(name) if filters.force => named.excluded(name, filters)?,
+                Some(name) if filters.force => {
+                    named.excluded(&ctx::absolute(filters.cwd, name), filters)
+                }
                 _ => false,
             };
             if !excluded {
-                walk.push(Input::Stdin, filters.cwd);
+                walk.push(Input::Stdin, None);
             }
             continue;
         }
@@ -164,19 +170,20 @@ pub fn inputs(paths: &[PathBuf], filters: Filters<'_>) -> Result<Walk> {
             walk_dir(path, filters, &mut walk)?;
             continue;
         }
-        if filters.force && named.excluded(path, filters)? {
+        let absolute = ctx::absolute(filters.cwd, path);
+        if filters.force && named.excluded(&absolute, filters) {
             continue;
         }
-        let format = (filters.format)(path).ok_or_else(|| Error::Unsupported(path.clone()))?;
+        let format = (filters.format)(&absolute).ok_or_else(|| Error::Unsupported(path.clone()))?;
         if meta.len() > MAX_FILE_BYTES {
             return Err(Error::TooLarge(path.clone()));
         }
-        walk.walk.named.insert(ctx::absolute(filters.cwd, path));
         let input = Input::File {
             path: path.clone(),
             format,
+            named: true,
         };
-        walk.push(input, filters.cwd);
+        walk.push(input, Some(absolute));
     }
     Ok(walk.walk)
 }
@@ -184,32 +191,18 @@ pub fn inputs(paths: &[PathBuf], filters: Filters<'_>) -> Result<Walk> {
 /// proserunner's own ignore file, which outranks the others.
 const IGNORE_FILE: &str = ".proserunnerignore";
 
-/// `--force-exclude` for files named directly: the `--exclude` patterns
-/// and each directory's `.proserunnerignore`, each read once.
+/// `--force-exclude` for files named directly: the patterns, and each
+/// directory's `.proserunnerignore`, read once.
 #[derive(Default)]
 struct Named {
-    exclude: Option<Gitignore>,
     /// Directory → its `.proserunnerignore`.
     dirs: HashMap<PathBuf, Gitignore>,
 }
 
 impl Named {
-    fn excluded(&mut self, path: &Path, filters: Filters<'_>) -> Result<bool> {
-        if (filters.excluded)(path) {
-            return Ok(true);
-        }
-        let absolute = ctx::absolute(filters.cwd, path);
-        if self.exclude.is_none() {
-            self.exclude = Some(exclude_globs(filters.cwd, filters.exclude)?);
-        }
-        if self
-            .exclude
-            .as_ref()
-            .is_some_and(|g| excluded_by(g, &absolute))
-        {
-            return Ok(true);
-        }
-        Ok(self.skipped(&absolute, filters.cwd))
+    /// Whether the file at `path` (absolute) is left out.
+    fn excluded(&mut self, path: &Path, filters: Filters<'_>) -> bool {
+        filters.excludes(path) || self.skipped(path, filters.cwd)
     }
 
     /// Whether a `.proserunnerignore` keeps a walk from `root` out of the
@@ -258,63 +251,31 @@ fn ignore_file(dir: &Path) -> Gitignore {
     builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
-/// Whether `globs` ignore `path`, or a directory it's in below their root.
-/// Unlike `matched_path_or_any_parents`, it takes a path outside the root,
-/// where only patterns without a `/` can match it.
-fn excluded_by(globs: &Gitignore, path: &Path) -> bool {
-    let root = globs.path();
-    for (i, p) in path.ancestors().enumerate() {
-        if root.starts_with(p) {
-            break;
-        }
-        if let Some(ignored) = verdict(globs.matched(p, /*is_dir=*/ i > 0)) {
-            return ignored;
-        }
-    }
-    false
-}
-
-/// `--exclude` patterns as a gitignore rooted at `cwd`.
-fn exclude_globs(cwd: &Path, exclude: &[String]) -> Result<Gitignore> {
-    let mut builder = GitignoreBuilder::new(cwd);
-    let patterns = exclude.iter().filter(|p| !p.trim().is_empty());
-    for pattern in patterns {
-        builder
-            .add_line(None, pattern.trim())
-            .map_err(|e| Error::Usage(format!("--exclude {pattern}: {e}")))?;
-    }
-    builder
-        .build()
-        .map_err(|e| Error::Usage(format!("--exclude: {e}")))
-}
-
-/// A walker with proserunner's ignore files.
-fn walker(dir: &Path) -> WalkBuilder {
+/// A walker with proserunner's ignore files, which stays out of the
+/// directories the patterns cover.
+fn walker(dir: &Path, filters: Filters<'_>) -> WalkBuilder {
     let mut builder = WalkBuilder::new(dir);
     builder
         .add_custom_ignore_filename(IGNORE_FILE)
         .sort_by_file_path(Path::cmp);
+    if let Some(exclude) = filters.exclude.filter(|e| !e.is_empty()) {
+        let (exclude, cwd) = (exclude.clone(), filters.cwd.to_path_buf());
+        builder.filter_entry(move |entry| {
+            let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+            !(is_dir && exclude.covers(&ctx::absolute(&cwd, entry.path())))
+        });
+    }
     builder
 }
 
 fn walk_dir(dir: &Path, filters: Filters<'_>, walk: &mut Walking) -> Result<()> {
-    let mut overrides = OverrideBuilder::new(dir);
-    let patterns = filters.exclude.iter().filter(|p| !p.trim().is_empty());
-    for pattern in patterns {
-        overrides
-            .add(&format!("!{}", pattern.trim()))
-            .map_err(|e| Error::Usage(format!("--exclude {pattern}: {e}")))?;
-    }
-    let overrides = overrides
-        .build()
-        .map_err(|e| Error::Usage(format!("--exclude: {e}")))?;
     // The directory named must be readable; what's under it is skipped
     // with a warning when it isn't.
     fs::read_dir(dir).map_err(|e| Error::io(dir, e))?;
 
     let mut found = 0;
     let mut unread = BTreeSet::new();
-    for entry in walker(dir).overrides(overrides).build() {
+    for entry in walker(dir, filters).build() {
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
@@ -328,13 +289,14 @@ fn walk_dir(dir: &Path, filters: Filters<'_>, walk: &mut Walking) -> Result<()> 
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
-        let Some(format) = (filters.format)(path) else {
+        let absolute = ctx::absolute(filters.cwd, path);
+        let Some(format) = (filters.format)(&absolute) else {
             if let Some(ext) = path.extension() {
                 unread.insert(format!(".{}", ext.to_string_lossy().to_lowercase()));
             }
             continue;
         };
-        if (filters.excluded)(path) {
+        if filters.excludes(&absolute) {
             continue;
         }
         found += 1;
@@ -348,8 +310,9 @@ fn walk_dir(dir: &Path, filters: Filters<'_>, walk: &mut Walking) -> Result<()> 
         let input = Input::File {
             path: path.to_path_buf(),
             format,
+            named: false,
         };
-        walk.push(input, filters.cwd);
+        walk.push(input, Some(absolute));
     }
     if found == 0 {
         walk.walk.skipped.push(nothing_to_check(dir, &unread));
@@ -398,6 +361,23 @@ mod tests {
     use std::slice;
 
     use super::*;
+    use crate::ctx::Ctx;
+
+    /// `patterns`, as `--exclude` gives them in `cwd`.
+    fn excluding(cwd: &Path, patterns: &[&str]) -> Paths {
+        let ctx = Ctx::new(cwd.to_path_buf(), None, None, true);
+        let patterns: Vec<String> = patterns.iter().map(|&p| p.to_owned()).collect();
+        Paths::default().and(&ctx, &patterns, "--exclude").unwrap()
+    }
+
+    /// A Markdown file, found by a walk or `named`.
+    fn markdown(path: PathBuf, named: bool) -> Input {
+        Input::File {
+            path,
+            format: Format::Markdown,
+            named,
+        }
+    }
 
     #[test]
     fn walks_sorted_supported_files_with_ignores() {
@@ -413,17 +393,10 @@ mod tests {
         fs::write(root.join("sub/c.txt"), "c").unwrap();
         fs::write(root.join(".proserunnerignore"), "drafts/\n").unwrap();
 
-        let excluded = |p: &Path| p.ends_with("sub/skip.md");
         fs::write(root.join("sub/skip.md"), "s").unwrap();
-        let exclude = ["*.backup.md".to_owned()];
-        let filters = Filters {
-            exclude: &exclude,
-            excluded: &excluded,
-            force: false,
-            format: &Format::of,
-            stdin_name: None,
-            cwd: root,
-        };
+        let exclude = excluding(root, &["*.backup.md", "sub/skip.md"]);
+        let mut filters = Filters::new(root, &Format::of);
+        filters.exclude = Some(&exclude);
         let walk = inputs(&[root.to_path_buf()], filters).unwrap();
         let names: Vec<_> = walk
             .inputs
@@ -442,14 +415,7 @@ mod tests {
         let root = dir.path();
         fs::write(root.join("a.md"), "a").unwrap();
         fs::write(root.join("b.md"), "b").unwrap();
-        let filters = Filters {
-            exclude: &[],
-            excluded: &|_| false,
-            force: false,
-            format: &Format::of,
-            stdin_name: None,
-            cwd: root,
-        };
+        let filters = Filters::new(root, &Format::of);
         let (a, b) = (root.join("a.md"), root.join("b.md"));
         let paths = [
             b.clone(),
@@ -461,17 +427,7 @@ mod tests {
         let walk = inputs(&paths, filters).unwrap();
         assert_eq!(
             walk.inputs,
-            [
-                Input::File {
-                    path: b,
-                    format: Format::Markdown,
-                },
-                Input::Stdin,
-                Input::File {
-                    path: a,
-                    format: Format::Markdown,
-                },
-            ]
+            [markdown(b, true), Input::Stdin, markdown(a, false),]
         );
     }
 
@@ -480,15 +436,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("x.rs");
         fs::write(&file, "x").unwrap();
-        let none = |_: &Path| false;
-        let filters = Filters {
-            exclude: &[],
-            excluded: &none,
-            force: false,
-            format: &Format::of,
-            stdin_name: None,
-            cwd: dir.path(),
-        };
+        let filters = Filters::new(dir.path(), &Format::of);
         assert!(matches!(
             inputs(&[file], filters),
             Err(Error::Unsupported(_))
@@ -502,41 +450,24 @@ mod tests {
 
     #[test]
     fn forced_excludes_apply_to_named_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tree(&[
+            (".proserunnerignore", "drafts/\n"),
+            ("a.md", "x"),
+            ("b.backup.md", "x"),
+            ("c.md", "x"),
+            ("drafts/d.md", "x"),
+        ]);
         let root = dir.path();
-        fs::create_dir_all(root.join("drafts")).unwrap();
-        for name in ["a.md", "b.backup.md", "c.md", "drafts/d.md"] {
-            fs::write(root.join(name), "x").unwrap();
-        }
-        fs::write(root.join(".proserunnerignore"), "drafts/\n").unwrap();
-        let named: Vec<PathBuf> = ["a.md", "b.backup.md", "c.md", "drafts/d.md"]
-            .iter()
-            .map(|n| root.join(n))
-            .collect();
-        let excluded = |p: &Path| p.ends_with("c.md");
-        let exclude = ["*.backup.md".to_owned()];
+        let all = ["a.md", "b.backup.md", "c.md", "drafts/d.md"];
+        let named = all.map(|n| root.join(n));
+        let exclude = excluding(root, &["*.backup.md", "c.md"]);
         let names = |force: bool| {
-            let filters = Filters {
-                exclude: &exclude,
-                excluded: &excluded,
-                force,
-                format: &Format::of,
-                stdin_name: None,
-                cwd: root,
-            };
-            inputs(&named, filters)
-                .unwrap()
-                .inputs
-                .iter()
-                .map(|i| match i {
-                    Input::File { path, .. } => {
-                        path.strip_prefix(root).unwrap().display().to_string()
-                    }
-                    Input::Stdin => "-".into(),
-                })
-                .collect::<Vec<_>>()
+            let mut filters = Filters::new(root, &Format::of);
+            filters.exclude = Some(&exclude);
+            filters.force = force;
+            found(filters, &named)
         };
-        assert_eq!(names(false), ["a.md", "b.backup.md", "c.md", "drafts/d.md"]);
+        assert_eq!(names(false), all);
         assert_eq!(names(true), ["a.md"]);
     }
 
@@ -596,6 +527,44 @@ mod tests {
         assert_eq!(found(filters, &names.map(|n| root.join(n))), walked);
     }
 
+    /// Whichever directory a walk starts in, a pattern leaves out the same
+    /// files as it does when each is named with `force`.
+    #[test]
+    fn a_pattern_excludes_the_same_files_walked_or_named() {
+        let names = ["docs/a.md", "docs/drafts/x.md", "docs/drafts/y.md", "z.md"];
+        let dir = tree(&names.map(|n| (n, "x")));
+        let root = dir.path();
+        let patterns: [(&[&str], &[&str]); 6] = [
+            (&["drafts/x.md"], &names),
+            (
+                &["docs/drafts/x.md"],
+                &["docs/a.md", "docs/drafts/y.md", "z.md"],
+            ),
+            (&["docs/drafts/"], &["docs/a.md", "z.md"]),
+            (&["drafts/"], &["docs/a.md", "z.md"]),
+            (&["docs"], &["z.md"]),
+            (&["x.md", "/z.md"], &["docs/a.md", "docs/drafts/y.md"]),
+        ];
+        for (patterns, kept) in patterns {
+            let exclude = excluding(root, patterns);
+            let mut filters = Filters::new(root, &Format::of);
+            filters.exclude = Some(&exclude);
+            assert_eq!(found(filters, &[root.to_path_buf()]), kept, "{patterns:?}");
+            let docs: Vec<&str> = kept
+                .iter()
+                .copied()
+                .filter(|n| n.starts_with("docs/"))
+                .collect();
+            assert_eq!(found(filters, &[root.join("docs")]), docs, "{patterns:?}");
+            filters.force = true;
+            assert_eq!(
+                found(filters, &names.map(|n| root.join(n))),
+                kept,
+                "{patterns:?}"
+            );
+        }
+    }
+
     /// A walk skips hidden files and what the ignore files of git and
     /// other tools list, and those files can bring a hidden file back.
     /// `force` reads none of them, so it keeps every file named.
@@ -634,12 +603,8 @@ mod tests {
             root.join("sub/../sub/a.md"),
         ];
         let walk = inputs(&paths, Filters::new(root, &Format::of)).unwrap();
-        assert_eq!(walk.inputs.len(), 1, "{:?}", walk.inputs);
-        assert_eq!(
-            walk.named,
-            HashSet::from([root.join("sub/a.md")]),
-            "named files are keyed by absolute path"
-        );
+        // The walk found it first, and naming it still counts.
+        assert_eq!(walk.inputs, [markdown(root.join("sub/../sub/a.md"), true)]);
     }
 
     #[test]
@@ -655,19 +620,13 @@ mod tests {
         }
         // `/other/a.md` is anchored to the working directory, so it doesn't
         // reach outside it; the others match at any depth.
-        let exclude = ["*.bak.md", "b/", "/other/a.md"].map(str::to_owned);
+        let exclude = excluding(&cwd, &["*.bak.md", "b/", "/other/a.md"]);
         let mut filters = Filters::new(&cwd, &Format::of);
-        filters.exclude = &exclude;
+        filters.exclude = Some(&exclude);
         filters.force = true;
         let named = names.map(|n| cwd.join("..").join(n));
         let walk = inputs(&named, filters).unwrap();
-        assert_eq!(
-            walk.inputs,
-            [Input::File {
-                path: cwd.join("../other/a.md"),
-                format: Format::Markdown,
-            }]
-        );
+        assert_eq!(walk.inputs, [markdown(cwd.join("../other/a.md"), true)]);
 
         let stdin_name = cwd.join("../other/a.bak.md");
         filters.stdin_name = Some(&stdin_name);
@@ -713,31 +672,17 @@ mod tests {
         for name in ["a.mdx", "b.md", "c.rs"] {
             fs::write(root.join(name), "x").unwrap();
         }
-        let none = |_: &Path| false;
         let mdx = |p: &Path| match p.extension() {
             Some(e) if e == "mdx" => Some(Format::Markdown),
             _ => Format::of(p),
         };
-        let filters = Filters {
-            exclude: &[],
-            excluded: &none,
-            force: false,
-            format: &mdx,
-            stdin_name: None,
-            cwd: root,
-        };
+        let filters = Filters::new(root, &mdx);
         let walk = inputs(&[root.to_path_buf()], filters).unwrap();
         assert_eq!(
             walk.inputs,
             [
-                Input::File {
-                    path: root.join("a.mdx"),
-                    format: Format::Markdown,
-                },
-                Input::File {
-                    path: root.join("b.md"),
-                    format: Format::Markdown,
-                }
+                markdown(root.join("a.mdx"), false),
+                markdown(root.join("b.md"), false)
             ]
         );
         let named = inputs(&[root.join("a.mdx")], filters).unwrap();
@@ -749,17 +694,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::write(root.join(".proserunnerignore"), "drafts/\n").unwrap();
-        let none = |_: &Path| false;
         let stdin = |name: &str, force: bool| {
             let name = root.join(name);
-            let filters = Filters {
-                exclude: &[],
-                excluded: &none,
-                force,
-                format: &Format::of,
-                stdin_name: Some(&name),
-                cwd: root,
-            };
+            let mut filters = Filters::new(root, &Format::of);
+            filters.force = force;
+            filters.stdin_name = Some(&name);
             inputs(&[PathBuf::from(STDIN)], filters).unwrap().inputs
         };
         assert_eq!(stdin("drafts/new.md", true), []);

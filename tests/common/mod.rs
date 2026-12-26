@@ -14,22 +14,27 @@ use assert_cmd::cargo;
 use tempfile::TempDir;
 
 pub(crate) struct Env {
-    dir: TempDir,
+    /// Deletes the directory when dropped.
+    _dir: TempDir,
+    /// The directory with symlinks resolved, as the binary sees its working
+    /// directory. On macOS, `$TMPDIR` is below a symlink.
+    root: PathBuf,
 }
 
 impl Env {
     pub(crate) fn new() -> Env {
         let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join(".git")).unwrap();
-        Env { dir }
+        let root = fs::canonicalize(dir.path()).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        Env { _dir: dir, root }
     }
 
     pub(crate) fn root(&self) -> &Path {
-        self.dir.path()
+        &self.root
     }
 
     pub(crate) fn path(&self, rel: &str) -> PathBuf {
-        self.dir.path().join(rel)
+        self.root.join(rel)
     }
 
     pub(crate) fn write(&self, rel: &str, text: &str) -> PathBuf {

@@ -9,6 +9,8 @@
 //! Scanners also collect inline control directives from comments, which
 //! `policy` applies after matching.
 
+use std::borrow::Cow;
+
 mod asciidoc;
 mod block;
 mod control;
@@ -51,7 +53,7 @@ pub struct Options<'config> {
     /// The front matter keys whose strings are prose, as dotted paths from
     /// the top level, such as `params.summary`. Empty reads no front
     /// matter.
-    pub front_matter: &'config [&'config str],
+    pub front_matter: &'config [Cow<'static, str>],
 }
 
 impl Default for Options<'_> {
@@ -66,13 +68,13 @@ impl Default for Options<'_> {
 }
 
 /// The front matter keys whose strings are prose by default.
-pub const FRONT_MATTER: &[&str] = &[
-    "title",
-    "subtitle",
-    "description",
-    "summary",
-    "abstract",
-    "excerpt",
+pub const FRONT_MATTER: &[Cow<'static, str>] = &[
+    Cow::Borrowed("title"),
+    Cow::Borrowed("subtitle"),
+    Cow::Borrowed("description"),
+    Cow::Borrowed("summary"),
+    Cow::Borrowed("abstract"),
+    Cow::Borrowed("excerpt"),
 ];
 
 /// A byte order mark. Scanners never see one; offsets still count it.

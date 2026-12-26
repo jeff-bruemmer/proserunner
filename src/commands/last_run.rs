@@ -19,7 +19,7 @@ use std::process;
 use std::time::SystemTime;
 
 use proserunner::ctx::Ctx;
-use proserunner::report::{self, Document, Report, Reported};
+use proserunner::report::{self, Document, Report};
 use proserunner::rules::RuleSet;
 use proserunner::walk;
 use serde::{Deserialize, Serialize};
@@ -109,8 +109,8 @@ pub(crate) fn shown(rules: &RuleSet, documents: &[Document]) -> Vec<Shown> {
         .iter()
         .map(|n| Shown {
             number: n.number,
-            path: n.document.path.clone(),
-            file: n.document.display.clone(),
+            path: n.document.source.path.clone(),
+            file: n.document.source.display.clone(),
             rule: n.rule.id.clone(),
             matched: n.shown().into_owned(),
         })
@@ -119,20 +119,19 @@ pub(crate) fn shown(rules: &RuleSet, documents: &[Document]) -> Vec<Shown> {
 
 /// Issues in number order, under their files. A report numbers each
 /// file's issues in a row, so this keeps every number.
-fn kept<'run>(issues: &[Reported<'run>]) -> Vec<KeptFile<'run>> {
-    let mut files: Vec<KeptFile<'run>> = Vec::new();
-    for i in issues {
-        let issue = (Cow::Borrowed(i.rule.id.as_str()), i.shown());
-        match files.last_mut() {
-            Some(f) if f.file == i.file => f.issues.push(issue),
-            _ => files.push(KeptFile {
-                path: i.path.map(Cow::Borrowed),
-                file: Cow::Borrowed(i.file),
-                issues: vec![issue],
-            }),
-        }
-    }
-    files
+fn kept<'run>(report: &'run Report<'_>) -> Vec<KeptFile<'run>> {
+    report
+        .by_file(&report.issues)
+        .filter(|(_, issues)| !issues.is_empty())
+        .map(|(document, issues)| KeptFile {
+            path: document.source.path.as_deref().map(Cow::Borrowed),
+            file: Cow::Borrowed(&document.source.display),
+            issues: issues
+                .iter()
+                .map(|i| (Cow::Borrowed(i.rule.id.as_str()), i.shown()))
+                .collect(),
+        })
+        .collect()
 }
 
 /// Kept issues, numbered again from 1.
@@ -161,7 +160,7 @@ pub(crate) fn save(ctx: &Ctx, key: &Key, report: &Report<'_>) {
     let kept = Kept {
         version: VERSION,
         key: Cow::Borrowed(key),
-        files: kept(&report.issues),
+        files: kept(report),
     };
     let dir = cache.join(DIR);
     let written = serde_json::to_vec(&kept)
@@ -223,6 +222,7 @@ mod tests {
     use proserunner::lint;
     use proserunner::rules;
     use proserunner::scan::{Format, Options};
+    use proserunner::source::Source;
 
     use super::*;
 
@@ -232,7 +232,10 @@ mod tests {
         let document = |file: &str, source: &str| {
             let linted = lint::document(&rules, Format::Markdown, source, Options::default());
             let path = Some(PathBuf::from(format!("/w/{file}")));
-            Document::new(file.into(), path, source.into(), linted.issues)
+            Document::new(
+                Source::new(file, path, Format::Markdown, source),
+                linted.issues,
+            )
         };
         let documents = [
             document("a.md", "We utilize the the tool."),
@@ -242,7 +245,7 @@ mod tests {
         let shown = shown(&rules, &documents);
         assert_eq!(shown.len(), 3);
         let report = report::build(&rules, &documents);
-        let files = kept(&report.issues);
+        let files = kept(&report);
         assert_eq!(files.len(), 2);
         assert_eq!(numbered(files), shown);
     }
