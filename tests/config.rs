@@ -393,6 +393,18 @@ fn project_rules_get_their_prefix() {
     assert!(r.stderr.contains("already exists"), "{}", r.stderr);
 }
 
+#[test]
+fn init_can_run_again_after_it_fails() {
+    let env = Env::new();
+    let obstacle = env.write(".proserunner/rules", "");
+    assert_eq!(run(env.cmd().arg("init")).code, 2);
+    assert!(!env.path(".proserunner/config.toml").exists());
+    fs::remove_file(obstacle).unwrap();
+    let r = run(env.cmd().arg("init"));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(env.path(".proserunner/rules").is_dir());
+}
+
 // ---------------------------------------------------------------------
 // Ignores.
 
@@ -1439,9 +1451,10 @@ fn extends_builds_on_shared_configs() {
     let levels = rules_found(&env, &["site/doc.md"]);
     assert_eq!(levels.len(), 3);
     // Files outside the working directory and home show in full.
-    let root = fs::canonicalize(env.root()).unwrap();
     let r = run(env.cmd_in("site").arg("config"));
-    let shown = r.stdout.replace(&root.display().to_string(), "[ROOT]");
+    let shown = r
+        .stdout
+        .replace(&env.root().display().to_string(), "[ROOT]");
     assert!(
         shown.starts_with(
             "# Merged from: [ROOT]/org/config.toml, [ROOT]/house/config.toml, .proserunner/config.toml\n"

@@ -162,10 +162,11 @@ gitignore's rules:
 | `~/notes/**` | everything under `~/notes` |
 
 The base directory is the project root, or the config's directory, or
-for `--exclude`, the working directory, and `../` climbs from it. A pattern with no `/` before its end matches at
-any depth below the project root, or below the working directory
-outside a project and for `--exclude`. `*` doesn't cross a `/`, and `**` does. Negated
-patterns (`!…`) aren't supported.
+for `--exclude`, the working directory, and `../` climbs from it. A
+pattern with no `/` before its end, or only a leading `**/`, matches at
+any depth below the project root, or below the working directory outside
+a project and for `--exclude`. `*` doesn't cross a `/`, and `**` does.
+Negated patterns (`!…`) aren't supported.
 
 `.proserunnerignore` files (gitignore syntax) and `--exclude PATTERN`
 skip files too. A file you name is checked anyway, unless you pass

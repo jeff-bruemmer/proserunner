@@ -1,8 +1,10 @@
 //! Orders and numbers issues once, for every output format. Pure.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
+use std::ptr;
 
 use crate::lint::Issue;
 use crate::policy::{Suppressed, Suppression};
@@ -166,6 +168,8 @@ pub struct Reported<'report> {
     /// Why it wasn't reported, for an issue in [`Report::suppressed`];
     /// `None` for one that's reported.
     pub hidden: Option<Hidden<'report>>,
+    /// The document it's in.
+    document: &'report Document,
 }
 
 /// Why an issue in [`Report::suppressed`] wasn't reported.
@@ -207,7 +211,7 @@ fn shown(matched: &str) -> Cow<'_, str> {
 pub struct Report<'report> {
     /// Every document checked, with issues or without, in the order its
     /// issues are numbered.
-    pub files: Vec<ReportedFile<'report>>,
+    pub files: Vec<&'report Document>,
     /// In file, then source, order.
     pub issues: Vec<Reported<'report>>,
     /// The issues config, ignore lists and inline control hid, when the
@@ -218,49 +222,36 @@ pub struct Report<'report> {
     pub suppressed: Vec<Reported<'report>>,
 }
 
-/// A document in a [`Report`], and which of the report's issues are its:
-/// see [`Report::issues_by_file`].
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct ReportedFile<'report> {
-    /// The document.
-    pub document: &'report Document,
-    /// Where its issues end in [`Report::issues`]. They start where the
-    /// file before it ends.
-    issues_end: usize,
-    /// The same, in [`Report::suppressed`].
-    suppressed_end: usize,
-}
-
 impl<'report> Report<'report> {
     /// Each document with its issues, in order, and none for a document
-    /// without. Two documents shown by one name stay apart.
+    /// without. Two documents shown by one name stay apart. It goes by the
+    /// issues as they are now, so a caller can filter or sort them first.
     pub fn issues_by_file(
         &self,
-    ) -> impl Iterator<Item = (&'report Document, &[Reported<'report>])> {
-        by_file(&self.files, &self.issues, |f| f.issues_end)
+    ) -> impl Iterator<Item = (&'report Document, Vec<&Reported<'report>>)> {
+        by_file(&self.files, &self.issues)
     }
 
     /// Like [`Report::issues_by_file`], for the hidden issues.
     pub fn suppressed_by_file(
         &self,
-    ) -> impl Iterator<Item = (&'report Document, &[Reported<'report>])> {
-        by_file(&self.files, &self.suppressed, |f| f.suppressed_end)
+    ) -> impl Iterator<Item = (&'report Document, Vec<&Reported<'report>>)> {
+        by_file(&self.files, &self.suppressed)
     }
 }
 
-/// Each of `files` with its part of `issues`, which stops at `end`.
+/// Each of `files` with those of `issues` that are in it.
 fn by_file<'list, 'report>(
-    files: &'list [ReportedFile<'report>],
+    files: &'list [&'report Document],
     issues: &'list [Reported<'report>],
-    end: impl Fn(&ReportedFile<'report>) -> usize + 'list,
-) -> impl Iterator<Item = (&'report Document, &'list [Reported<'report>])> {
-    let mut start = 0;
-    files.iter().map(move |f| {
-        let own = start..end(f);
-        start = own.end;
-        (f.document, &issues[own])
-    })
+) -> impl Iterator<Item = (&'report Document, Vec<&'list Reported<'report>>)> {
+    let mut own: HashMap<*const Document, Vec<&Reported<'report>>> = HashMap::new();
+    for i in issues {
+        own.entry(ptr::from_ref(i.document)).or_default().push(i);
+    }
+    files
+        .iter()
+        .map(move |&f| (f, own.remove(&ptr::from_ref(f)).unwrap_or_default()))
 }
 
 /// An issue as [`build`] numbers it, without the work of placing and
@@ -365,11 +356,7 @@ pub fn build<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Report<'a> {
                 suppressed.push(r);
             }
         }
-        files.push(ReportedFile {
-            document: doc,
-            issues_end: issues.len(),
-            suppressed_end: suppressed.len(),
-        });
+        files.push(doc);
     }
     Report {
         files,
@@ -419,6 +406,7 @@ fn reported<'a>(
         source: &doc.source.text,
         lines: index.lines(&doc.source.text, line, last_line),
         hidden: None,
+        document: doc,
     })
 }
 
@@ -437,7 +425,7 @@ fn reason(why: &Suppression, doc: &Document, index: &LineIndex) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Document, LineIndex, Position};
+    use super::{Document, LineIndex, Position, Report};
     use crate::lint;
     use crate::policy::{Suppressed, Suppression};
     use crate::rules::{self, RuleIndex, RuleSet};
@@ -533,12 +521,26 @@ mod tests {
             document("a.md", "Utilize the the synergy.\n"),
             document("b.md", "Clean text.\n"),
         ];
-        let report = super::build(&rules, &documents);
-        let by_file: Vec<(&str, usize)> = report
-            .issues_by_file()
-            .map(|(d, issues)| (d.source.display.as_str(), issues.len()))
-            .collect();
-        assert_eq!(by_file, [("a.md", 1), ("a.md", 3), ("b.md", 0)]);
+        let mut report = super::build(&rules, &documents);
+        let by_file = |report: &Report<'_>| -> Vec<(String, usize)> {
+            report
+                .issues_by_file()
+                .map(|(d, issues)| (d.source.display.clone(), issues.len()))
+                .collect()
+        };
+        let expected = |counts: [usize; 3]| {
+            ["a.md", "a.md", "b.md"]
+                .map(str::to_owned)
+                .into_iter()
+                .zip(counts)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(by_file(&report), expected([1, 3, 0]));
+        // The issues are public, so a caller can reorder and filter them.
+        report.issues.reverse();
+        assert_eq!(by_file(&report), expected([1, 3, 0]));
+        report.issues.retain(|i| i.rule.id == "default/repetition");
+        assert_eq!(by_file(&report), expected([0, 1, 0]));
         assert!(report.suppressed_by_file().all(|(_, s)| s.is_empty()));
     }
 

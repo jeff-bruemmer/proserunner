@@ -97,10 +97,11 @@ pub(crate) fn write(ctx: &Ctx, scope: &ListScope, id: &str, level: Setting) -> R
     })
 }
 
-/// Writes `text` as `scope`'s config file, and returns its path. One that
-/// exists already is an error, and so are 0.8 settings to convert.
-pub fn create(ctx: &Ctx, scope: &ListScope, text: &str) -> Result<PathBuf> {
-    store::create(ctx, scope, &CONFIG, text)
+/// Makes `dirs` in `scope`'s directory, then writes `text` as its config
+/// file, and returns the file's path. A config that exists already is an
+/// error, and so are 0.8 settings to convert.
+pub fn create(ctx: &Ctx, scope: &ListScope, dirs: &[&str], text: &str) -> Result<PathBuf> {
+    store::create(ctx, scope, &CONFIG, dirs, text)
 }
 
 #[cfg(test)]

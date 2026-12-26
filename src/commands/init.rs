@@ -1,12 +1,13 @@
 //! `init`: a project's config and rules directory.
 
-use std::fs;
-
 use proserunner::config;
 use proserunner::ctx::{Ctx, ListScope, PROJECT_DIR};
 use proserunner::{Error, Result};
 
 use super::{EXIT_OK, console};
+
+/// Where a project's own rules go, in its settings directory.
+const RULES_DIR: &str = "rules";
 
 const PROJECT_CONFIG: &str = r#"# proserunner project config. Paths are relative to the project root.
 # 'proserunner config' shows the merged config and where each value
@@ -31,9 +32,8 @@ pub(crate) fn init(ctx: &Ctx) -> Result<u8> {
         ));
     }
     let project = ListScope::Project(ctx.cwd.clone());
-    let path = config::edit::create(ctx, &project, PROJECT_CONFIG)?;
-    let rules_dir = ctx.cwd.join(PROJECT_DIR).join("rules");
-    fs::create_dir_all(&rules_dir).map_err(|e| Error::io(&rules_dir, e))?;
+    let path = config::edit::create(ctx, &project, &[RULES_DIR], PROJECT_CONFIG)?;
+    let rules_dir = ctx.cwd.join(PROJECT_DIR).join(RULES_DIR);
     console::status(
         ctx,
         &format!(

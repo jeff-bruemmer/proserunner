@@ -141,7 +141,8 @@ fn build_set(globs: &[PathGlob]) -> Result<GlobSet, String> {
 
 /// The globs a gitignore-style pattern stands for: one for what it names,
 /// and one for everything under a directory it names. A pattern with a `/`
-/// is anchored to `base`, so its globs are absolute. One without matches
+/// is anchored to `base`, so its globs are absolute. One without, or with
+/// only a leading `**/`, matches
 /// at any depth below `root`, as a `.gitignore`'s patterns match only below
 /// its directory, never a directory a whole run is inside.
 fn compile(ctx: &Ctx, base: &Path, root: &Path, pattern: &str) -> Result<[PathGlob; 2], String> {
@@ -155,6 +156,14 @@ fn compile(ctx: &Ctx, base: &Path, root: &Path, pattern: &str) -> Result<[PathGl
     let (p, dir_only) = match p.strip_suffix('/') {
         Some(stripped) => (stripped, true),
         None => (p, false),
+    };
+    if p.trim_matches('/').is_empty() {
+        return Err(format!("`{pattern}` names no file or directory"));
+    }
+    // A leading `**/` is any depth, as no `/` is.
+    let p = match p.trim_start_matches("**/") {
+        name if name.contains('/') => p,
+        name => name,
     };
     let escaped = |dir: &Path| {
         let text = globset::escape(&dir.display().to_string());
@@ -222,6 +231,15 @@ mod tests {
         let dir = set("drafts/");
         assert!(dir.is_match(Path::new("/work/proj/docs/drafts/a.md")));
         assert!(!dir.is_match(Path::new("/work/proj/drafts.md")));
+        for same in ["drafts/", "**/drafts/"] {
+            assert!(set(same).is_match(Path::new("/elsewhere/drafts/a.md")));
+            assert!(set(same).same_files(&dir), "{same}");
+        }
+        assert!(!set("**/docs/legal").same_files(&set("docs/legal")));
+        for nothing in ["/", "//"] {
+            let e = Paths::try_new(&c, base, Some(base), written(nothing)).unwrap_err();
+            assert!(e.contains("names no file"), "{e}");
+        }
         // Only directories below the project root count, or for a file
         // outside it, those below the directory they share.
         let above = set("work/");

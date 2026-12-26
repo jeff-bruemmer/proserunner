@@ -73,10 +73,18 @@ pub(crate) fn edit<T>(
     Ok(out)
 }
 
-/// Writes `text` as `scope`'s file, which must not exist yet, and returns
-/// its path.
-pub(crate) fn create(ctx: &Ctx, scope: &ListScope, kind: &Kind, text: &str) -> Result<PathBuf> {
-    let path = scope.dir(ctx)?.join(kind.name);
+/// Makes `dirs` in `scope`'s directory, then writes `text` as its file,
+/// which must not exist yet, and returns the file's path. The file is last,
+/// so a failure leaves none, and the caller can try again.
+pub(crate) fn create(
+    ctx: &Ctx,
+    scope: &ListScope,
+    kind: &Kind,
+    dirs: &[&str],
+    text: &str,
+) -> Result<PathBuf> {
+    let scope_dir = scope.dir(ctx)?;
+    let path = scope_dir.join(kind.name);
     let absent = || {
         if path.exists() {
             Err(Error::Usage(format!(
@@ -93,6 +101,9 @@ pub(crate) fn create(ctx: &Ctx, scope: &ListScope, kind: &Kind, text: &str) -> R
     // Another run may have made it while this one waited.
     absent()?;
     kind.checked(text, &ctx.display(&path))?;
+    for dir in dirs.iter().map(|d| scope_dir.join(d)) {
+        fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+    }
     fsutil::write_atomic(&path, text)?;
     Ok(path)
 }
@@ -148,7 +159,7 @@ mod tests {
     fn a_new_file_is_created_once() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx(dir.path());
-        let create = |text| create(&ctx, &ListScope::Global, &KIND, text);
+        let create = |text| create(&ctx, &ListScope::Global, &KIND, &[], text);
         assert!(create("broken").is_err());
         // Of many at once, one makes the file and the rest leave it alone.
         let made = thread::scope(|s| {

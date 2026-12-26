@@ -120,15 +120,12 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, styled: bool) -> i
 
 /// One row per issue, under a line for each file. A hidden issue's row
 /// has no number, and ends with why it's hidden.
-fn rows<'r, 'i>(
+fn rows<'r: 'i, 'i>(
     out: &mut dyn Write,
     w: Widths,
-    files: impl Iterator<Item = (&'r Document, &'i [Reported<'r>])>,
+    files: impl Iterator<Item = (&'r Document, Vec<&'i Reported<'r>>)>,
     styled: bool,
-) -> io::Result<()>
-where
-    'r: 'i,
-{
+) -> io::Result<()> {
     let style = |s: Style| if styled { s } else { Style::new() };
 
     for (doc, issues) in files {
