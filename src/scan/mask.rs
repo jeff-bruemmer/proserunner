@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::Block;
-use super::view::PLACEHOLDER;
+use super::view::{HIDDEN_END, PLACEHOLDER};
 
 /// Config `mask` patterns, compiled.
 #[derive(Debug, Default)]
@@ -94,15 +94,24 @@ fn url_len(url: &str) -> usize {
 }
 
 /// Turns `ranges` of the view, each over whole characters, into
-/// placeholders. One single-byte placeholder per byte keeps the length,
-/// char boundaries and the source map valid; a run of them is one hidden
-/// thing.
-pub(super) fn hide(block: &mut Block, ranges: Vec<Range<usize>>) {
-    let placeholder = PLACEHOLDER.to_string();
+/// placeholders.
+fn hide(block: &mut Block, ranges: Vec<Range<usize>>) {
     for range in ranges {
-        let placeholders = placeholder.repeat(range.len());
-        block.text.replace_range(range, &placeholders);
+        hide_one(block, range, false);
     }
+}
+
+/// Turns `range` of the view, over whole characters, into placeholders,
+/// the last one marked if what they hide ends a sentence. One single-byte
+/// placeholder per byte keeps the length, char boundaries and the source
+/// map valid; a run of them is one hidden thing.
+pub(super) fn hide_one(block: &mut Block, range: Range<usize>, ends_sentence: bool) {
+    let mut hidden = PLACEHOLDER.to_string().repeat(range.len());
+    if ends_sentence {
+        hidden.pop();
+        hidden.push(HIDDEN_END);
+    }
+    block.text.replace_range(range, &hidden);
 }
 
 #[cfg(test)]

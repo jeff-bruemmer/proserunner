@@ -74,8 +74,8 @@ pub(super) fn is_opaque(name: &str) -> bool {
     matches!(role(name), Role::Pre | Role::Placeholder | Role::Hidden)
 }
 
-/// Elements whose content can't close what's open around them, among
-/// those that skip their content.
+/// Skipped elements that a start tag inside can't reach out of: `<li>` in
+/// an `<svg>` doesn't end the `<li>` around it.
 fn is_boundary(name: &str) -> bool {
     matches!(name, "math" | "object" | "svg" | "template")
 }
@@ -357,6 +357,10 @@ impl Scanner<'_> {
 
     /// Closes what a start tag for `name` at `at` ends, as HTML does.
     fn imply_ends(&mut self, at: usize, name: &str, role: Role) {
+        // Only a block ends anything.
+        if !is_block(role) {
+            return;
+        }
         let (closes, within): (&[&str], &[&str]) = match name {
             "li" => (&["li"], &["ul", "ol", "menu"]),
             "dt" | "dd" => (&["dt", "dd"], &["dl"]),
@@ -365,34 +369,33 @@ impl Scanner<'_> {
             "thead" | "tbody" | "tfoot" => (&["thead", "tbody", "tfoot"], &["table"]),
             _ => (&[], &[]),
         };
-        // Looks no further out than the innermost boundary.
-        let floor = self
-            .stack
-            .iter()
-            .rposition(|o| is_boundary(&o.name))
-            .map_or(0, |k| k + 1);
-        let innermost = |stack: &[Open], test: &dyn Fn(&Open) -> bool| {
-            stack[floor..].iter().rposition(test).map(|k| floor + k)
-        };
-        let found = innermost(&self.stack, &|o| {
-            closes.contains(&o.name.as_str()) || within.contains(&o.name.as_str())
-        });
+        let found = self
+            .innermost(|o| closes.contains(&o.name.as_str()) || within.contains(&o.name.as_str()));
         if let Some(k) = found
             && closes.contains(&self.stack[k].name.as_str())
         {
             self.pop_to(k, at);
         }
-        if !is_block(role) {
-            return;
-        }
         // A paragraph can't hold a block, nor a heading another heading.
-        if let Some(k) = innermost(&self.stack, &|o| is_block(o.role)) {
+        if let Some(k) = self.innermost(|o| is_block(o.role)) {
             let open = &self.stack[k];
             let heading = matches!(role, Role::Heading(_)) && matches!(open.role, Role::Heading(_));
             if open.name == "p" || heading {
                 self.pop_to(k, at);
             }
         }
+    }
+
+    /// The innermost open element that passes `test`, looking no further
+    /// out than the innermost boundary.
+    fn innermost(&self, test: impl Fn(&Open) -> bool) -> Option<usize> {
+        self.stack
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, o)| !is_boundary(&o.name))
+            .find(|(_, o)| test(o))
+            .map(|(k, _)| k)
     }
 
     /// Closes the element at `k` in the stack, and every one inside it.

@@ -60,12 +60,13 @@ enum Call {
 
 /// The call to `path`, such as `emph` or `table.cell`.
 fn call(path: &str) -> Call {
-    match path {
-        "table.header" | "table.footer" => return Call::Cells(Scope::Table),
-        "grid.header" | "grid.footer" => return Call::Cells(Scope::Paragraph),
-        _ => {}
-    }
-    match path.rsplit('.').next().unwrap_or(path) {
+    let name = match path {
+        // Holds cells, like the table or grid it's in.
+        "table.header" | "table.footer" => "table",
+        "grid.header" | "grid.footer" => "grid",
+        _ => path.rsplit_once('.').map_or(path, |(_, name)| name),
+    };
+    match name {
         "heading" => Call::Block(Scope::Heading, Some(1)),
         "title" => Call::Block(Scope::Heading, Some(0)),
         "par" | "block" | "align" | "pad" | "columns" | "place" | "rect" | "square" | "circle"
@@ -166,10 +167,8 @@ impl<'a> Scanner<'_, 'a> {
     fn func_call(&mut self, node: &LinkedNode<'a>, kind: Scope, level: Option<u8>) {
         let path = node
             .children()
-            .find_map(|c| match c.kind() {
-                K::Ident | K::FieldAccess => Some(c.get().full_text().to_string()),
-                _ => None,
-            })
+            .find(|c| matches!(c.kind(), K::Ident | K::FieldAccess))
+            .and_then(|c| self.source.get(c.range()))
             .unwrap_or_default();
         let Some(args) = child(node, K::Args) else {
             return;
@@ -186,7 +185,7 @@ impl<'a> Scanner<'_, 'a> {
                         .flatten()
                 })
         };
-        match call(&path) {
+        match call(path) {
             Call::Inline if content.is_empty() => {
                 self.view(kind, level).placeholder(node.offset());
             }

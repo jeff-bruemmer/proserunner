@@ -522,11 +522,11 @@ fn render_ignores(from: &str, accept: &[String], issues: &[Entry]) -> String {
     out
 }
 
-/// The file stems of built-in rules that 0.8 called something else, by
-/// their 0.8 name.
+/// 0.8 names of built-in rules, with their file stems, where the two
+/// differ.
 const RENAMED: [(&str, &str); 1] = [("regex", "heading-periods")];
 
-/// The file stem now of the built-in rule that 0.8 called `name`.
+/// The file stem of the built-in rule that 0.8 called `name`.
 fn builtin_stem(name: &str) -> &str {
     RENAMED
         .iter()

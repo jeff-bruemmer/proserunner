@@ -347,26 +347,11 @@ fn resolve(rules: &RuleSet, block: &Block, source: &str, mut hits: Vec<Hit>, out
             rule: h.rule,
             entry: h.entry,
             span: block.source_range(source, h.start..h.end),
-            matched: one_placeholder_each(matched),
+            matched: scan::one_placeholder_each(matched).collect(),
             args: h.args,
             level: rule.level_of(h.entry),
         });
     }
-}
-
-/// `matched` with each run of placeholders made one. Hidden text such as
-/// a URL is a placeholder per byte in a block, to keep its offsets, but
-/// it's one thing hidden.
-fn one_placeholder_each(matched: &str) -> String {
-    let mut out = String::with_capacity(matched.len());
-    for c in matched.chars() {
-        if !scan::is_hidden(c) {
-            out.push(c);
-        } else if !out.ends_with(scan::PLACEHOLDER) {
-            out.push(scan::PLACEHOLDER);
-        }
-    }
-    out
 }
 
 /// Which matches of a rule can overlap: `None` for its entries, or the

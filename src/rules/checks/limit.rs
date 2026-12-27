@@ -64,23 +64,9 @@ impl Unit {
         match self {
             Unit::Words => prose::words(text).count(),
             Unit::Sentences => prose::sentences(text).count(),
-            Unit::Characters => characters(text),
+            Unit::Characters => scan::one_placeholder_each(text).count(),
         }
     }
-}
-
-/// How many characters `text` shows: each run of placeholders, which is
-/// one thing hidden, counts once.
-fn characters(text: &str) -> usize {
-    let mut after_hidden = false;
-    text.chars()
-        .filter(|&c| {
-            let hidden = scan::is_hidden(c);
-            let repeat = hidden && after_hidden;
-            after_hidden = hidden;
-            !repeat
-        })
-        .count()
 }
 
 impl Display for Unit {

@@ -1,5 +1,6 @@
 //! Plain text: paragraphs separated by blank lines. Lines between ```
-//! fences are code; a line that also closes its backticks isn't a fence. An inline control directive is a line of its own.
+//! fences are code; a line that also closes its backticks isn't a fence.
+//! An inline control directive is a line of its own.
 
 use super::control;
 use super::view::ViewBuilder;

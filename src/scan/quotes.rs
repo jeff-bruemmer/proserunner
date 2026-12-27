@@ -11,24 +11,15 @@
 
 use std::ops::Range;
 
-use super::view::HIDDEN_END;
 use super::{Block, mask};
 use crate::prose;
 
 pub(super) fn mask(block: &mut Block) {
     let mut ranges = Vec::new();
     collect(&block.text, &mut ranges);
-    let ends: Vec<usize> = ranges
-        .iter()
-        .filter(|r| prose::ends_with_mark(&block.text[(*r).clone()]))
-        .map(|r| r.end)
-        .collect();
-    mask::hide(block, ranges);
-    // Hidden text is one byte per character, and so is the mark.
-    for end in ends {
-        block
-            .text
-            .replace_range(end - 1..end, HIDDEN_END.encode_utf8(&mut [0; 4]));
+    for range in ranges {
+        let ends_sentence = prose::ends_with_mark(&block.text[range.clone()]);
+        mask::hide_one(block, range, ends_sentence);
     }
 }
 

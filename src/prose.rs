@@ -224,10 +224,9 @@ fn silent_ending(w: &[char]) -> bool {
 /// A sentence ends at a run of `.`, `?`, `!` or `…`, with any closing
 /// quotes or brackets after it, or at a hidden quotation that ends with
 /// one, when space follows and the next word doesn't start with a
-/// lowercase letter. A period doesn't end one after
-/// an abbreviation with periods inside (`e.g.`, `U.S.`), an initial
-/// (`J.`), a title (`Dr.`), or an abbreviation before a number
-/// (`Fig. 3`).
+/// lowercase letter. A period doesn't end one after an abbreviation with
+/// periods inside (`e.g.`, `U.S.`), an initial (`J.`), a title (`Dr.`), or
+/// an abbreviation before a number (`Fig. 3`).
 pub fn sentences(text: &str) -> Sentences<'_> {
     Sentences {
         text,
@@ -337,10 +336,7 @@ fn dotted(word: &str) -> bool {
 /// placeholders.
 fn non_blank(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     let range = trimmed(text, range);
-    text[range.clone()]
-        .chars()
-        .any(|c| !c.is_whitespace() && !scan::is_hidden(c))
-        .then_some(range)
+    scan::has_prose(&text[range.clone()]).then_some(range)
 }
 
 /// Whether `c` is a letter, digit or `_`, which make up words and decide
