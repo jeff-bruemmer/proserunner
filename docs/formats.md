@@ -61,8 +61,9 @@ Markdown, as `@mdx-js/mdx` reads it, plus ESM, JSX and expressions.
 - **Prose:** what's prose in Markdown, and the content of JSX elements,
   such as `<Note>…</Note>`.
 - **Placeholders:** inline code, images, footnote references,
-  expressions in a sentence (`{props.year}`), and elements that hold no
-  prose, such as `<code>` and `<kbd>`.
+  expressions in a sentence (`{props.year}`), components with no
+  children in one (`<Icon />`), and elements that hold no prose, such as
+  `<code>` and `<kbd>`.
 - **Skipped:** `import` and `export`, expressions on lines of their own,
   JSX attributes and code blocks.
 
@@ -109,7 +110,7 @@ layout: docs                # not checked
 ## Plain text
 
 Paragraphs are separated by blank lines. Lines between ```` ``` ````
-fences are code.
+fences are code, but a line such as ```` ```this``` ```` is prose.
 
 ## HTML
 

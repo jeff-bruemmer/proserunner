@@ -360,8 +360,10 @@ fn resolve(rules: &RuleSet, block: &Block, source: &str, mut hits: Vec<Hit>, out
 fn one_placeholder_each(matched: &str) -> String {
     let mut out = String::with_capacity(matched.len());
     for c in matched.chars() {
-        if !(c == scan::PLACEHOLDER && out.ends_with(scan::PLACEHOLDER)) {
+        if !scan::is_hidden(c) {
             out.push(c);
+        } else if !out.ends_with(scan::PLACEHOLDER) {
+            out.push(scan::PLACEHOLDER);
         }
     }
     out

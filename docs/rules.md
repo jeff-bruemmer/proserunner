@@ -190,7 +190,8 @@ Reports each sentence or block longer than `max`.
 
 A sentence ends at `.`, `?`, `!` or `…` before a space and a word that
 doesn't start in lowercase, but not after an abbreviation or an
-initial, such as `e.g.`, `Dr.` or `Fig. 3`.
+initial, such as `e.g.`, `Dr.` or `Fig. 3`. A masked quotation that ends
+with one of those marks can end a sentence too.
 
 ### Capitalization
 

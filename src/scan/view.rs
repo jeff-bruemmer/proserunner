@@ -10,6 +10,15 @@ use super::{Block, Scope};
 /// across it and a word next to it still ends on a boundary.
 pub(crate) const PLACEHOLDER: char = '\u{1A}';
 
+/// Ends a run of placeholders whose hidden text ended a sentence, such as
+/// the quotation in `"Stop." Then`.
+pub(crate) const HIDDEN_END: char = '\u{19}';
+
+/// Whether `c` stands in for hidden text.
+pub(crate) fn is_hidden(c: char) -> bool {
+    matches!(c, PLACEHOLDER | HIDDEN_END)
+}
+
 pub(super) struct ViewBuilder {
     kind: Scope,
     level: Option<u8>,

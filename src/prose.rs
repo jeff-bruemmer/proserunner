@@ -6,7 +6,7 @@ use std::iter::Peekable;
 use std::ops::{Add, AddAssign, Range};
 use std::str::CharIndices;
 
-use crate::scan::PLACEHOLDER;
+use crate::scan::{self, HIDDEN_END};
 
 /// Titles that come before a name, lowercased: a period after one never
 /// ends a sentence.
@@ -222,8 +222,9 @@ fn silent_ending(w: &[char]) -> bool {
 /// nothing but hidden text, such as a quotation on its own, isn't one.
 ///
 /// A sentence ends at a run of `.`, `?`, `!` or `…`, with any closing
-/// quotes or brackets after it, when space follows and the next word
-/// doesn't start with a lowercase letter. A period doesn't end one after
+/// quotes or brackets after it, or at a hidden quotation that ends with
+/// one, when space follows and the next word doesn't start with a
+/// lowercase letter. A period doesn't end one after
 /// an abbreviation with periods inside (`e.g.`, `U.S.`), an initial
 /// (`J.`), a title (`Dr.`), or an abbreviation before a number
 /// (`Fig. 3`).
@@ -277,7 +278,13 @@ impl Iterator for Sentences<'_> {
 }
 
 fn is_terminal(c: char) -> bool {
-    matches!(c, '.' | '?' | '!' | '…')
+    matches!(c, '.' | '?' | '!' | '…' | HIDDEN_END)
+}
+
+/// Whether `text` ends with a mark that can end a sentence, before any
+/// closing quotes or brackets.
+pub(crate) fn ends_with_mark(text: &str) -> bool {
+    text.trim_end_matches(is_closer).ends_with(is_terminal)
 }
 
 fn is_closer(c: char) -> bool {
@@ -332,7 +339,7 @@ fn non_blank(text: &str, range: Range<usize>) -> Option<Range<usize>> {
     let range = trimmed(text, range);
     text[range.clone()]
         .chars()
-        .any(|c| !c.is_whitespace() && c != PLACEHOLDER)
+        .any(|c| !c.is_whitespace() && !scan::is_hidden(c))
         .then_some(range)
 }
 
@@ -431,6 +438,13 @@ mod tests {
             ("Use plan B. Then rest.", &["Use plan B. Then rest."]),
             // A placeholder (inline code) starts a sentence like a capital.
             ("Run it. \u{1A} prints.", &["Run it.", "\u{1A} prints."]),
+            // A hidden quotation that ends a sentence, or is one.
+            (
+                "He said \u{1A}\u{19} Then left.",
+                &["He said \u{1A}\u{19}", "Then left."],
+            ),
+            ("\u{1A}\u{19} he said.", &["\u{1A}\u{19} he said."]),
+            ("\u{1A}\u{19} Then he left.", &["Then he left."]),
             ("Ends with é. Ça va.", &["Ends with é.", "Ça va."]),
         ];
         for (text, expected) in cases {

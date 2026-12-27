@@ -10,8 +10,8 @@ use std::fs;
 use std::path::Path;
 
 use regex_syntax::ParserBuilder;
-use regex_syntax::hir::HirKind;
 use regex_syntax::hir::literal::{ExtractKind, Extractor};
+use regex_syntax::hir::{Hir, HirKind, Look};
 
 use super::edn::{self, Edn};
 use crate::error::{Error, Result};
@@ -37,6 +37,10 @@ fn convert_specimen(s: &str) -> Specimen {
     {
         return Specimen::Words(vec![word.to_owned()]);
     }
+    // The extractor reads past anchors, which a word can't hold.
+    if !only_word_edges(&hir) {
+        return Specimen::Pattern(bounded(s));
+    }
     let mut extractor = Extractor::new();
     extractor
         .kind(ExtractKind::Prefix)
@@ -56,6 +60,22 @@ fn convert_specimen(s: &str) -> Specimen {
         }
     }
     Specimen::Pattern(bounded(s))
+}
+
+/// Whether every assertion in `hir` is a word boundary, which a word has
+/// anyway: not `^`, `$` or `\B`.
+fn only_word_edges(hir: &Hir) -> bool {
+    hir.properties().look_set().iter().all(|look| {
+        matches!(
+            look,
+            Look::WordAscii
+                | Look::WordUnicode
+                | Look::WordStartAscii
+                | Look::WordStartUnicode
+                | Look::WordEndAscii
+                | Look::WordEndUnicode
+        )
+    })
 }
 
 fn bounded(s: &str) -> String {
@@ -382,6 +402,16 @@ mod tests {
             convert_specimen("e.g."),
             Specimen::Pattern(r"\b(?:e.g.)\b".into())
         );
+        assert_eq!(
+            convert_specimen(r"\bfoo\b"),
+            Specimen::Words(vec!["foo".into()])
+        );
+        for anchored in ["^However", "foo$", r"\Bfoo"] {
+            assert_eq!(
+                convert_specimen(anchored),
+                Specimen::Pattern(bounded(anchored))
+            );
+        }
     }
 
     #[test]

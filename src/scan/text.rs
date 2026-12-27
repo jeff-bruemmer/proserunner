@@ -1,5 +1,5 @@
 //! Plain text: paragraphs separated by blank lines. Lines between ```
-//! fences are code. An inline control directive is a line of its own.
+//! fences are code; a line that also closes its backticks isn't a fence. An inline control directive is a line of its own.
 
 use super::control;
 use super::view::ViewBuilder;
@@ -23,7 +23,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         offset += line.len();
         let content = line.trim_end_matches(['\n', '\r']);
 
-        if content.trim_start().starts_with("```") {
+        if is_fence(content) {
             finish(current.take(), &mut blocks);
             in_code = !in_code;
             continue;
@@ -56,6 +56,13 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
     Scanned { blocks, directives }
 }
 
+/// Whether `line` opens or closes code: three backticks or more, and none
+/// after them.
+fn is_fence(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("```") && !line.trim_start_matches('`').contains('`')
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::texts;
@@ -85,6 +92,15 @@ mod tests {
         let blocks = scan(src, with_code).blocks;
         assert_eq!(texts(&blocks), ["Before.", "let x = 1;", "After."]);
         assert_eq!(blocks[1].kind, Scope::Code);
+    }
+
+    #[test]
+    fn backticks_closed_on_their_line_arent_a_fence() {
+        let src = "One.\n\n```foo```\n\nTwo.\n````text\ncode\n````\nThree.\n";
+        assert_eq!(
+            texts(&scan(src, Options::default()).blocks),
+            ["One.", "```foo```", "Two.", "Three."]
+        );
     }
 
     #[test]

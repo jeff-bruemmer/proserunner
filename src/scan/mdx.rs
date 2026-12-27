@@ -163,7 +163,11 @@ impl Scanner<'_> {
                 | Node::LinkReference(_) => self.inlines(view, child),
                 Node::Break(_) => view.space(start),
                 Node::MdxJsxTextElement(element) => match element.name.as_deref() {
+                    Some("br") => view.space(start),
                     Some(name) if html::is_opaque(name) => view.placeholder(start),
+                    Some(name) if element.children.is_empty() && is_component(name) => {
+                        view.placeholder(start);
+                    }
                     _ => self.inlines(view, child),
                 },
                 Node::MdxTextExpression(_) => {
@@ -204,6 +208,12 @@ impl Scanner<'_> {
     }
 }
 
+/// Whether a JSX name is a component, which may show something with no
+/// children, and not an HTML element: `Icon`, `ui.Icon`.
+fn is_component(name: &str) -> bool {
+    name.contains('.') || !name.starts_with(|c: char| c.is_ascii_lowercase())
+}
+
 /// `node`'s source range.
 fn range(node: &Node) -> Option<(usize, usize)> {
     node.position().map(|p| (p.start.offset, p.end.offset))
@@ -232,6 +242,20 @@ mod tests {
                 ("Text with \u{1A} and Ctrl, \u{1A}.", None),
                 ("Inside a note.", None),
             ]
+        );
+    }
+
+    #[test]
+    fn inline_elements_with_no_children() {
+        assert_eq!(
+            prose("one<br/>two and <Icon/> three\n"),
+            ["one two and # three"]
+        );
+        assert_eq!(prose("A <ui.Icon /> b.\n"), ["A # b."]);
+        // An anchor and a break opportunity show nothing.
+        assert_eq!(
+            prose("<a id=\"x\"/>Some long<wbr/>word.\n"),
+            ["Some longword."]
         );
     }
 

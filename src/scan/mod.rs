@@ -34,7 +34,7 @@ pub(crate) use control::Control;
 pub use control::{ControlError, Directive, Word};
 pub use format::Format;
 pub use mask::Mask;
-pub(crate) use view::PLACEHOLDER;
+pub(crate) use view::{HIDDEN_END, PLACEHOLDER, is_hidden};
 
 /// What a scan hides from the rules besides markup, and which front
 /// matter it reads. By default, quoted text and code blocks are hidden,
