@@ -24,40 +24,54 @@ pub(super) fn mask(block: &mut Block) {
 }
 
 fn collect(text: &str, out: &mut Vec<Range<usize>>) {
-    // Every mark that opens a quote is one of these, or starts with 0xE2.
-    if !text.bytes().any(|b| matches!(b, b'"' | b'\'' | 0xE2)) {
-        return;
-    }
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let end_of = |i: usize| chars.get(i + 1).map_or(text.len(), |&(o, _)| o);
-    let mut i = 0;
-
-    let char_at = |i: Option<usize>| i.and_then(|i| chars.get(i)).map(|&(_, c)| c);
     let mut closers = Closers {
-        chars: &chars,
+        text,
         found: Vec::new(),
     };
-    while i < chars.len() {
-        let (start, c) = chars[i];
-        let (before, after) = (char_at(i.checked_sub(1)), char_at(Some(i + 1)));
+    let mut at = 0;
+    while let Some((start, c)) = next_mark(text, at) {
+        let end = start + c.len_utf8();
+        at = end;
+        let (before, after) = around(text, start, end);
         let close = match c {
-            '"' if opens(before, after) => Some('"'),
-            '\u{201C}' => Some('\u{201D}'),
-            '\'' | '\u{2018}' if delimits(i.checked_sub(1).map(|p| chars[p].1)) => {
-                Some(if c == '\'' { '\'' } else { '\u{2019}' })
-            }
-            _ => None,
+            '"' if opens(before, after) => '"',
+            '\u{201C}' => '\u{201D}',
+            '\'' if delimits(before) => '\'',
+            '\u{2018}' if delimits(before) => '\u{2019}',
+            _ => continue,
         };
-
-        if let Some(close) = close
-            && let Some(j) = closers.next(close, i + 1)
-        {
-            out.push(start..end_of(j));
-            i = j + 1;
-            continue;
+        if let Some(j) = closers.next(close, end) {
+            at = j + close.len_utf8();
+            out.push(start..at);
         }
-        i += 1;
     }
+}
+
+/// The first quote mark at or after byte `from`, and where it is. Reads
+/// bytes, and decodes only where a curly mark may start: with 0xE2.
+fn next_mark(text: &str, from: usize) -> Option<(usize, char)> {
+    let mut at = from;
+    loop {
+        at += text.as_bytes()[at..]
+            .iter()
+            .position(|b| matches!(b, b'"' | b'\'' | 0xE2))?;
+        let c = text.get(at..)?.chars().next()?;
+        if matches!(
+            c,
+            '"' | '\'' | '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}'
+        ) {
+            return Some((at, c));
+        }
+        at += c.len_utf8();
+    }
+}
+
+/// The chars on each side of `start..end`.
+fn around(text: &str, start: usize, end: usize) -> (Option<char>, Option<char>) {
+    (
+        text[..start].chars().next_back(),
+        text[end..].chars().next(),
+    )
 }
 
 /// Where each closing mark next is. Whether a char closes depends only on
@@ -65,13 +79,13 @@ fn collect(text: &str, out: &mut Vec<Range<usize>>) {
 /// what it found, and one that found nothing answers all later ones: the
 /// scan stays linear when quotes never close.
 struct Closers<'text> {
-    chars: &'text [(usize, char)],
+    text: &'text str,
     /// Per mark: where the last search started, and what it found.
     found: Vec<(char, usize, Option<usize>)>,
 }
 
 impl Closers<'_> {
-    /// The index of the first `close` at or after `from` that closes.
+    /// The offset of the first `close` at or after `from` that closes.
     fn next(&mut self, close: char, from: usize) -> Option<usize> {
         let last = self.found.iter().position(|&(c, ..)| c == close);
         if let Some(&(_, start, found)) = last.map(|k| &self.found[k])
@@ -80,17 +94,23 @@ impl Closers<'_> {
         {
             return found;
         }
-        let chars = self.chars;
-        let char_at = |j: Option<usize>| j.and_then(|j| chars.get(j)).map(|&(_, c)| c);
-        let found = (from..chars.len()).find(|&j| {
-            let (before, after) = (char_at(j.checked_sub(1)), char_at(Some(j + 1)));
-            chars[j].1 == close
+        let mut at = from;
+        let found = loop {
+            let Some((j, c)) = next_mark(self.text, at) else {
+                break None;
+            };
+            at = j + c.len_utf8();
+            let (before, after) = around(self.text, j, at);
+            if c == close
                 && match close {
                     '"' => closes(before, after),
                     '\'' | '\u{2019}' => delimits(after),
                     _ => true,
                 }
-        });
+            {
+                break Some(j);
+            }
+        };
         match last {
             Some(k) => self.found[k] = (close, from, found),
             None => self.found.push((close, from, found)),
@@ -169,6 +189,13 @@ mod tests {
             ["‘it’s a thing’"]
         );
         assert_eq!(quoted("She said 'it's a thing."), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn multibyte_neighbors_dont_move_a_quote() {
+        // The euro sign starts with the same byte as a curly quote.
+        assert_eq!(quoted("Pay €5 — “très cher” — now."), ["“très cher”"]);
+        assert_eq!(quoted("(\"é\")—\"€\"—é"), ["\"é\"", "\"€\""]);
     }
 
     #[test]
