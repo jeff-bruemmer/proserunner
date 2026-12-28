@@ -27,6 +27,19 @@ fn five_k_lines(text: &str) -> String {
     text.repeat(5000 / text.lines().count() + 1)
 }
 
+/// About 5,000 lines: the lines of `text` as four-line paragraphs, each
+/// with an apostrophe and a quotation. Many blocks, where `XLARGE` is a
+/// single one.
+fn paragraphs(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines
+        .chunks(4)
+        // Each paragraph is six lines, with its quotation and blank line.
+        .take(5000 / 6 + 1)
+        .map(|lines| format!("It's \"quoted\" here.\n{}\n\n", lines.join("\n")))
+        .collect()
+}
+
 /// The first 2 KB of `text`, ending at a line break, as `scripts/check-speed`
 /// cuts its sample.
 fn two_kb(text: &str) -> &str {
@@ -99,6 +112,7 @@ fn compile(c: &mut Criterion) {
 
 fn lint_5k_lines(c: &mut Criterion) {
     let set = RuleSet::compile(rules::builtin()).rules;
+    let paragraphs = paragraphs(XLARGE);
     let org = five_k_lines(ORG);
     let docs = five_k_lines(DOCS);
     let html = five_k_lines(HTML);
@@ -107,6 +121,11 @@ fn lint_5k_lines(c: &mut Criterion) {
     let typst = five_k_lines(TYPST);
     for (name, format, text) in [
         ("lint 5k lines", Format::Markdown, XLARGE),
+        (
+            "lint 5k lines (paragraphs)",
+            Format::Markdown,
+            paragraphs.as_str(),
+        ),
         ("lint 5k lines (org)", Format::Org, org.as_str()),
         ("lint 5k lines (docs)", Format::Markdown, docs.as_str()),
         ("lint 5k lines (html)", Format::Html, html.as_str()),

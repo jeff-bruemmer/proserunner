@@ -61,9 +61,15 @@ impl ViewBuilder {
     /// Appends source text that starts at source offset `at`, collapsing
     /// whitespace.
     pub(crate) fn push_source(&mut self, text: &str, at: usize) {
-        // Where the run of characters that aren't whitespace starts.
+        // Where the run being read starts.
         let mut start = 0;
         for (i, c) in text.char_indices().filter(|(_, c)| c.is_whitespace()) {
+            // A single space inside a run stays in it: it's the same in the
+            // view as in the source.
+            let next = text.as_bytes().get(i + 1);
+            if c == ' ' && i > start && next.is_some_and(u8::is_ascii_graphic) {
+                continue;
+            }
             self.push_run(&text[start..i], at + start);
             self.space(at + i);
             start = i + c.len_utf8();
@@ -126,7 +132,8 @@ impl ViewBuilder {
         }
     }
 
-    /// Appends `run`, which has no whitespace and is the source at `at`.
+    /// Appends `run`, the source at `at`, whose only whitespace is single
+    /// spaces between other characters.
     fn push_run(&mut self, run: &str, at: usize) {
         if run.is_empty() {
             return;
@@ -169,6 +176,19 @@ mod tests {
         let b = v.finish().unwrap();
         let start = b.text.find("café").unwrap();
         assert_eq!(&src[b.source_range(src, start..b.text.len())], "café");
+    }
+
+    #[test]
+    fn each_whitespace_reads_as_one_space() {
+        let src = "a b\tc \u{a0}d\u{2003}é f  \u{1}g";
+        let mut v = ViewBuilder::new(Scope::Paragraph, None);
+        v.push_source(src, 0);
+        let b = v.finish().unwrap();
+        assert_eq!(b.text, "a b c d é f \u{1}g");
+        for c in ["a", "b", "c", "d", "é", "f", "g"] {
+            let at = b.text.find(c).unwrap();
+            assert_eq!(&src[b.source_range(src, at..at + c.len())], c);
+        }
     }
 
     #[test]
