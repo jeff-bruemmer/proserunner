@@ -45,11 +45,7 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io:
 
 /// The name of the file at `path`, or `display` for standard input.
 fn name(path: Option<&Path>, display: &str, cwd: &Path) -> String {
-    match Located::of(path, cwd) {
-        Some(Located::Relative(rel)) => rel,
-        Some(Located::Absolute(path)) => path.display().to_string(),
-        None => display.to_owned(),
-    }
+    Located::of(path, cwd).map_or_else(|| display.to_owned(), Located::into_name)
 }
 
 fn error(out: &mut dyn Write, i: &Reported<'_>) -> io::Result<()> {

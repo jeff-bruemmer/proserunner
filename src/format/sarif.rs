@@ -178,16 +178,15 @@ fn invocations<'a>(report: &'a Report<'_>) -> Vec<Invocation<'a>> {
     if report.unchecked.is_empty() {
         return Vec::new();
     }
-    let notification = |message| Notification {
-        level: "error",
-        message: Text { text: message },
-    };
     vec![Invocation {
         execution_successful: false,
         tool_execution_notifications: report
             .unchecked
             .iter()
-            .map(|u| notification(u.message.as_str()))
+            .map(|u| Notification {
+                level: "error",
+                message: Text { text: &u.message },
+            })
             .collect(),
     }]
 }

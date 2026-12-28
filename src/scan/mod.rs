@@ -103,8 +103,7 @@ fn contained(scan: impl FnOnce() -> Scanned) -> Scanned {
     if cfg!(fuzzing) {
         return scan();
     }
-    contain::catch(scan)
-        .unwrap_or_else(|panic| Scanned::unread(format!("its parser failed ({panic})")))
+    contain::catch(scan).unwrap_or_else(Scanned::unread)
 }
 
 /// Hides what no rule should see in what a scanner found: URLs, what the

@@ -1147,15 +1147,15 @@ fn a_directive_naming_no_rule_is_an_error() {
     );
 }
 
+/// A directive that names no rule, so its file can't be checked.
+const TYPO: &str = "\n<!-- proserunner-disable default/hedgin -->\n";
+
 /// A directory with an issue in one file, and one file that can't be
 /// checked.
 fn one_bad_file() -> Env {
     let env = Env::new();
     env.write("docs/good.md", DIRTY);
-    env.write(
-        "docs/typo.md",
-        "Text.\n<!-- proserunner-disable default/hedgin -->\n",
-    );
+    env.write("docs/typo.md", &format!("Text.{TYPO}"));
     env
 }
 
@@ -1187,11 +1187,11 @@ fn formats_for_programs_list_what_wasnt_checked() {
         assert!(r.stdout.contains("typo.md:2:26"), "{format}: {}", r.stdout);
         r.stdout
     };
-    let json: serde_json::Value = serde_json::from_str(&output("json")).unwrap();
+    let json: Value = serde_json::from_str(&output("json")).unwrap();
     assert_eq!(json["unchecked"][0]["file"], "docs/typo.md");
     assert!(!json["issues"].as_array().unwrap().is_empty());
 
-    let sarif: serde_json::Value = serde_json::from_str(&output("sarif")).unwrap();
+    let sarif: Value = serde_json::from_str(&output("sarif")).unwrap();
     let invocation = &sarif["runs"][0]["invocations"][0];
     assert_eq!(invocation["executionSuccessful"], false);
 
@@ -1199,9 +1199,6 @@ fn formats_for_programs_list_what_wasnt_checked() {
     assert!(output("checkstyle").contains("<file name=\"docs/typo.md\">"));
     assert!(output("verbose").contains("Not checked:"));
 }
-
-/// A directive that names no rule, so its file can't be checked.
-const TYPO: &str = "\n<!-- proserunner-disable default/hedgin -->\n";
 
 #[test]
 fn a_run_that_checks_nothing_keeps_the_last_numbers() {

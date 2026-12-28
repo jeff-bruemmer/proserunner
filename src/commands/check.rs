@@ -99,7 +99,7 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
             Err(e) => {
                 let message = e.to_string();
                 console::warn(&message);
-                let (file, path) = named(ctx, &stdin, input);
+                let (file, path) = reader.name(input);
                 unchecked.push(Unchecked::new(file, path, message));
             }
         }
@@ -148,14 +148,6 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
 
 /// The output formats that show hidden issues.
 const SHOWS_SUPPRESSED: [Output; 3] = [Output::Group, Output::Plain, Output::Json];
-
-/// How a report shows `input`, and its absolute path, if it has one.
-fn named(ctx: &Ctx, stdin: &reading::Stdin, input: &Input) -> (String, Option<PathBuf>) {
-    match input {
-        Input::Stdin => (stdin.display.clone(), stdin.path.clone()),
-        Input::File { path, .. } => (ctx.display(path), Some(ctx.absolute(path))),
-    }
-}
 
 /// That a document was read as another format, and why, if it was.
 fn problem_text(checked: &Checked) -> Option<String> {

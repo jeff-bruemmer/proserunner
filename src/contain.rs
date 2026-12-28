@@ -16,14 +16,14 @@ thread_local! {
     static CATCHING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// What `f` returns, or the panic's message when it panics. Only for calls
+/// What `f` returns, or why there's nothing when it panics. Only for calls
 /// that change nothing outside them, which a panic could leave half
 /// changed.
 pub(crate) fn catch<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     let outer = CATCHING.replace(true);
     let result = panic::catch_unwind(AssertUnwindSafe(f));
     CATCHING.set(outer);
-    result.map_err(|payload| message(&*payload))
+    result.map_err(|payload| format!("its parser failed ({})", message(&*payload)))
 }
 
 /// What a panic said.
@@ -52,10 +52,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_panic_is_its_message() {
+    fn a_panic_says_what_failed() {
         assert_eq!(catch(|| 1), Ok(1));
         let n = 2;
-        assert_eq!(catch::<()>(|| panic!("plain")), Err("plain".into()));
-        assert_eq!(catch::<()>(|| panic!("made {n}")), Err("made 2".into()));
+        assert_eq!(
+            catch::<()>(|| panic!("plain")),
+            Err("its parser failed (plain)".into())
+        );
+        assert_eq!(
+            catch::<()>(|| panic!("made {n}")),
+            Err("its parser failed (made 2)".into())
+        );
     }
 }

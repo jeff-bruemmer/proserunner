@@ -24,13 +24,14 @@ pub(super) fn too_deep(source: &str) -> bool {
     let mut inline = Inline::default();
     source.lines().any(|line| {
         let text = line.trim_start();
-        if text.is_empty() || starts_item(text) {
+        let first = text.split_whitespace().next();
+        if first.is_none_or(starts_item) {
             inline.end_paragraph();
         }
-        if text.is_empty() {
+        let Some(word) = first else {
             return false;
-        }
-        openers.extend(opener(text));
+        };
+        openers.extend(opener(word));
         let indent = line.len() - text.len();
         while indents.pop_if(|i| *i >= indent).is_some() {}
         indents.push(indent);
@@ -43,24 +44,21 @@ pub(super) fn reason() -> String {
     format!("it opens more than {MAX} levels of markup")
 }
 
-/// What `text` opens without indentation, if it does: an Org headline or
-/// AsciiDoc item (`***`), an AsciiDoc block (`====`), or an Org block
-/// (`#+begin_quote`).
-fn opener(text: &str) -> Option<&str> {
+/// `word`, if a line that starts with it opens a level without
+/// indentation: an Org headline or AsciiDoc item (`***`), an AsciiDoc block
+/// (`====`), or an Org block (`#+begin_quote`).
+fn opener(word: &str) -> Option<&str> {
     const ORG_BLOCK: &str = "#+begin_";
-    let word = text.split_whitespace().next()?;
     let org_block = word
         .get(..ORG_BLOCK.len())
         .is_some_and(|start| start.eq_ignore_ascii_case(ORG_BLOCK));
     (org_block || ["*", ".", "=", "_"].iter().any(|mark| is_run(word, mark))).then_some(word)
 }
 
-/// Whether `text` starts a list item or an Org headline, which ends the
+/// Whether `word` starts a list item or an Org headline, which ends the
 /// paragraph before it.
-fn starts_item(text: &str) -> bool {
-    text.split_whitespace()
-        .next()
-        .is_some_and(|word| matches!(word, "-" | "+") || is_run(word, "*"))
+fn starts_item(word: &str) -> bool {
+    matches!(word, "-" | "+") || is_run(word, "*")
 }
 
 /// Whether `word` is `mark` over and over.

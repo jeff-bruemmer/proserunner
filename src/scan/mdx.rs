@@ -52,9 +52,7 @@ fn read(source: &str) -> Result<Node, String> {
         return Err(nesting::reason());
     }
     // markdown-rs panics on some input, such as `<A>x⏎---⏎`.
-    contain::catch(|| parse(source))
-        .map_err(|panic| format!("its parser failed ({panic})"))?
-        .map_err(|e| format!("it isn't valid MDX ({e})"))
+    contain::catch(|| parse(source))?.map_err(|e| format!("it isn't valid MDX ({e})"))
 }
 
 fn parse(source: &str) -> Result<Node, Message> {

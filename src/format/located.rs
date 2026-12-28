@@ -20,4 +20,12 @@ impl<'path> Located<'path> {
             Err(_) => Located::Absolute(path),
         })
     }
+
+    /// The path as text.
+    pub(super) fn into_name(self) -> String {
+        match self {
+            Located::Relative(rel) => rel,
+            Located::Absolute(path) => path.display().to_string(),
+        }
+    }
 }

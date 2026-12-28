@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use proserunner::check::{Checker, RunSettings};
 use proserunner::ctx::Ctx;
@@ -123,8 +123,6 @@ impl Run<'_> {
                 .map(|rule| rule.id.clone())
                 .collect()
         });
-        let unchecked: HashSet<&Path> =
-            unchecked.iter().filter_map(|u| u.path.as_deref()).collect();
         let Selection {
             chosen,
             missing,
@@ -134,7 +132,7 @@ impl Run<'_> {
             last,
             current,
             kept_rules.as_ref(),
-            &unchecked,
+            unchecked,
         )?;
         if numbered_now {
             console::status(
@@ -229,14 +227,14 @@ pub(crate) enum Missing {
 /// `--ignore-all`, which chooses every `current` issue. The numbers are
 /// the `last` run's when one was kept, so they name what a person saw,
 /// even after the files changed; otherwise, `current`'s. `kept_rules` are
-/// the ids `--rule` keeps, if it was given, and `unchecked` the files the
-/// run couldn't check. A number past the end is an error.
+/// the ids `--rule` keeps, if it was given, and `unchecked` the inputs
+/// the run couldn't check. A number past the end is an error.
 pub(crate) fn select(
     numbers: Option<&[RangeInclusive<usize>]>,
     last: Option<Vec<Shown>>,
     current: Vec<Shown>,
     kept_rules: Option<&HashSet<String>>,
-    unchecked: &HashSet<&Path>,
+    unchecked: &[Unchecked],
 ) -> Result<Selection> {
     let Some(numbers) = numbers else {
         return Ok(Selection {
@@ -264,7 +262,7 @@ pub(crate) fn select(
                 .is_some_and(|path| written.hides_issue(&c.rule, &ignores::key(&c.matched), path))
         }) {
             chosen.push(s);
-        } else if s.path.as_deref().is_some_and(|p| unchecked.contains(p)) {
+        } else if s.path.is_some() && unchecked.iter().any(|u| u.path == s.path) {
             missing.push((s, Missing::Unchecked));
         } else if kept_rules.is_some_and(|kept| !kept.contains(&s.rule)) {
             missing.push((s, Missing::LeftOutByRule));
@@ -322,6 +320,7 @@ fn described(s: &Shown) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
     use proserunner::report;
     use proserunner::scan::Format;
@@ -364,7 +363,7 @@ mod tests {
     fn a_number_past_the_end_says_how_many_there_are() {
         let past = |total: usize| {
             let current: Vec<Shown> = issues().into_iter().take(total).collect();
-            usage(select(Some(&numbers("2-4")), None, current, None, &HashSet::new()).unwrap_err())
+            usage(select(Some(&numbers("2-4")), None, current, None, &[]).unwrap_err())
         };
         assert_eq!(past(0), "--ignore-issues: this run found no issues");
         assert_eq!(
@@ -375,16 +374,8 @@ mod tests {
             past(3),
             "--ignore-issues: there's no issue 4; this run found 3 (1-3)"
         );
-        let last = usage(
-            select(
-                Some(&numbers("9")),
-                Some(issues()),
-                issues(),
-                None,
-                &HashSet::new(),
-            )
-            .unwrap_err(),
-        );
+        let last =
+            usage(select(Some(&numbers("9")), Some(issues()), issues(), None, &[]).unwrap_err());
         assert_eq!(
             last,
             "--ignore-issues: there's no issue 9; the last run found 3 (1-3)"
@@ -398,14 +389,7 @@ mod tests {
             shown(1, "corporate-speak", "Synergy"),
             shown(2, "jargon", "per your request"),
         ];
-        let selection = select(
-            Some(&numbers("1-2")),
-            Some(issues()),
-            current,
-            None,
-            &HashSet::new(),
-        )
-        .unwrap();
+        let selection = select(Some(&numbers("1-2")), Some(issues()), current, None, &[]).unwrap();
         assert_eq!(selection.chosen, [shown(2, "corporate-speak", "synergy")]);
         assert_eq!(
             selection.missing,
@@ -423,7 +407,7 @@ mod tests {
             Some(issues()),
             current,
             Some(&kept),
-            &HashSet::new(),
+            &[],
         )
         .unwrap();
         assert_eq!(selection.chosen, [shown(1, "needless-variants", "utilize")]);
@@ -438,7 +422,7 @@ mod tests {
 
     #[test]
     fn with_no_last_run_the_numbers_are_this_runs() {
-        let selection = select(Some(&numbers("2")), None, issues(), None, &HashSet::new()).unwrap();
+        let selection = select(Some(&numbers("2")), None, issues(), None, &[]).unwrap();
         assert!(selection.numbered_now);
         assert_eq!(selection.chosen, [shown(2, "corporate-speak", "synergy")]);
         assert!(selection.missing.is_empty());
@@ -446,7 +430,7 @@ mod tests {
 
     #[test]
     fn ignore_all_chooses_every_current_issue() {
-        let selection = select(None, Some(Vec::new()), issues(), None, &HashSet::new()).unwrap();
+        let selection = select(None, Some(Vec::new()), issues(), None, &[]).unwrap();
         assert_eq!(
             selection,
             Selection {
@@ -466,7 +450,7 @@ mod tests {
             Some(issues()),
             vec![elsewhere],
             None,
-            &HashSet::new(),
+            &[],
         )
         .unwrap();
         assert!(selection.chosen.is_empty());

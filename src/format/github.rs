@@ -22,10 +22,7 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io:
         let mut message = format!("\"{}\" -> {}", i.shown(), i.message);
         match Located::of(i.path, cwd) {
             Some(at) => {
-                let file = match at {
-                    Located::Relative(rel) => rel,
-                    Located::Absolute(path) => path.display().to_string(),
-                };
+                let file = at.into_name();
                 params.push(format!("file={}", property(&file)));
                 params.push(format!("line={}", i.line));
                 params.push(format!("endLine={}", i.end_line));
