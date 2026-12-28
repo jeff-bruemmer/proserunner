@@ -44,7 +44,9 @@ to the source, and returns a `Scanned`.
 the document as `Problem::Unread`, which `Checker` makes an error, and
 `check` reports it beside the other documents' issues. Nothing can catch
 a stack overflow, so the scanners whose parsers recurse without a limit
-(MDX, Org and AsciiDoc) ask `scan::nesting` first.
+(MDX, Org and AsciiDoc) ask `scan::nesting` first. AsciiDoc's parser has a
+limit for blocks, and leaves out what's past it, so its scanner reports
+that too.
 
 **Matching:**
 

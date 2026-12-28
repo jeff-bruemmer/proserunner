@@ -99,7 +99,8 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
             Err(e) => {
                 let message = e.to_string();
                 console::warn(&message);
-                unchecked.push(Unchecked::new(shown(ctx, &stdin, input), message));
+                let (file, path) = named(ctx, &stdin, input);
+                unchecked.push(Unchecked::new(file, path, message));
             }
         }
     }
@@ -110,18 +111,21 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         key: last_run::Key::new(ctx, &paths, args.stdin_filename.as_deref()),
     };
     if let Some(request) = &ignoring {
-        documents = run.ignore(request, documents)?;
+        documents = run.ignore(request, documents, &unchecked)?;
     }
     let mut report = report::build(&workspace.rules, &documents);
     report.unchecked = unchecked;
-    run.remember(&report);
+    // With nothing checked, the errors above say it all, and the numbers a
+    // person saw last are still the last run's.
+    let all_failed = report.files.is_empty() && !report.unchecked.is_empty();
+    if !all_failed {
+        run.remember(&report);
+    }
     if output.has_styles() && console::wants_styles() {
         console::styled_stdout(|out| format::write_styled(out, &report, output, &ctx.cwd))?;
     } else {
         console::stdout(|out| format::write(out, &report, output, &ctx.cwd))?;
     }
-    // With nothing checked, the errors above say it all.
-    let all_failed = report.files.is_empty() && !report.unchecked.is_empty();
     if output.has_summary() && !all_failed {
         for line in summary(&report) {
             console::status(ctx, &line);
@@ -145,11 +149,11 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
 /// The output formats that show hidden issues.
 const SHOWS_SUPPRESSED: [Output; 3] = [Output::Group, Output::Plain, Output::Json];
 
-/// How a report shows `input`.
-fn shown(ctx: &Ctx, stdin: &reading::Stdin, input: &Input) -> String {
+/// How a report shows `input`, and its absolute path, if it has one.
+fn named(ctx: &Ctx, stdin: &reading::Stdin, input: &Input) -> (String, Option<PathBuf>) {
     match input {
-        Input::Stdin => stdin.display.clone(),
-        Input::File { path, .. } => ctx.display(path),
+        Input::Stdin => (stdin.display.clone(), stdin.path.clone()),
+        Input::File { path, .. } => (ctx.display(path), Some(ctx.absolute(path))),
     }
 }
 

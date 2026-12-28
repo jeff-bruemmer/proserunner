@@ -11,12 +11,12 @@
 
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use proserunner::check::{Checker, RunSettings};
 use proserunner::ctx::Ctx;
 use proserunner::ignores::{self, Entry, Ignores};
-use proserunner::report::{Document, Report};
+use proserunner::report::{Document, Report, Unchecked};
 use proserunner::workspace::{Workspace, Writer};
 use proserunner::{Error, Result, english};
 
@@ -73,13 +73,15 @@ pub(crate) struct Run<'run> {
 
 impl Run<'_> {
     /// Ignores the issues of `documents` that `request` names, and returns
-    /// the documents as the next run will see them.
+    /// the documents as the next run will see them. `unchecked` are the
+    /// inputs this run has no documents for.
     pub(crate) fn ignore(
         &self,
         request: &Request,
         documents: Vec<Document>,
+        unchecked: &[Unchecked],
     ) -> Result<Vec<Document>> {
-        let ignored_in = self.write(request, &documents)?;
+        let ignored_in = self.write(request, &documents, unchecked)?;
         if ignored_in.is_empty() {
             return Ok(documents);
         }
@@ -100,7 +102,12 @@ impl Run<'_> {
 
     /// Adds the issues of `documents` that [`select`] chooses to the ignore
     /// list the request names, says so, and returns the files they're in.
-    fn write(&self, request: &Request, documents: &[Document]) -> Result<HashSet<PathBuf>> {
+    fn write(
+        &self,
+        request: &Request,
+        documents: &[Document],
+        unchecked: &[Unchecked],
+    ) -> Result<HashSet<PathBuf>> {
         let Run {
             ctx,
             workspace,
@@ -116,11 +123,19 @@ impl Run<'_> {
                 .map(|rule| rule.id.clone())
                 .collect()
         });
+        let unchecked: HashSet<&Path> =
+            unchecked.iter().filter_map(|u| u.path.as_deref()).collect();
         let Selection {
             chosen,
             missing,
             numbered_now,
-        } = select(numbers.as_deref(), last, current, kept_rules.as_ref())?;
+        } = select(
+            numbers.as_deref(),
+            last,
+            current,
+            kept_rules.as_ref(),
+            &unchecked,
+        )?;
         if numbered_now {
             console::status(
                 ctx,
@@ -130,6 +145,7 @@ impl Run<'_> {
         for (s, why) in &missing {
             let why = match why {
                 Missing::Gone => "isn't there any more",
+                Missing::Unchecked => "isn't ignored: its file wasn't checked",
                 Missing::LeftOutByRule => "isn't ignored: --rule leaves its rule out of this run",
             };
             console::status(ctx, &format!("[{}] {} {why}.", s.number, described(s)));
@@ -203,6 +219,8 @@ pub(crate) struct Selection {
 pub(crate) enum Missing {
     /// This run doesn't find it: it was fixed since.
     Gone,
+    /// Its file wasn't checked, so this run can't tell.
+    Unchecked,
     /// `--rule` leaves its rule out of this run, so this run can't tell.
     LeftOutByRule,
 }
@@ -211,13 +229,14 @@ pub(crate) enum Missing {
 /// `--ignore-all`, which chooses every `current` issue. The numbers are
 /// the `last` run's when one was kept, so they name what a person saw,
 /// even after the files changed; otherwise, `current`'s. `kept_rules` are
-/// the ids `--rule` keeps, if it was given. A number past the end is an
-/// error.
+/// the ids `--rule` keeps, if it was given, and `unchecked` the files the
+/// run couldn't check. A number past the end is an error.
 pub(crate) fn select(
     numbers: Option<&[RangeInclusive<usize>]>,
     last: Option<Vec<Shown>>,
     current: Vec<Shown>,
     kept_rules: Option<&HashSet<String>>,
+    unchecked: &HashSet<&Path>,
 ) -> Result<Selection> {
     let Some(numbers) = numbers else {
         return Ok(Selection {
@@ -245,6 +264,8 @@ pub(crate) fn select(
                 .is_some_and(|path| written.hides_issue(&c.rule, &ignores::key(&c.matched), path))
         }) {
             chosen.push(s);
+        } else if s.path.as_deref().is_some_and(|p| unchecked.contains(p)) {
+            missing.push((s, Missing::Unchecked));
         } else if kept_rules.is_some_and(|kept| !kept.contains(&s.rule)) {
             missing.push((s, Missing::LeftOutByRule));
         } else {
@@ -301,7 +322,6 @@ fn described(s: &Shown) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::Path;
 
     use proserunner::report;
     use proserunner::scan::Format;
@@ -344,7 +364,7 @@ mod tests {
     fn a_number_past_the_end_says_how_many_there_are() {
         let past = |total: usize| {
             let current: Vec<Shown> = issues().into_iter().take(total).collect();
-            usage(select(Some(&numbers("2-4")), None, current, None).unwrap_err())
+            usage(select(Some(&numbers("2-4")), None, current, None, &HashSet::new()).unwrap_err())
         };
         assert_eq!(past(0), "--ignore-issues: this run found no issues");
         assert_eq!(
@@ -355,7 +375,16 @@ mod tests {
             past(3),
             "--ignore-issues: there's no issue 4; this run found 3 (1-3)"
         );
-        let last = usage(select(Some(&numbers("9")), Some(issues()), issues(), None).unwrap_err());
+        let last = usage(
+            select(
+                Some(&numbers("9")),
+                Some(issues()),
+                issues(),
+                None,
+                &HashSet::new(),
+            )
+            .unwrap_err(),
+        );
         assert_eq!(
             last,
             "--ignore-issues: there's no issue 9; the last run found 3 (1-3)"
@@ -369,7 +398,14 @@ mod tests {
             shown(1, "corporate-speak", "Synergy"),
             shown(2, "jargon", "per your request"),
         ];
-        let selection = select(Some(&numbers("1-2")), Some(issues()), current, None).unwrap();
+        let selection = select(
+            Some(&numbers("1-2")),
+            Some(issues()),
+            current,
+            None,
+            &HashSet::new(),
+        )
+        .unwrap();
         assert_eq!(selection.chosen, [shown(2, "corporate-speak", "synergy")]);
         assert_eq!(
             selection.missing,
@@ -382,8 +418,14 @@ mod tests {
     fn an_issue_of_a_rule_left_out_by_rule_says_so() {
         let current = vec![shown(1, "needless-variants", "utilize")];
         let kept: HashSet<String> = ["default/needless-variants".to_owned()].into();
-        let selection =
-            select(Some(&numbers("1-2")), Some(issues()), current, Some(&kept)).unwrap();
+        let selection = select(
+            Some(&numbers("1-2")),
+            Some(issues()),
+            current,
+            Some(&kept),
+            &HashSet::new(),
+        )
+        .unwrap();
         assert_eq!(selection.chosen, [shown(1, "needless-variants", "utilize")]);
         assert_eq!(
             selection.missing,
@@ -396,7 +438,7 @@ mod tests {
 
     #[test]
     fn with_no_last_run_the_numbers_are_this_runs() {
-        let selection = select(Some(&numbers("2")), None, issues(), None).unwrap();
+        let selection = select(Some(&numbers("2")), None, issues(), None, &HashSet::new()).unwrap();
         assert!(selection.numbered_now);
         assert_eq!(selection.chosen, [shown(2, "corporate-speak", "synergy")]);
         assert!(selection.missing.is_empty());
@@ -404,7 +446,7 @@ mod tests {
 
     #[test]
     fn ignore_all_chooses_every_current_issue() {
-        let selection = select(None, Some(Vec::new()), issues(), None).unwrap();
+        let selection = select(None, Some(Vec::new()), issues(), None, &HashSet::new()).unwrap();
         assert_eq!(
             selection,
             Selection {
@@ -419,7 +461,14 @@ mod tests {
     fn an_issue_in_another_file_is_not_the_same() {
         let mut elsewhere = shown(1, "needless-variants", "utilize");
         elsewhere.path = Some(PathBuf::from("/w/b.md"));
-        let selection = select(Some(&numbers("1")), Some(issues()), vec![elsewhere], None).unwrap();
+        let selection = select(
+            Some(&numbers("1")),
+            Some(issues()),
+            vec![elsewhere],
+            None,
+            &HashSet::new(),
+        )
+        .unwrap();
         assert!(selection.chosen.is_empty());
         assert_eq!(selection.missing[0].1, Missing::Gone);
     }
@@ -443,7 +492,7 @@ mod tests {
         };
         let mut documents = vec![checked.document];
         if let Some(request) = &ignore {
-            documents = run.ignore(request, documents).unwrap();
+            documents = run.ignore(request, documents, &[]).unwrap();
         }
         let report = report::build(&workspace.rules, &documents);
         run.remember(&report);

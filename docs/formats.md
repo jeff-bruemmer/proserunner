@@ -33,7 +33,9 @@ The name is what `[formats]` in [config](config.md#formats) and
 **Nesting:** an Org or AsciiDoc file that nests more than 256 levels deep,
 or that opens more markup than that on one line without closing it, isn't
 checked, since its parser could crash or take minutes. An MDX file that
-does is read as Markdown, with a warning.
+does is read as Markdown, with a warning. An AsciiDoc file that nests
+blocks more than 32 levels deep isn't checked either, since its parser
+leaves out what's deeper.
 
 ## Standard input
 

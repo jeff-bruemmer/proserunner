@@ -19,11 +19,7 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io:
     writeln!(out, r#"<checkstyle version="{VERSION}">"#)?;
     for (doc, errors) in report.by_file(&report.issues) {
         let doc = &doc.source;
-        let name = match Located::of(doc.path.as_deref(), cwd) {
-            Some(Located::Relative(rel)) => rel,
-            Some(Located::Absolute(path)) => path.display().to_string(),
-            None => doc.display.clone(),
-        };
+        let name = name(doc.path.as_deref(), &doc.display, cwd);
         if errors.is_empty() {
             writeln!(out, r#"  <file name="{}"/>"#, escape(&name))?;
             continue;
@@ -35,7 +31,8 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io:
         writeln!(out, "  </file>")?;
     }
     for u in &report.unchecked {
-        writeln!(out, r#"  <file name="{}">"#, escape(&u.file))?;
+        let name = name(u.path.as_deref(), &u.file, cwd);
+        writeln!(out, r#"  <file name="{}">"#, escape(&name))?;
         writeln!(
             out,
             r#"    <error severity="error" message="{}" source="proserunner"/>"#,
@@ -44,6 +41,15 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io:
         writeln!(out, "  </file>")?;
     }
     writeln!(out, "</checkstyle>")
+}
+
+/// The name of the file at `path`, or `display` for standard input.
+fn name(path: Option<&Path>, display: &str, cwd: &Path) -> String {
+    match Located::of(path, cwd) {
+        Some(Located::Relative(rel)) => rel,
+        Some(Located::Absolute(path)) => path.display().to_string(),
+        None => display.to_owned(),
+    }
 }
 
 fn error(out: &mut dyn Write, i: &Reported<'_>) -> io::Result<()> {

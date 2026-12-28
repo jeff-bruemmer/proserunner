@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 
 use crate::lint::Issue;
@@ -212,15 +212,18 @@ fn shown(matched: &str) -> Cow<'_, str> {
 pub struct Unchecked {
     /// The input's path, as shown.
     pub file: String,
+    /// The input's absolute path; `None` for standard input without one.
+    pub path: Option<PathBuf>,
     /// Why it wasn't checked, naming the file.
     pub message: String,
 }
 
 impl Unchecked {
     /// An input that wasn't checked; see the fields for each part.
-    pub fn new(file: impl Into<String>, message: impl Into<String>) -> Self {
+    pub fn new(file: impl Into<String>, path: Option<PathBuf>, message: impl Into<String>) -> Self {
         Unchecked {
             file: file.into(),
+            path,
             message: message.into(),
         }
     }

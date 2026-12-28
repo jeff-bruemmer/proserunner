@@ -52,7 +52,8 @@ A rewrite in Rust. See [Upgrading from 0.8](docs/upgrading.md).
 - MDX that's read as Markdown, because it isn't valid, gets a warning.
 - Org and AsciiDoc files that nest more than 256 levels deep aren't
   checked, and MDX files that do are read as Markdown. They could crash
-  the run.
+  the run. Nor are AsciiDoc files that nest blocks more than 32 levels
+  deep, whose parser leaves out the rest.
 
 ### Added
 
