@@ -54,7 +54,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         view.push_source(content, at);
     }
     finish(current.take(), &mut blocks);
-    Scanned { blocks, directives }
+    Scanned::new(blocks, directives)
 }
 
 /// Whether `line` opens or closes code: three backticks or more, and none

@@ -9,11 +9,11 @@ use std::borrow::Cow;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::lint::{self, Exhausted};
+use crate::lint::{self, Exhausted, Linted};
 use crate::policy::{Keep, Policy};
 use crate::report::{Document, Position};
 use crate::rules::RuleSet;
-use crate::scan::{Mask, Options};
+use crate::scan::{self, Mask, Options, Problem, Scanned};
 use crate::source::Source;
 
 /// How a run reads documents, and what it keeps of their issues: config,
@@ -93,6 +93,9 @@ pub struct Checked {
     pub document: Document,
     /// One for each pattern that gave up.
     pub warnings: Vec<Warning>,
+    /// Set when it was read as another format. A document that wasn't read
+    /// is an [`Error::Unread`] instead.
+    pub problem: Option<Problem>,
 }
 
 impl<'run> Checker<'run> {
@@ -105,17 +108,84 @@ impl<'run> Checker<'run> {
         }
     }
 
-    /// Scans, lints and applies the policy to one document. An inline
+    /// Scans, lints and applies the policy to one document. A document
+    /// that its parser can't read is an [`Error::Unread`], and an inline
     /// control comment that names an unknown rule is an
     /// [`Error::Control`] at `display:line:col`.
     pub fn check(&self, source: Source) -> Result<Checked> {
-        let settings = self.settings;
         let linted = lint::document(
             self.rules,
             source.format,
             &source.text,
-            settings.scan_options(),
+            self.settings.scan_options(),
         );
+        self.decide(source, linted)
+    }
+
+    /// Like [`Checker::check`], for a document the caller scanned, such as
+    /// one in a format proserunner doesn't read. `scanned` holds what
+    /// [`ViewBuilder`](crate::scan::ViewBuilder) built from `source`'s
+    /// text. URLs, quoted text and `mask` are hidden here; which code
+    /// blocks and front matter to read is up to the caller.
+    /// `source.format` isn't used.
+    ///
+    /// ```
+    /// use proserunner::check::{Checker, RunSettings};
+    /// use proserunner::config::Config;
+    /// use proserunner::ignores::Ignores;
+    /// use proserunner::policy::Policy;
+    /// use proserunner::rules::{self, RuleSet};
+    /// use proserunner::scan::{Directive, Format, Scanned, Scope, ViewBuilder};
+    /// use proserunner::source::Source;
+    ///
+    /// /// Subtitles: a `NOTE` line is a comment, and one with an arrow a time.
+    /// fn scan(source: &str) -> Scanned {
+    ///     let (mut blocks, mut directives) = (Vec::new(), Vec::new());
+    ///     let mut at = 0;
+    ///     for line in source.split_inclusive('\n') {
+    ///         if let Some(comment) = line.strip_prefix("NOTE") {
+    ///             let start = at + "NOTE".len();
+    ///             directives.extend(Directive::parse(comment, start, at + line.len()));
+    ///         } else if !line.contains("-->") {
+    ///             let mut view = ViewBuilder::new(Scope::Paragraph, None);
+    ///             view.push_source(line, at);
+    ///             blocks.extend(view.finish());
+    ///         }
+    ///         at += line.len();
+    ///     }
+    ///     Scanned::new(blocks, directives)
+    /// }
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let rules = RuleSet::compile(rules::builtin()).rules;
+    /// let config = Config::default();
+    /// let policy = Policy::try_new(&config, &rules, Ignores::default())?;
+    /// let settings = RunSettings::try_new(&config)?;
+    /// let checker = Checker::new(&rules, &policy, &settings);
+    ///
+    /// let text = "00:01 --> 00:02\nWe utilize it.\nNOTE proserunner-disable\nWe utilize it.\n";
+    /// let source = Source::new("a.vtt", None, Format::Text, text);
+    /// let checked = checker.check_scanned(source, scan(text))?;
+    /// let found: Vec<&str> = checked.document.issues.iter().map(|i| &text[i.span.clone()]).collect();
+    /// assert_eq!(found, ["utilize"]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn check_scanned(&self, source: Source, mut scanned: Scanned) -> Result<Checked> {
+        scan::hide(&mut scanned, self.settings.scan_options());
+        let linted = lint::scanned(self.rules, &source.text, scanned);
+        self.decide(source, linted)
+    }
+
+    /// Applies the policy to what was found in `source`.
+    fn decide(&self, source: Source, mut linted: Linted) -> Result<Checked> {
+        let problem = linted.problem.take();
+        if let Some(Problem::Unread { why }) = problem {
+            return Err(Error::Unread {
+                origin: source.display,
+                why,
+            });
+        }
         let mut document = Document::new(source, Vec::new());
         let applied = self
             .policy
@@ -124,7 +194,7 @@ impl<'run> Checker<'run> {
                 &document.source.text,
                 linted,
                 document.index(),
-                &settings.keep,
+                &self.settings.keep,
             )
             .map_err(|e| {
                 let at = document.index().position(&document.source.text, e.at);
@@ -136,7 +206,11 @@ impl<'run> Checker<'run> {
         let warnings = exhausted_warnings(self.rules, &document, &applied.exhausted);
         document.issues = applied.issues;
         document.suppressed = applied.suppressed;
-        Ok(Checked { document, warnings })
+        Ok(Checked {
+            document,
+            warnings,
+            problem,
+        })
     }
 }
 

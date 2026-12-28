@@ -2,13 +2,14 @@
 //! columns count characters, and `end_column` is just past the match.
 //! Byte offsets are exact, for tools that edit the file. With
 //! `--show-suppressed`, `"suppressed"` lists the issues hidden, each with
-//! `hidden_by` and `reason`, and no number.
+//! `hidden_by` and `reason`, and no number. `"unchecked"` lists the inputs
+//! that weren't checked, when there are any.
 
 use std::io::{self, Write};
 
 use serde::Serialize;
 
-use crate::report::{Report, Reported};
+use crate::report::{Report, Reported, Unchecked};
 
 /// Bumped only when a field changes meaning or goes away.
 const VERSION: u32 = 1;
@@ -19,6 +20,23 @@ struct Output<'report> {
     issues: Vec<Issue<'report>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     suppressed: Vec<Issue<'report>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unchecked: Vec<Failure<'report>>,
+}
+
+#[derive(Serialize)]
+struct Failure<'report> {
+    file: &'report str,
+    message: &'report str,
+}
+
+impl<'report> Failure<'report> {
+    fn new(u: &'report Unchecked) -> Self {
+        Failure {
+            file: &u.file,
+            message: &u.message,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -76,6 +94,7 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>) -> io::Result<()> 
         version: VERSION,
         issues: report.issues.iter().map(Issue::new).collect(),
         suppressed: report.suppressed.iter().map(Issue::new).collect(),
+        unchecked: report.unchecked.iter().map(Failure::new).collect(),
     };
     serde_json::to_writer_pretty(&mut *out, &output)?;
     writeln!(out)

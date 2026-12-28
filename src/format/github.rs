@@ -1,7 +1,8 @@
 //! GitHub Actions workflow commands: one `::warning file=…::message` line
 //! per issue, which the runner shows as an annotation on the line. Hints
 //! are notices. Paths are relative to the working directory, which in a
-//! workflow is the repository.
+//! workflow is the repository. An input that wasn't checked is an error on
+//! no line.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -39,6 +40,9 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io:
         let title = format!("{} ({})", i.rule.name, i.rule.id);
         params.push(format!("title={}", property(&title)));
         writeln!(out, "::{command} {}::{}", params.join(","), data(&message))?;
+    }
+    for u in &report.unchecked {
+        writeln!(out, "::error title=Not checked::{}", data(&u.message))?;
     }
     Ok(())
 }

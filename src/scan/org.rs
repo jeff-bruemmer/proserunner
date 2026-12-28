@@ -18,13 +18,16 @@ use orgize::{Org, ParseConfig, SyntaxElement, SyntaxKind as K, SyntaxNode, TextR
 
 use super::control::{self, Directive};
 use super::view::ViewBuilder;
-use super::{Block, Options, Scanned, Scope};
+use super::{Block, Options, Scanned, Scope, nesting};
 
 /// Read before text that the parser leaves unparsed, such as a title, so
 /// that parsing it on its own finds a paragraph and not a list item.
 const PREFIX: &str = "x ";
 
 pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
+    if nesting::too_deep(source) {
+        return Scanned::unread(nesting::reason());
+    }
     let org = parse(source);
     let mut s = Scanner {
         source,
@@ -33,10 +36,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         directives: Vec::new(),
     };
     s.children(org.document().syntax(), Origin::SOURCE, Scope::Paragraph);
-    Scanned {
-        blocks: s.blocks,
-        directives: s.directives,
-    }
+    Scanned::new(s.blocks, s.directives)
 }
 
 /// `source` parsed with the TODO keywords its `#+TODO:` lines set. Those

@@ -35,7 +35,7 @@ use asciidoc_parser::{Document, HasSpan, Parser, Span};
 use super::control::{self, Directive};
 use super::html;
 use super::view::ViewBuilder;
-use super::{Block, Options, Scanned, Scope};
+use super::{Block, Options, Scanned, Scope, nesting};
 
 /// Read before a section title, which is parsed again on its own to get
 /// its inline markup: `{empty}` stands for nothing, and keeps the title
@@ -60,6 +60,9 @@ const REPLACEMENTS: [(char, &str); 10] = [
 const DIRECTIVES: [&str; 5] = ["ifdef::", "ifndef::", "ifeval::", "endif::", "include::"];
 
 pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
+    if nesting::too_deep(source) {
+        return Scanned::unread(nesting::reason());
+    }
     let read = without_directives(source);
     let doc = parse(&read);
     let s = Scanner {
@@ -74,10 +77,8 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
     for block in doc.child_blocks() {
         s.block(&mut out, block, Scope::Paragraph);
     }
-    Scanned {
-        directives: directives(source, &out.opaque),
-        blocks: out.blocks,
-    }
+    let directives = directives(source, &out.opaque);
+    Scanned::new(out.blocks, directives)
 }
 
 fn parse(text: &str) -> Document<'static> {

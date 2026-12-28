@@ -205,6 +205,27 @@ fn shown(matched: &str) -> Cow<'_, str> {
     }
 }
 
+/// An input a run couldn't check, such as a file it can't read. Its issues,
+/// if it has any, aren't in the report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Unchecked {
+    /// The input's path, as shown.
+    pub file: String,
+    /// Why it wasn't checked, naming the file.
+    pub message: String,
+}
+
+impl Unchecked {
+    /// An input that wasn't checked; see the fields for each part.
+    pub fn new(file: impl Into<String>, message: impl Into<String>) -> Self {
+        Unchecked {
+            file: file.into(),
+            message: message.into(),
+        }
+    }
+}
+
 /// Every issue of a run, numbered, for the output formats to print.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -220,6 +241,10 @@ pub struct Report<'report> {
     /// The `group`, `plain` and `json` formats show them; the others are
     /// for tools that act on issues, and leave them out.
     pub suppressed: Vec<Reported<'report>>,
+    /// The inputs that weren't checked. Empty from [`build`], which sees
+    /// only documents. `group`, `plain` and `table` leave them out, so a
+    /// caller says so another way.
+    pub unchecked: Vec<Unchecked>,
 }
 
 impl<'report> Report<'report> {
@@ -349,6 +374,7 @@ pub fn build<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Report<'a> {
         files,
         issues,
         suppressed,
+        unchecked: Vec::new(),
     }
 }
 

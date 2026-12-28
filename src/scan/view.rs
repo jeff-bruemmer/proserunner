@@ -37,7 +37,27 @@ pub(crate) fn one_placeholder_each(text: &str) -> impl Iterator<Item = char> {
     })
 }
 
-pub(super) struct ViewBuilder {
+/// Builds a [`Block`] from pieces of a document, in order. Each piece says
+/// where it is in the source, as a byte offset, so an issue in the block
+/// points there. Whitespace collapses across pieces.
+///
+/// ```
+/// use proserunner::scan::{Scope, ViewBuilder};
+///
+/// let source = "A **very\nunique** `x` idea.";
+/// let mut view = ViewBuilder::new(Scope::Paragraph, None);
+/// view.push_source("A ", 0);
+/// view.push_source("very\nunique", 4);
+/// view.push_source(" ", 17);
+/// view.placeholder(18);
+/// view.push_source(" idea.", 21);
+/// let block = view.finish().ok_or("no prose")?;
+/// assert_eq!(block.text(), "A very unique \u{1A} idea.");
+/// assert_eq!(&source[block.source_range(source, 2..13)], "very\nunique");
+/// # Ok::<(), &str>(())
+/// ```
+#[derive(Debug)]
+pub struct ViewBuilder {
     kind: Scope,
     level: Option<u8>,
     text: String,
@@ -48,7 +68,7 @@ pub(super) struct ViewBuilder {
 
 impl ViewBuilder {
     /// A block of `kind`; `level` is a heading's level.
-    pub(crate) fn new(kind: Scope, level: Option<u8>) -> Self {
+    pub fn new(kind: Scope, level: Option<u8>) -> Self {
         ViewBuilder {
             kind,
             level,
@@ -60,7 +80,7 @@ impl ViewBuilder {
 
     /// Appends source text that starts at source offset `at`, collapsing
     /// whitespace.
-    pub(crate) fn push_source(&mut self, text: &str, at: usize) {
+    pub fn push_source(&mut self, text: &str, at: usize) {
         // Where the run being read starts.
         let mut start = 0;
         for (i, c) in text.char_indices().filter(|(_, c)| c.is_whitespace()) {
@@ -82,7 +102,7 @@ impl ViewBuilder {
     /// start of `source`. When its last character has more than one byte,
     /// the last maps to the end, so a span over the text covers all of
     /// `source`; a one-byte `&` for `&amp;` can only point at its start.
-    pub(crate) fn push_rewritten(&mut self, text: &str, source: Range<usize>) {
+    pub fn push_rewritten(&mut self, text: &str, source: Range<usize>) {
         for c in text.chars() {
             if c.is_whitespace() {
                 self.space(source.start);
@@ -98,23 +118,27 @@ impl ViewBuilder {
     }
 
     /// A line break or other gap that reads as a space.
-    pub(crate) fn space(&mut self, at: usize) {
+    pub fn space(&mut self, at: usize) {
         if self.pending_space.is_none() {
             self.pending_space = Some(at);
         }
     }
 
-    pub(crate) fn placeholder(&mut self, at: usize) {
+    /// Something hidden at source offset `at`, such as inline code. No
+    /// phrase matches across it.
+    pub fn placeholder(&mut self, at: usize) {
         self.flush_space();
         self.push_char(PLACEHOLDER, at);
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    /// Whether nothing but whitespace has been added.
+    pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
 
     /// The finished block, or `None` if it holds no prose.
-    pub(crate) fn finish(self) -> Option<Block> {
+    #[must_use]
+    pub fn finish(self) -> Option<Block> {
         has_prose(&self.text).then_some(Block {
             kind: self.kind,
             level: self.level,

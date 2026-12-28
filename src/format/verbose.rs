@@ -11,6 +11,14 @@ use crate::report::{Report, Reported};
 pub(super) fn write(out: &mut dyn Write, report: &Report<'_>) -> io::Result<()> {
     writeln!(out, "# Proserunner results")?;
     writeln!(out)?;
+    if !report.unchecked.is_empty() {
+        writeln!(out, "Not checked:")?;
+        writeln!(out)?;
+        for u in &report.unchecked {
+            writeln!(out, "- {}", code(&u.message))?;
+        }
+        writeln!(out)?;
+    }
     let issues = &report.issues;
     if issues.is_empty() {
         return writeln!(out, "No issues found.");

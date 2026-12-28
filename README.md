@@ -125,7 +125,8 @@ exit 1, and the rest are warnings.
 
 Mistakes are never silent: a typo in config, a rule file or a directive
 is an error that names the file and line and suggests the closest match,
-and the run exits 2.
+and the run exits 2. A mistake in one document doesn't hide what the
+others hold.
 
 ## Editors and CI
 

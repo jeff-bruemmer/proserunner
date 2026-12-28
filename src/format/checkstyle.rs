@@ -1,7 +1,8 @@
 //! Checkstyle XML, which reviewdog, Jenkins and other CI tools read. Every
 //! file checked has a `<file>` element, with or without issues. Hints are
 //! `info`. Checkstyle has no end positions, so the message quotes the
-//! match. Paths are relative to the working directory when under it.
+//! match. Paths are relative to the working directory when under it. A file
+//! that wasn't checked has one error, with no line.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -31,6 +32,15 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io:
         for i in errors {
             error(out, i)?;
         }
+        writeln!(out, "  </file>")?;
+    }
+    for u in &report.unchecked {
+        writeln!(out, r#"  <file name="{}">"#, escape(&u.file))?;
+        writeln!(
+            out,
+            r#"    <error severity="error" message="{}" source="proserunner"/>"#,
+            escape(&u.message)
+        )?;
         writeln!(out, "  </file>")?;
     }
     writeln!(out, "</checkstyle>")
