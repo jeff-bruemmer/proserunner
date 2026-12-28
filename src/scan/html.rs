@@ -258,10 +258,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         }
     }
     s.finish();
-    Scanned {
-        blocks: s.blocks,
-        directives: s.directives,
-    }
+    Scanned::new(s.blocks, s.directives)
 }
 
 impl Scanner<'_> {

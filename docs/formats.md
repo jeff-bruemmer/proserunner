@@ -30,6 +30,13 @@ prose (a paragraph, a heading, a list item, a table cell) as one line:
 The name is what `[formats]` in [config](config.md#formats) and
 `--stdin-format` take.
 
+**Nesting:** an Org or AsciiDoc file that nests more than 256 levels deep,
+or that opens more markup than that on one line without closing it, isn't
+checked, since its parser could crash or take minutes. An MDX file that
+does is read as Markdown, with a warning. An AsciiDoc file that nests
+blocks more than 32 levels deep isn't checked either, since its parser
+leaves out what's deeper.
+
 ## Standard input
 
 `-` reads standard input, as Markdown unless `--stdin-format NAME` says
@@ -68,7 +75,7 @@ Markdown, as `@mdx-js/mdx` reads it, plus ESM, JSX and expressions.
   JSX attributes and code blocks.
 
 A file that isn't valid MDX, such as one with an unclosed tag, is read
-as Markdown, and so is one that markdown-rs fails on.
+as Markdown, with a warning, and so is one that markdown-rs fails on.
 
 ## Front matter
 
@@ -193,8 +200,8 @@ proserunner-disable-next-line [ids…]   rules off on the next line only
   ends.
 - **Front matter** comes before any directive, so use `--ignore-issues`
   or `accept` there.
-- **Mistakes:** a misspelled directive or rule id stops the run, as in
-  config.
+- **Mistakes:** a file with a misspelled directive or rule id isn't
+  checked. The run checks the others, and exits 2.
 
 ## JSON output
 
@@ -231,9 +238,13 @@ proserunner-disable-next-line [ids…]   rules off on the next line only
 - **`suppressed`:** with `--show-suppressed`, the hidden issues, each
   with no `number`, a `hidden_by` of `directive`, `off`, `accepted` or
   `ignored`, and a `reason` for people.
+- **`unchecked`:** when some files couldn't be checked, each one's `file`
+  and `message`. The run exits 2.
 - **`version`** goes up only when a field changes meaning or goes away.
 
-SARIF output counts columns in UTF-16 code units, as SARIF requires.
+SARIF output counts columns in UTF-16 code units, as SARIF requires. When
+some files couldn't be checked, its invocation has `executionSuccessful`
+`false`, and a notification for each.
 
 ## Checkstyle output
 
@@ -241,7 +252,8 @@ SARIF output counts columns in UTF-16 code units, as SARIF requires.
 [reviewdog](https://github.com/reviewdog/reviewdog) (`-f=checkstyle`)
 and Jenkins. Every file checked has a `<file>`, issues or not. The
 message quotes the match, since Checkstyle has no end position, and a
-hint's `severity` is `info`.
+hint's `severity` is `info`. A file that couldn't be checked has one
+error, with no line.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>

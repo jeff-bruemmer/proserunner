@@ -38,7 +38,15 @@ as a title's inline markup, the scanner parses that text again. Where a
 parser decodes text, `decoded::push` lines it up with the source. Each
 scanner builds its blocks with `ViewBuilder`, which collapses
 whitespace, turns non-prose into placeholders, and maps each byte back
-to the source, and returns `Scanned { blocks, directives }`.
+to the source, and returns a `Scanned`.
+
+**Failures** stay in their document. `scan` catches a panic and reports
+the document as `Problem::Unread`, which `Checker` makes an error, and
+`check` reports it beside the other documents' issues. Nothing can catch
+a stack overflow, so the scanners whose parsers recurse without a limit
+(MDX, Org and AsciiDoc) ask `scan::nesting` first. AsciiDoc's parser has a
+limit for blocks, and leaves out what's past it, so its scanner reports
+that too.
 
 **Matching:**
 
@@ -110,7 +118,10 @@ $ cargo check --manifest-path fuzz/Cargo.toml --bins
 `cargo test` covers neither doc links nor the fuzz targets. `unwrap`,
 `expect` and `panic!` are denied outside tests. Each black-box test gets
 its own home, config and cache directories. CI runs these checks, and
-`cargo package --locked`, on each pull request and each push to `main`.
+`cargo package --locked`, on each pull request and each push to `main`,
+and the tests on macOS and on the oldest Rust that `Cargo.toml` allows.
+Each week it fuzzes each target for ten minutes, and checks the
+dependencies for known vulnerabilities.
 
 Run the binary by hand with a scratch home too, so your own config and
 ignore lists in `~/.config/proserunner/` don't change what it finds:
@@ -162,8 +173,8 @@ $ target/x86_64-unknown-linux-gnu/release/rules corpus/rules ../defaults -max_to
 `seeds/scan/` holds the samples in `resources/`, each after a format
 byte that indexes `Format::all()` (bits 0–1, then 4–7; bit 2 is quoted
 text and bit 3 code blocks), so a new format shifts the ones after it.
-A panic inside a parser that a scanner calls through `contain::catch`
-isn't a crash. When a target finds one, add the input as a test beside
+A panic that a run would catch is a crash here, except in markdown-rs,
+whose panics the MDX scanner falls back on. When a target finds one, add the input as a test beside
 the code it broke, replay the files in `artifacts/` against the fix, and
 delete them.
 
@@ -185,6 +196,9 @@ numbers stay comparable.
   established parser with byte offsets, and a variant of `Format` with
   its arms in `src/scan/format.rs`. Add a sample to `resources/`, a fuzz
   seed, and the name to `--stdin-format`'s help in `src/cli.rs`.
+- **A format of your own**, without changing proserunner: build blocks
+  with `scan::ViewBuilder`, and give them to `Checker::check_scanned`. Its
+  docs have an example.
 - **A check:** add `src/rules/checks/<name>.rs` with its `Spec`,
   `compile`, `describe` and hooks (`wants`, for words the token tier
   finds; `block`; and `document`), a variant in `checks/check.rs`, and

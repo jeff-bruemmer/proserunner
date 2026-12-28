@@ -3,7 +3,9 @@
 //!
 //! Columns are UTF-16 code units, SARIF's default, because consumers that
 //! ignore `columnKind` assume it. Paths under the working directory are
-//! relative to `%SRCROOT%`, which is the working directory.
+//! relative to `%SRCROOT%`, which is the working directory. An input that
+//! wasn't checked makes the run's invocation unsuccessful, so its missing
+//! results don't read as fixed.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -32,7 +34,22 @@ struct Log<'report> {
 struct Run<'report> {
     tool: Tool<'report>,
     original_uri_base_ids: BTreeMap<&'static str, Uri>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    invocations: Vec<Invocation<'report>>,
     results: Vec<SarifResult<'report>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Invocation<'report> {
+    execution_successful: bool,
+    tool_execution_notifications: Vec<Notification<'report>>,
+}
+
+#[derive(Serialize)]
+struct Notification<'report> {
+    level: &'static str,
+    message: Text<'report>,
 }
 
 #[derive(Serialize)]
@@ -144,6 +161,7 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io:
                     uri: format!("{}/", file_uri(cwd).trim_end_matches('/')),
                 },
             )]),
+            invocations: invocations(report),
             results: report
                 .issues
                 .iter()
@@ -153,6 +171,24 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io:
     };
     serde_json::to_writer_pretty(&mut *out, &log)?;
     writeln!(out)
+}
+
+/// The failed invocation, when an input wasn't checked.
+fn invocations<'a>(report: &'a Report<'_>) -> Vec<Invocation<'a>> {
+    if report.unchecked.is_empty() {
+        return Vec::new();
+    }
+    vec![Invocation {
+        execution_successful: false,
+        tool_execution_notifications: report
+            .unchecked
+            .iter()
+            .map(|u| Notification {
+                level: "error",
+                message: Text { text: &u.message },
+            })
+            .collect(),
+    }]
 }
 
 fn descriptor(rule: &Rule) -> Descriptor<'_> {

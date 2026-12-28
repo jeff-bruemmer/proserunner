@@ -9,7 +9,7 @@ use std::ops::Range;
 use crate::prose;
 use crate::rules::checks::{Candidate, Covered, Doc, Found};
 use crate::rules::{Backtracking, EntryRef, Level, RuleIndex, RuleSet, Target};
-use crate::scan::{self, Block, Directive, Format, Options, Scanned};
+use crate::scan::{self, Block, Directive, Format, Options, Problem, Scanned};
 
 /// A match a rule reports: where it is, what found it, and how serious it
 /// is.
@@ -82,6 +82,8 @@ pub struct Linted {
     pub directives: Vec<Directive>,
     /// In block order, at most one per pattern and block.
     pub exhausted: Vec<Exhausted>,
+    /// What kept the document from being read as its format, if anything.
+    pub problem: Option<Problem>,
 }
 
 /// Scans `source` as `format` and matches every rule against its prose.
@@ -111,6 +113,7 @@ pub fn scanned(rules: &RuleSet, source: &str, scanned: Scanned) -> Linted {
     let blocks = &scanned.blocks;
     let mut linted = Linted {
         directives: scanned.directives,
+        problem: scanned.problem,
         ..Linted::default()
     };
     let mut candidates = Vec::new();

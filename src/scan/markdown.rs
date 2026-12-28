@@ -61,10 +61,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         rest
     });
     blocks.extend(rest.blocks);
-    Scanned {
-        blocks,
-        directives: rest.directives,
-    }
+    Scanned::new(blocks, rest.directives)
 }
 
 fn extensions() -> ParserOptions {
@@ -145,10 +142,7 @@ fn read<'a>(
         s.event(event, range.start, range.end);
     }
     s.close();
-    Some(Scanned {
-        blocks: s.blocks,
-        directives: s.directives,
-    })
+    Some(Scanned::new(s.blocks, s.directives))
 }
 
 impl<'src> Scanner<'src> {

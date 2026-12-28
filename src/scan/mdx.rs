@@ -8,7 +8,8 @@
 //! placeholder. Inline control directives go in comment expressions:
 //! `{/* proserunner-disable */}`.
 //!
-//! A file that isn't valid MDX is read as Markdown.
+//! A file that isn't valid MDX, or that nests too deep to read as MDX, is
+//! read as Markdown.
 
 use markdown::mdast::Node;
 use markdown::message::Message;
@@ -18,13 +19,22 @@ use super::control::{self, Directive};
 use super::decoded::{self, Escapes};
 use super::front_matter::{self, Syntax};
 use super::view::ViewBuilder;
-use super::{Block, Options, Scanned, Scope, html, markdown as commonmark};
+use super::{
+    Block, Format, Options, Problem, Scanned, Scope, html, markdown as commonmark, nesting,
+};
 use crate::contain;
 
 pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
-    // markdown-rs panics on some input, such as `<A>x⏎---⏎`.
-    let Some(Ok(root)) = contain::catch(|| parse(source)) else {
-        return commonmark::scan(source, options);
+    let root = match read(source) {
+        Ok(root) => root,
+        Err(why) => {
+            let mut scanned = commonmark::scan(source, options);
+            scanned.problem = Some(Problem::ReadAs {
+                format: Format::Markdown,
+                why,
+            });
+            return scanned;
+        }
     };
     let mut s = Scanner {
         source,
@@ -33,10 +43,16 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         directives: Vec::new(),
     };
     s.children(&root, Scope::Paragraph);
-    Scanned {
-        blocks: s.blocks,
-        directives: s.directives,
+    Scanned::new(s.blocks, s.directives)
+}
+
+/// `source` parsed, or why it can't be.
+fn read(source: &str) -> Result<Node, String> {
+    if nesting::too_deep(source) {
+        return Err(nesting::reason());
     }
+    // markdown-rs panics on some input, such as `<A>x⏎---⏎`.
+    contain::catch(|| parse(source))?.map_err(|e| format!("it isn't valid MDX ({e})"))
 }
 
 fn parse(source: &str) -> Result<Node, Message> {

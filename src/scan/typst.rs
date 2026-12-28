@@ -33,10 +33,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
     };
     s.flow(&root, Scope::Paragraph, None);
     s.comments(&root);
-    Scanned {
-        blocks: s.blocks,
-        directives: s.directives,
-    }
+    Scanned::new(s.blocks, s.directives)
 }
 
 /// What a function call is to the prose around it.

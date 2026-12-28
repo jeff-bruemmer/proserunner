@@ -34,6 +34,8 @@ Exit status:
 | 2 | Tool, flag, file or config error |
 
 An exit status of 2 is not a prose issue. Read stderr and fix the cause.
+Issues on stdout are still good, but files that stderr names were not
+checked. `-o json` lists them under `unchecked`.
 
 ## Work loop
 

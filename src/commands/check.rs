@@ -11,9 +11,9 @@ use proserunner::config;
 use proserunner::ctx::Ctx;
 use proserunner::format::Output;
 use proserunner::reading;
-use proserunner::report::{self, Document, Report};
+use proserunner::report::{self, Document, Report, Unchecked};
 use proserunner::rules::{Level, RuleIndex, RuleSet};
-use proserunner::scan::Format;
+use proserunner::scan::{Format, Problem};
 use proserunner::walk::{self, Filters, FormatOf, Input};
 use proserunner::workspace::{UseIgnores, Workspace};
 use proserunner::{Error, Result};
@@ -76,26 +76,34 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     let reader = reading::Files::new(ctx, &stdin);
     let checker = Checker::new(&workspace.rules, &workspace.policy, &settings);
     let check = |input: &Input| check_input(&reader, &checker, input);
-    let read: Vec<CheckedInput> = match walk.inputs.as_slice() {
+    let results: Vec<Result<CheckedInput>> = match walk.inputs.as_slice() {
         // Starting the thread pool costs more than checking most files.
-        [input] => vec![check(input)?],
-        inputs => inputs.par_iter().map(check).collect::<Result<_>>()?,
+        [input] => vec![check(input)],
+        inputs => inputs.par_iter().map(check).collect(),
     };
-    let mut documents: Vec<Document> = read
-        .into_iter()
-        .filter_map(|r| match r {
-            CheckedInput::Checked(checked) => {
+    let mut documents: Vec<Document> = Vec::new();
+    let mut unchecked: Vec<Unchecked> = Vec::new();
+    for (input, result) in walk.inputs.iter().zip(results) {
+        match result {
+            Ok(CheckedInput::Checked(checked)) => {
+                if let Some(warning) = problem_text(&checked) {
+                    console::warn(&warning);
+                }
                 for w in &checked.warnings {
                     console::warn(&warning_text(w));
                 }
-                Some(checked.document)
+                documents.push(checked.document);
             }
-            CheckedInput::Skipped(why) => {
-                console::warn(&why);
-                None
+            Ok(CheckedInput::Skipped(why)) => console::warn(&why),
+            // One input's mistake doesn't hide what the others hold.
+            Err(e) => {
+                let message = e.to_string();
+                console::warn(&message);
+                let (file, path) = reader.name(input);
+                unchecked.push(Unchecked::new(file, path, message));
             }
-        })
-        .collect();
+        }
+    }
     let run = ignore_by_number::Run {
         ctx,
         workspace: &workspace,
@@ -103,16 +111,22 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         key: last_run::Key::new(ctx, &paths, args.stdin_filename.as_deref()),
     };
     if let Some(request) = &ignoring {
-        documents = run.ignore(request, documents)?;
+        documents = run.ignore(request, documents, &unchecked)?;
     }
-    let report = report::build(&workspace.rules, &documents);
-    run.remember(&report);
+    let mut report = report::build(&workspace.rules, &documents);
+    report.unchecked = unchecked;
+    // With nothing checked, the errors above say it all, and the numbers a
+    // person saw last are still the last run's.
+    let all_failed = report.files.is_empty() && !report.unchecked.is_empty();
+    if !all_failed {
+        run.remember(&report);
+    }
     if output.has_styles() && console::wants_styles() {
         console::styled_stdout(|out| format::write_styled(out, &report, output, &ctx.cwd))?;
     } else {
         console::stdout(|out| format::write(out, &report, output, &ctx.cwd))?;
     }
-    if output.has_summary() {
+    if output.has_summary() && !all_failed {
         for line in summary(&report) {
             console::status(ctx, &line);
         }
@@ -124,7 +138,7 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
         );
     }
 
-    if broken_rules(&workspace) {
+    if broken_rules(&workspace) || !report.unchecked.is_empty() {
         return Ok(EXIT_ERROR);
     }
     let fail_on = args.fail_on.unwrap_or(config.fail_on.value);
@@ -134,6 +148,18 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
 
 /// The output formats that show hidden issues.
 const SHOWS_SUPPRESSED: [Output; 3] = [Output::Group, Output::Plain, Output::Json];
+
+/// That a document was read as another format, and why, if it was.
+fn problem_text(checked: &Checked) -> Option<String> {
+    match checked.problem.as_ref()? {
+        Problem::ReadAs { format, why } => Some(format!(
+            "{}: read as {}, because {why}",
+            checked.document.source.display,
+            format.name()
+        )),
+        _ => None,
+    }
+}
 
 /// `w` as one line, saying where its pattern gave up and how many other
 /// blocks it did too.
@@ -202,6 +228,14 @@ fn summary(report: &Report<'_>) -> Vec<String> {
         report.issues.len(),
         &levels,
     )];
+    let unchecked = report.unchecked.len();
+    if unchecked > 0 {
+        let were = if unchecked == 1 { "wasn't" } else { "weren't" };
+        lines.push(format!(
+            "{} {were} checked (see above).",
+            english::count(unchecked, "file")
+        ));
+    }
     let hidden = report.suppressed.len();
     if hidden > 0 {
         let are = if hidden == 1 { "is" } else { "are" };

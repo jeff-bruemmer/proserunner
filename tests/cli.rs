@@ -1147,6 +1147,140 @@ fn a_directive_naming_no_rule_is_an_error() {
     );
 }
 
+/// A directive that names no rule, so its file can't be checked.
+const TYPO: &str = "\n<!-- proserunner-disable default/hedgin -->\n";
+
+/// A directory with an issue in one file, and one file that can't be
+/// checked.
+fn one_bad_file() -> Env {
+    let env = Env::new();
+    env.write("docs/good.md", DIRTY);
+    env.write("docs/typo.md", &format!("Text.{TYPO}"));
+    env
+}
+
+#[test]
+fn a_file_that_cant_be_checked_doesnt_hide_the_others() {
+    let env = one_bad_file();
+    let r = run(env.cmd().arg("docs"));
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stdout.contains("docs/good.md"), "{}", r.stdout);
+    assert!(
+        r.stderr
+            .starts_with("proserunner: docs/typo.md:2:26: no rule has the id"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr.contains("1 file wasn't checked (see above)."),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn formats_for_programs_list_what_wasnt_checked() {
+    let env = one_bad_file();
+    let output = |format: &str| {
+        let r = run(env.cmd().args(["docs", "-o", format]));
+        assert_eq!(r.code, 2, "{}", r.stderr);
+        assert!(r.stdout.contains("typo.md:2:26"), "{format}: {}", r.stdout);
+        r.stdout
+    };
+    let json: Value = serde_json::from_str(&output("json")).unwrap();
+    assert_eq!(json["unchecked"][0]["file"], "docs/typo.md");
+    assert!(!json["issues"].as_array().unwrap().is_empty());
+
+    let sarif: Value = serde_json::from_str(&output("sarif")).unwrap();
+    let invocation = &sarif["runs"][0]["invocations"][0];
+    assert_eq!(invocation["executionSuccessful"], false);
+
+    assert!(output("github").contains("::error title=Not checked::docs/typo.md"));
+    assert!(output("checkstyle").contains("<file name=\"docs/typo.md\">"));
+    assert!(output("verbose").contains("Not checked:"));
+}
+
+#[test]
+fn a_run_that_checks_nothing_keeps_the_last_numbers() {
+    let env = Env::new();
+    env.write("a.md", DIRTY);
+    assert_eq!(run(env.cmd().arg("a.md")).code, 1);
+    env.write("a.md", &format!("{DIRTY}{TYPO}"));
+    assert_eq!(run(env.cmd().arg("a.md")).code, 2);
+    env.write("a.md", DIRTY);
+    let r = run(env.cmd().args(["a.md", "--ignore-issues", "1"]));
+    assert!(r.stderr.contains("Ignored 1 issue"), "{}", r.stderr);
+}
+
+#[test]
+fn an_issue_in_a_file_that_cant_be_checked_isnt_called_gone() {
+    let env = Env::new();
+    env.write("docs/a.md", "We utilize it.\n");
+    env.write("docs/b.md", "We utilize it.\n");
+    assert_eq!(run(env.cmd().arg("docs")).code, 1);
+    env.write("docs/a.md", &format!("We utilize it.\n{TYPO}"));
+    let r = run(env.cmd().args(["docs", "--ignore-issues", "1-2"]));
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr.contains(
+            "[1] \"utilize\" in docs/a.md (default/needless-variants) isn't ignored: its file wasn't checked."
+        ),
+        "{}",
+        r.stderr
+    );
+    assert!(r.stderr.contains("Ignored 1 issue"), "{}", r.stderr);
+}
+
+#[test]
+fn checkstyle_names_every_file_outside_the_working_directory_alike() {
+    let env = Env::new();
+    // Under the home directory, which other output shows as `~`.
+    env.write("home/docs/good.md", DIRTY);
+    env.write("home/docs/typo.md", TYPO);
+    let r = run(env
+        .cmd_in("elsewhere")
+        .args(["../home/docs", "-o", "checkstyle"]));
+    let dirs: Vec<&str> = r
+        .stdout
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("<file name=\"")?.split('"').next())
+        .filter_map(|name| name.rsplit_once('/').map(|(dir, _)| dir))
+        .collect();
+    assert_eq!(dirs.len(), 2, "{}", r.stdout);
+    let docs = env.path("home/docs");
+    assert!(dirs.iter().all(|d| Path::new(d) == docs), "{}", r.stdout);
+}
+
+#[test]
+fn a_file_that_nests_too_deep_is_an_error_and_the_rest_are_checked() {
+    let env = Env::new();
+    let deep = format!("{}a{}\n", "[fn::".repeat(10_000), "]".repeat(10_000));
+    env.write("docs/deep.org", &deep);
+    env.write("docs/good.md", DIRTY);
+    let r = run(env.cmd().args(["docs", "-o", "plain"]));
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stdout.contains("docs/good.md:"), "{}", r.stdout);
+    assert_eq!(
+        r.stderr,
+        "proserunner: docs/deep.org: not checked, because it opens more than 256 levels of markup\n"
+    );
+}
+
+#[test]
+fn mdx_read_as_markdown_says_so() {
+    let env = Env::new();
+    env.write("a.mdx", "<Note>We utilize it.\n");
+    let r = run(env.cmd().args(["a.mdx", "-o", "plain"]));
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    assert!(r.stdout.starts_with("a.mdx:1:"), "{}", r.stdout);
+    assert!(
+        r.stderr
+            .starts_with("proserunner: a.mdx: read as markdown, because it isn't valid MDX"),
+        "{}",
+        r.stderr
+    );
+}
+
 #[test]
 fn a_reader_that_goes_away_is_not_an_error() {
     let env = Env::new();

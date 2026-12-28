@@ -77,21 +77,20 @@ impl Files<'_> {
                 path,
                 format,
                 named,
-            } => self.file(path, *format, *named),
+            } => {
+                let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
+                let (display, absolute) = self.name(input);
+                text(bytes, path, display, absolute, *format, *named)
+            }
         }
     }
 
-    /// A file's text, as a named file or one a walk found.
-    fn file(&self, path: &Path, format: Format, named: bool) -> Result<Read> {
-        let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
-        text(
-            bytes,
-            path,
-            self.ctx.display(path),
-            Some(self.ctx.absolute(path)),
-            format,
-            named,
-        )
+    /// How a report shows `input`, and its absolute path, if it has one.
+    pub fn name(&self, input: &Input) -> (String, Option<PathBuf>) {
+        match input {
+            Input::Stdin => (self.stdin.display.clone(), self.stdin.path.clone()),
+            Input::File { path, .. } => (self.ctx.display(path), Some(self.ctx.absolute(path))),
+        }
     }
 
     /// Standard input as a named input: too large and not text are errors.
@@ -110,11 +109,12 @@ impl Files<'_> {
         if bytes.len() as u64 > walk::MAX_FILE_BYTES {
             return Err(Error::TooLarge(STDIN_NAME.into()));
         }
+        let (display, path) = self.name(&Input::Stdin);
         text(
             bytes,
             Path::new(STDIN_NAME),
-            self.stdin.display.clone(),
-            self.stdin.path.clone(),
+            display,
+            path,
             self.stdin.format,
             /*named=*/ true,
         )

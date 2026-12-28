@@ -46,6 +46,15 @@ A rewrite in Rust. See [Upgrading from 0.8](docs/upgrading.md).
 - A pattern with lookaround doesn't warn that it gave up in a very long
   block that it can't match, or in one outside its rule's scope.
 
+- A file that can't be checked, such as one with a misspelled directive,
+  no longer hides the other files' issues. The run still exits 2, and
+  `json`, `sarif`, `github`, `checkstyle` and `verbose` output list it.
+- MDX that's read as Markdown, because it isn't valid, gets a warning.
+- Org and AsciiDoc files that nest more than 256 levels deep aren't
+  checked, and MDX files that do are read as Markdown. They could crash
+  the run. Nor are AsciiDoc files that nest blocks more than 32 levels
+  deep, whose parser leaves out the rest.
+
 ### Added
 
 - Rules in TOML: `words`, `patterns`, `terms`, suggestions, messages,
@@ -66,7 +75,9 @@ A rewrite in Rust. See [Upgrading from 0.8](docs/upgrading.md).
 - Levels and rule ids in the output, color, and a summary that counts
   files and names the rules that found the most.
 - JSON Schemas for config, rule and ignore files.
-- A library API: `scan`, `lint`, `policy` and `report` do no I/O.
+- A library API: `scan`, `lint`, `policy` and `report` do no I/O, and
+  `scan::ViewBuilder` and `Checker::check_scanned` check formats that
+  proserunner doesn't read.
 - `proserunner migrate` converts 0.8 settings, and `migrate rules`
   converts check files. Until then, each command says the 0.8 settings
   are there and runs without them, and none writes settings beside

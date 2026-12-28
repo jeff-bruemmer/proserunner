@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use serde::Deserialize;
 
-use super::Directive;
 use super::offset_map::OffsetMap;
+use super::{Directive, Format};
 
 /// Where in a document a rule applies. A rule with no scope applies to all
 /// prose.
@@ -124,9 +124,46 @@ pub struct Scanned {
     pub blocks: Vec<Block>,
     /// Inline control directives, in source order.
     pub directives: Vec<Directive>,
+    /// What kept the document from being read as its format, if anything.
+    pub problem: Option<Problem>,
+}
+
+/// What kept a document from being read as its format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Problem {
+    /// It was read as another format, which may find other prose.
+    ReadAs {
+        /// The format it was read as.
+        format: Format,
+        /// Why not its own.
+        why: String,
+    },
+    /// It wasn't read, so there are no blocks and no directives.
+    Unread {
+        /// Why not.
+        why: String,
+    },
 }
 
 impl Scanned {
+    /// A document read as its format; see the fields for each part.
+    pub fn new(blocks: Vec<Block>, directives: Vec<Directive>) -> Self {
+        Scanned {
+            blocks,
+            directives,
+            problem: None,
+        }
+    }
+
+    /// A document that couldn't be read.
+    pub(super) fn unread(why: String) -> Self {
+        Scanned {
+            problem: Some(Problem::Unread { why }),
+            ..Scanned::default()
+        }
+    }
+
     /// Moves every offset `by` bytes on, for a scan of text that starts
     /// that far into the source.
     pub(super) fn shift(&mut self, by: usize) {

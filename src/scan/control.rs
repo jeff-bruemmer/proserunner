@@ -50,6 +50,16 @@ pub struct Directive {
     pub end: usize,
 }
 
+impl Directive {
+    /// The directive in a comment, if it holds one. `text` is what's inside
+    /// the comment's delimiters, exactly as in the source, and `at` the
+    /// source offset where it starts. `end` is the source offset just past
+    /// the comment.
+    pub fn parse(text: &str, at: usize, end: usize) -> Option<Directive> {
+        parse(text, end, |i| at + i)
+    }
+}
+
 /// A directive that doesn't parse or names a rule that doesn't exist.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]

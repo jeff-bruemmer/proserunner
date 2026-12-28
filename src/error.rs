@@ -42,6 +42,15 @@ pub enum Error {
     #[error("{}: {}", .0.display(), Error::NOT_TEXT)]
     NotText(PathBuf),
 
+    /// A document that its format's parser can't read.
+    #[error("{origin}: not checked, because {why}")]
+    Unread {
+        /// How its path is shown.
+        origin: String,
+        /// Why it can't.
+        why: String,
+    },
+
     /// A rule file that doesn't parse or validate.
     #[error("{origin}: {message}")]
     Rule {

@@ -30,12 +30,13 @@ use asciidoc_parser::blocks::{
 };
 use asciidoc_parser::inlines::{CharRef, InlineNode, RefVariant, StyleVariant};
 use asciidoc_parser::parser::{Fidelity, ModificationContext, SourceMap};
+use asciidoc_parser::warnings::WarningType;
 use asciidoc_parser::{Document, HasSpan, Parser, Span};
 
 use super::control::{self, Directive};
 use super::html;
 use super::view::ViewBuilder;
-use super::{Block, Options, Scanned, Scope};
+use super::{Block, Options, Scanned, Scope, nesting};
 
 /// Read before a section title, which is parsed again on its own to get
 /// its inline markup: `{empty}` stands for nothing, and keeps the title
@@ -60,8 +61,14 @@ const REPLACEMENTS: [(char, &str); 10] = [
 const DIRECTIVES: [&str; 5] = ["ifdef::", "ifndef::", "ifeval::", "endif::", "include::"];
 
 pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
+    if nesting::too_deep(source) {
+        return Scanned::unread(nesting::reason());
+    }
     let read = without_directives(source);
     let doc = parse(&read);
+    if let Some(limit) = cut_at(&doc) {
+        return Scanned::unread(format!("it nests blocks more than {limit} levels deep"));
+    }
     let s = Scanner {
         source,
         options,
@@ -74,10 +81,8 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
     for block in doc.child_blocks() {
         s.block(&mut out, block, Scope::Paragraph);
     }
-    Scanned {
-        directives: directives(source, &out.opaque),
-        blocks: out.blocks,
-    }
+    let directives = directives(source, &out.opaque);
+    Scanned::new(out.blocks, directives)
 }
 
 fn parse(text: &str) -> Document<'static> {
@@ -88,6 +93,15 @@ fn parse(text: &str) -> Document<'static> {
         .with_intrinsic_attribute("attribute-missing", "drop", ModificationContext::Anywhere)
         .with_intrinsic_attribute_bool("experimental", true, ModificationContext::Anywhere)
         .parse(text)
+}
+
+/// The most levels of blocks the parser reads, if `doc` has more. It leaves
+/// out what's in the deeper ones, so their issues would be missed.
+fn cut_at(doc: &Document<'_>) -> Option<usize> {
+    doc.warnings().find_map(|w| match w.warning {
+        WarningType::MaxBlockNestingExceeded(limit) => Some(limit),
+        _ => None,
+    })
 }
 
 /// `source` with every preprocessor directive turned into a comment line of
@@ -627,6 +641,9 @@ fn exact(node: &InlineNode<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
+    use super::super::Problem;
     use super::super::tests::{levels, texts};
     use super::*;
 
@@ -661,6 +678,25 @@ mod tests {
                 ("Text.", None),
             ]
         );
+    }
+
+    #[test]
+    fn blocks_the_parser_leaves_out_make_the_document_unread() {
+        let nested = |n: usize| {
+            let delimiters: String = (4..n + 4).map(|i| "=".repeat(i) + "\n").collect();
+            delimiters + "Text.\n"
+        };
+        let unread = |source: String| {
+            // A debug build's stack frames are too large for a test's thread.
+            thread::Builder::new()
+                .stack_size(16 << 20)
+                .spawn(move || scan(&source, Options::default()).problem)
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        assert_eq!(unread(nested(10)), None);
+        assert!(matches!(unread(nested(40)), Some(Problem::Unread { .. })));
     }
 
     #[test]
