@@ -37,16 +37,14 @@ fn convert_specimen(s: &str) -> Specimen {
     {
         return Specimen::Words(vec![word.to_owned()]);
     }
-    // The extractor reads past anchors, which a word can't hold.
-    if !only_word_edges(&hir) {
-        return Specimen::Pattern(bounded(s));
-    }
     let mut extractor = Extractor::new();
     extractor
         .kind(ExtractKind::Prefix)
         .limit_total(MAX_EXPANDED);
     let seq = extractor.extract(&hir);
-    if seq.is_exact()
+    // The extractor reads past anchors, which a word can't hold.
+    if only_word_edges(&hir)
+        && seq.is_exact()
         && let Some(literals) = seq.literals()
     {
         let words: Option<Vec<String>> = literals

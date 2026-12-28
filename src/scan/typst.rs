@@ -60,11 +60,11 @@ enum Call {
 
 /// The call to `path`, such as `emph` or `table.cell`.
 fn call(path: &str) -> Call {
-    let name = match path {
+    let name = match path.rsplit_once('.') {
         // Holds cells, like the table or grid it's in.
-        "table.header" | "table.footer" => "table",
-        "grid.header" | "grid.footer" => "grid",
-        _ => path.rsplit_once('.').map_or(path, |(_, name)| name),
+        Some((parent @ ("table" | "grid"), "header" | "footer")) => parent,
+        Some((_, name)) => name,
+        None => path,
     };
     match name {
         "heading" => Call::Block(Scope::Heading, Some(1)),

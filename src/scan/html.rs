@@ -275,9 +275,7 @@ impl Scanner<'_> {
             return;
         };
         if text.trim().is_empty() {
-            if let Some(view) = self.current.as_mut() {
-                view.space(start);
-            }
+            self.space(start);
             return;
         }
         let view = self.view();

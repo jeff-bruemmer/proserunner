@@ -164,8 +164,10 @@ impl Scanner<'_> {
                 Node::Break(_) => view.space(start),
                 Node::MdxJsxTextElement(element) => match element.name.as_deref() {
                     Some("br") => view.space(start),
-                    Some(name) if html::is_opaque(name) => view.placeholder(start),
-                    Some(name) if element.children.is_empty() && is_component(name) => {
+                    Some(name)
+                        if html::is_opaque(name)
+                            || (element.children.is_empty() && is_component(name)) =>
+                    {
                         view.placeholder(start);
                     }
                     _ => self.inlines(view, child),
