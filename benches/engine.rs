@@ -27,12 +27,15 @@ fn five_k_lines(text: &str) -> String {
     text.repeat(5000 / text.lines().count() + 1)
 }
 
-/// The lines of `text` as four-line paragraphs, each with an apostrophe
-/// and a quotation: many blocks, where `XLARGE` is a single one.
+/// About 5,000 lines: the lines of `text` as four-line paragraphs, each
+/// with an apostrophe and a quotation. Many blocks, where `XLARGE` is a
+/// single one.
 fn paragraphs(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     lines
         .chunks(4)
+        // Each paragraph is six lines, with its quotation and blank line.
+        .take(5000 / 6 + 1)
         .map(|lines| format!("It's \"quoted\" here.\n{}\n\n", lines.join("\n")))
         .collect()
 }

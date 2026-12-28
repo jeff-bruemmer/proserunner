@@ -29,7 +29,7 @@ fn collect(text: &str, out: &mut Vec<Range<usize>>) {
         found: Vec::new(),
     };
     let mut at = 0;
-    while let Some((start, c)) = next_mark(text, at) {
+    while let Some((start, c)) = next_candidate(text, at) {
         let end = start + c.len_utf8();
         at = end;
         let (before, after) = around(text, start, end);
@@ -47,23 +47,15 @@ fn collect(text: &str, out: &mut Vec<Range<usize>>) {
     }
 }
 
-/// The first quote mark at or after byte `from`, and where it is. Reads
-/// bytes, and decodes only where a curly mark may start: with 0xE2.
-fn next_mark(text: &str, from: usize) -> Option<(usize, char)> {
-    let mut at = from;
-    loop {
-        at += text.as_bytes()[at..]
+/// The first char at or after byte `from` that may be a quote mark, and
+/// where it is. Reads bytes: every curly mark starts with 0xE2, as do
+/// other chars, so the caller checks which char it is.
+fn next_candidate(text: &str, from: usize) -> Option<(usize, char)> {
+    let at = from
+        + text.as_bytes()[from..]
             .iter()
             .position(|b| matches!(b, b'"' | b'\'' | 0xE2))?;
-        let c = text.get(at..)?.chars().next()?;
-        if matches!(
-            c,
-            '"' | '\'' | '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}'
-        ) {
-            return Some((at, c));
-        }
-        at += c.len_utf8();
-    }
+    Some((at, text[at..].chars().next()?))
 }
 
 /// The chars on each side of `start..end`.
@@ -94,23 +86,17 @@ impl Closers<'_> {
         {
             return found;
         }
-        let mut at = from;
-        let found = loop {
-            let Some((j, c)) = next_mark(self.text, at) else {
-                break None;
-            };
-            at = j + c.len_utf8();
-            let (before, after) = around(self.text, j, at);
-            if c == close
-                && match close {
+        let found = self.text[from..]
+            .match_indices(close)
+            .map(|(j, _)| from + j)
+            .find(|&j| {
+                let (before, after) = around(self.text, j, j + close.len_utf8());
+                match close {
                     '"' => closes(before, after),
                     '\'' | '\u{2019}' => delimits(after),
                     _ => true,
                 }
-            {
-                break Some(j);
-            }
-        };
+            });
         match last {
             Some(k) => self.found[k] = (close, from, found),
             None => self.found.push((close, from, found)),

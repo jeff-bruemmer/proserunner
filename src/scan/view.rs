@@ -61,25 +61,18 @@ impl ViewBuilder {
     /// Appends source text that starts at source offset `at`, collapsing
     /// whitespace.
     pub(crate) fn push_source(&mut self, text: &str, at: usize) {
-        let bytes = text.as_bytes();
-        // Where the run being read starts. A single space inside it stays
-        // in it: it's the same in the view as in the source.
-        let (mut start, mut i) = (0, 0);
-        while let Some(&b) = bytes.get(i) {
-            let (white, len) = if b.is_ascii() {
-                (matches!(b, b' ' | b'\t'..=b'\r'), 1)
-            } else {
-                let c = text[i..].chars().next().unwrap_or(' ');
-                (c.is_whitespace(), c.len_utf8())
-            };
-            let inside =
-                b == b' ' && i > start && bytes.get(i + 1).is_some_and(u8::is_ascii_graphic);
-            if white && !inside {
-                self.push_run(&text[start..i], at + start);
-                self.space(at + i);
-                start = i + len;
+        // Where the run being read starts.
+        let mut start = 0;
+        for (i, c) in text.char_indices().filter(|(_, c)| c.is_whitespace()) {
+            // A single space inside a run stays in it: it's the same in the
+            // view as in the source.
+            let next = text.as_bytes().get(i + 1);
+            if c == ' ' && i > start && next.is_some_and(u8::is_ascii_graphic) {
+                continue;
             }
-            i += len;
+            self.push_run(&text[start..i], at + start);
+            self.space(at + i);
+            start = i + c.len_utf8();
         }
         self.push_run(&text[start..], at + start);
     }
@@ -139,7 +132,8 @@ impl ViewBuilder {
         }
     }
 
-    /// Appends `run`, which has no whitespace and is the source at `at`.
+    /// Appends `run`, the source at `at`, whose only whitespace is single
+    /// spaces between other characters.
     fn push_run(&mut self, run: &str, at: usize) {
         if run.is_empty() {
             return;
