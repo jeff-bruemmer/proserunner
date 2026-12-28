@@ -351,12 +351,13 @@ fn add_default(settings: &mut Settings, files: Option<&[String]>, plan: &mut Pla
         return;
     };
     let stems: Vec<&str> = rules::builtin_files().iter().map(|f| f.stem).collect();
+    let files: Vec<&str> = files.iter().map(|f| builtin_stem(f)).collect();
     for stem in &stems {
-        if !files.iter().any(|f| f == stem) {
+        if !files.contains(stem) {
             settings.off.push(format!("{DEFAULT_SOURCE}/{stem}"));
         }
     }
-    let dropped = files.iter().filter(|f| !stems.contains(&f.as_str()));
+    let dropped = files.iter().filter(|f| !stems.contains(f));
     for f in dropped {
         plan.notes.push(format!(
             "The 0.8 default check \"{f}\" isn't a built-in rule now, so it was left out."
@@ -492,7 +493,10 @@ fn render_config(from: &str, s: &Settings) -> String {
     if !s.inherit {
         out.push_str("# The 0.8 project didn't use the global ignores.\ninherit = false\n");
     }
-    let _ = writeln!(out, "rules = [{}]", s.sources.join(", "));
+    // An empty list would replace the rules of the layers below with none.
+    if !s.sources.is_empty() {
+        let _ = writeln!(out, "rules = [{}]", s.sources.join(", "));
+    }
     for id in &s.off {
         let _ = writeln!(out, "\n[rule.{}]\nlevel = \"off\"", settings::quote(id));
     }
@@ -518,8 +522,17 @@ fn render_ignores(from: &str, accept: &[String], issues: &[Entry]) -> String {
     out
 }
 
-/// Built-in rules that 0.8 called something else, by their 0.8 name.
-const RENAMED: [(&str, &str); 1] = [("regex", "default/heading-periods")];
+/// 0.8 names of built-in rules, with their file stems, where the two
+/// differ.
+const RENAMED: [(&str, &str); 1] = [("regex", "heading-periods")];
+
+/// The file stem of the built-in rule that 0.8 called `name`.
+fn builtin_stem(name: &str) -> &str {
+    RENAMED
+        .iter()
+        .find(|(old, _)| *old == name)
+        .map_or(name, |(_, stem)| stem)
+}
 
 /// The built-in rules by name and by file stem, and by 0.8 name where
 /// that differs.
@@ -532,8 +545,8 @@ fn builtin_names() -> HashMap<String, String> {
             names.insert(name_key(stem), rule.id.clone());
         }
     }
-    for (old, id) in RENAMED {
-        names.insert(name_key(old), id.to_owned());
+    for (old, stem) in RENAMED {
+        names.insert(name_key(old), format!("{DEFAULT_SOURCE}/{stem}"));
     }
     names
 }
@@ -667,6 +680,25 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(i.issue, [entry]);
+    }
+
+    #[test]
+    fn no_sources_leaves_the_inherited_rules() {
+        let c = config::parse(&render_config("config.edn", &Settings::default())).unwrap();
+        assert!(c.rules.is_none());
+    }
+
+    #[test]
+    fn renamed_default_checks_stay_on() {
+        let mut settings = Settings::default();
+        let mut plan = Plan::default();
+        let files = ["regex".to_owned(), "hedging".to_owned()];
+        add_default(&mut settings, Some(&files), &mut plan);
+        let off = |id: &str| settings.off.iter().any(|o| o == id);
+        assert!(!off("default/heading-periods"));
+        assert!(!off("default/hedging"));
+        assert!(off("default/jargon"));
+        assert!(plan.notes.is_empty(), "{:?}", plan.notes);
     }
 
     #[test]

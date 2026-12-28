@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::{Check, Description, Found, Spec};
 use crate::prose;
-use crate::scan::{Block, PLACEHOLDER};
+use crate::scan::{self, Block};
 use crate::settings;
 
 pub(super) const SPEC: Spec = Spec {
@@ -213,7 +213,7 @@ struct Place {
 /// the rules can't see: a placeholder for inline code, quoted text or the
 /// like.
 fn hidden(gap: &str) -> bool {
-    gap.contains(PLACEHOLDER)
+    gap.contains(scan::is_hidden)
 }
 
 fn is_pronoun_i(word: &str) -> bool {

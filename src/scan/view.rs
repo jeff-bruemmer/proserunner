@@ -10,6 +10,33 @@ use super::{Block, Scope};
 /// across it and a word next to it still ends on a boundary.
 pub(crate) const PLACEHOLDER: char = '\u{1A}';
 
+/// Ends a run of placeholders whose hidden text ended a sentence, such as
+/// the quotation in `"Stop." Then`.
+pub(crate) const HIDDEN_END: char = '\u{19}';
+
+/// Whether `c` stands in for hidden text.
+pub(crate) fn is_hidden(c: char) -> bool {
+    matches!(c, PLACEHOLDER | HIDDEN_END)
+}
+
+/// Whether `text` holds more than whitespace and hidden text.
+pub(crate) fn has_prose(text: &str) -> bool {
+    text.chars().any(|c| !c.is_whitespace() && !is_hidden(c))
+}
+
+/// The characters of `text`, with each run of hidden ones as a single
+/// placeholder. A URL or a quotation is a placeholder per byte in a block,
+/// to keep its offsets, but it's one thing hidden.
+pub(crate) fn one_placeholder_each(text: &str) -> impl Iterator<Item = char> {
+    let mut after_hidden = false;
+    text.chars().filter_map(move |c| {
+        let hidden = is_hidden(c);
+        let repeat = hidden && after_hidden;
+        after_hidden = hidden;
+        (!repeat).then_some(if hidden { PLACEHOLDER } else { c })
+    })
+}
+
 pub(super) struct ViewBuilder {
     kind: Scope,
     level: Option<u8>,
@@ -82,11 +109,7 @@ impl ViewBuilder {
 
     /// The finished block, or `None` if it holds no prose.
     pub(crate) fn finish(self) -> Option<Block> {
-        let has_prose = self
-            .text
-            .chars()
-            .any(|c| !c.is_whitespace() && c != PLACEHOLDER);
-        has_prose.then_some(Block {
+        has_prose(&self.text).then_some(Block {
             kind: self.kind,
             level: self.level,
             text: self.text,

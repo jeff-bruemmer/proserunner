@@ -41,6 +41,8 @@ A rewrite in Rust. See [Upgrading from 0.8](docs/upgrading.md).
   whose suggestion changed the meaning, such as "did not consider".
 - An apostrophe doesn't end a single-quoted quotation, so all of
   `'it's fine'` is hidden.
+- A sentence can end with a hidden quotation, so `"Stop." Then he left.`
+  isn't counted as one long sentence.
 - A pattern with lookaround doesn't warn that it gave up in a very long
   block that it can't match, or in one outside its rule's scope.
 

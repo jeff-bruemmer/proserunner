@@ -97,9 +97,12 @@ as written, so write `\b` where you want a word boundary. With
 
 Patterns match the text as the rules see it (see
 [File formats](formats.md)): markup is gone, whitespace is one space, and
-inline code is a placeholder (U+001A). Lookaround and backreferences
-work, with a budget of 100,000 backtracking steps for each search: a
-pattern that runs out stops matching in that block, with a warning.
+inline code is a placeholder (U+001A). A hidden quotation is a run of
+them, and its last is U+0019 if the quotation ends with `.`, `?`, `!` or
+`…`, so `[\x19\x1A]+` matches any hidden text. Lookaround and
+backreferences work, with a budget of 100,000 backtracking steps for
+each search: a pattern that runs out stops matching in that block, with
+a warning.
 
 `{1}` in a message or suggestion is the pattern's first group, and
 `{year}` is a group named `(?<year>…)`.
@@ -190,7 +193,8 @@ Reports each sentence or block longer than `max`.
 
 A sentence ends at `.`, `?`, `!` or `…` before a space and a word that
 doesn't start in lowercase, but not after an abbreviation or an
-initial, such as `e.g.`, `Dr.` or `Fig. 3`.
+initial, such as `e.g.`, `Dr.` or `Fig. 3`. A masked quotation that ends
+with one of those marks can end a sentence too.
 
 ### Capitalization
 

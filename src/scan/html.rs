@@ -11,7 +11,8 @@
 //! module keeps a stack of open elements to know what each piece of text
 //! is in. It isn't an HTML5 tree builder: it closes `<p>`, `<li>`, cells
 //! and rows where HTML implies their end, and an end tag closes
-//! everything opened since its start tag.
+//! everything opened since its start tag. A start tag inside `<svg>` and
+//! the like closes nothing outside it.
 
 use std::convert::Infallible;
 
@@ -71,6 +72,12 @@ fn role(name: &str) -> Role {
 /// formats that embed HTML elements, such as MDX.
 pub(super) fn is_opaque(name: &str) -> bool {
     matches!(role(name), Role::Pre | Role::Placeholder | Role::Hidden)
+}
+
+/// Skipped elements that a start tag inside can't reach out of: `<li>` in
+/// an `<svg>` doesn't end the `<li>` around it.
+fn is_boundary(name: &str) -> bool {
+    matches!(name, "math" | "object" | "svg" | "template")
 }
 
 /// Code that a checked `<pre>` shows as text.
@@ -250,7 +257,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
             Token::Other { .. } => {}
         }
     }
-    s.close();
+    s.finish();
     Scanned {
         blocks: s.blocks,
         directives: s.directives,
@@ -268,9 +275,7 @@ impl Scanner<'_> {
             return;
         };
         if text.trim().is_empty() {
-            if let Some(view) = self.current.as_mut() {
-                view.space(start);
-            }
+            self.space(start);
             return;
         }
         let view = self.view();
@@ -350,6 +355,10 @@ impl Scanner<'_> {
 
     /// Closes what a start tag for `name` at `at` ends, as HTML does.
     fn imply_ends(&mut self, at: usize, name: &str, role: Role) {
+        // Only a block ends anything.
+        if !is_block(role) {
+            return;
+        }
         let (closes, within): (&[&str], &[&str]) = match name {
             "li" => (&["li"], &["ul", "ol", "menu"]),
             "dt" | "dd" => (&["dt", "dd"], &["dl"]),
@@ -359,25 +368,32 @@ impl Scanner<'_> {
             _ => (&[], &[]),
         };
         let found = self
-            .stack
-            .iter()
-            .rposition(|o| closes.contains(&o.name.as_str()) || within.contains(&o.name.as_str()));
+            .innermost(|o| closes.contains(&o.name.as_str()) || within.contains(&o.name.as_str()));
         if let Some(k) = found
             && closes.contains(&self.stack[k].name.as_str())
         {
             self.pop_to(k, at);
         }
-        if !is_block(role) {
-            return;
-        }
         // A paragraph can't hold a block, nor a heading another heading.
-        if let Some(k) = self.stack.iter().rposition(|o| is_block(o.role)) {
+        if let Some(k) = self.innermost(|o| is_block(o.role)) {
             let open = &self.stack[k];
             let heading = matches!(role, Role::Heading(_)) && matches!(open.role, Role::Heading(_));
             if open.name == "p" || heading {
                 self.pop_to(k, at);
             }
         }
+    }
+
+    /// The innermost open element that passes `test`, looking no further
+    /// out than the innermost boundary.
+    fn innermost(&self, test: impl Fn(&Open) -> bool) -> Option<usize> {
+        self.stack
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, o)| !is_boundary(&o.name))
+            .find(|(_, o)| test(o))
+            .map(|(k, _)| k)
     }
 
     /// Closes the element at `k` in the stack, and every one inside it.
@@ -401,7 +417,9 @@ impl Scanner<'_> {
     }
 
     fn space(&mut self, at: usize) {
-        if let Some(view) = self.current.as_mut() {
+        if self.skip == 0
+            && let Some(view) = self.current.as_mut()
+        {
             view.space(at);
         }
     }
@@ -432,7 +450,14 @@ impl Scanner<'_> {
         (Scope::Paragraph, None)
     }
 
+    /// Ends the open block, unless what ends it is in skipped content.
     fn close(&mut self) {
+        if self.skip == 0 {
+            self.finish();
+        }
+    }
+
+    fn finish(&mut self) {
         if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
             self.blocks.push(block);
         }
@@ -560,6 +585,28 @@ mod tests {
         let blocks = scan("<pre><code>let x = 1;</code></pre>", options).blocks;
         assert_eq!(texts(&blocks), ["let x = 1;"]);
         assert_eq!(blocks[0].kind, Scope::Code);
+    }
+
+    #[test]
+    fn skipped_content_doesnt_split_the_prose_around_it() {
+        assert_eq!(
+            prose("<p>Click <svg><title>Icon</title><path/></svg> here</p>"),
+            ["Click # here"]
+        );
+        assert_eq!(
+            prose("<h2><svg><title>Icon</title></svg> Set up</h2><p>Text.</p>"),
+            ["# Set up", "Text."]
+        );
+        assert_eq!(
+            prose(
+                "<ul><li>One <svg><foreignObject><ul><li><p>x</p></ul></foreignObject></svg> two<li>three</ul>"
+            ),
+            ["One # two", "three"]
+        );
+        assert_eq!(prose("<p>a <code>b<br>c</code>, d</p>"), ["a #, d"]);
+        // A paragraph still ends an unclosed `<code>`, and so does the end.
+        assert_eq!(prose("<p>a <code>b<p>c"), ["a #", "c"]);
+        assert_eq!(prose("<p>a <code>b"), ["a #"]);
     }
 
     #[test]

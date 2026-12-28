@@ -1,6 +1,7 @@
 //! Masks quoted text, so dialogue and citations aren't checked. Like a
 //! URL, a quotation becomes placeholders: no phrase matches across it, and
-//! it reads as one hidden thing.
+//! it reads as one hidden thing. One that ends a sentence is marked, so the
+//! sentence around it still ends there.
 //!
 //! Curly double quotes always open a quote. A straight double quote opens
 //! one only at the start of a word (`said "this`) and closes it only at the
@@ -11,11 +12,15 @@
 use std::ops::Range;
 
 use super::{Block, mask};
+use crate::prose;
 
 pub(super) fn mask(block: &mut Block) {
     let mut ranges = Vec::new();
     collect(&block.text, &mut ranges);
-    mask::hide(block, ranges);
+    for range in ranges {
+        let ends_sentence = prose::ends_with_mark(&block.text[range.clone()]);
+        mask::hide_one(block, range, ends_sentence);
+    }
 }
 
 fn collect(text: &str, out: &mut Vec<Range<usize>>) {

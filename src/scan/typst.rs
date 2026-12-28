@@ -58,7 +58,14 @@ enum Call {
     Figure,
 }
 
-fn call(name: &str) -> Call {
+/// The call to `path`, such as `emph` or `table.cell`.
+fn call(path: &str) -> Call {
+    let name = match path.rsplit_once('.') {
+        // Holds cells, like the table or grid it's in.
+        Some((parent @ ("table" | "grid"), "header" | "footer")) => parent,
+        Some((_, name)) => name,
+        None => path,
+    };
     match name {
         "heading" => Call::Block(Scope::Heading, Some(1)),
         "title" => Call::Block(Scope::Heading, Some(0)),
@@ -158,17 +165,10 @@ impl<'a> Scanner<'_, 'a> {
     }
 
     fn func_call(&mut self, node: &LinkedNode<'a>, kind: Scope, level: Option<u8>) {
-        let name = node
+        let path = node
             .children()
-            .find_map(|c| match c.kind() {
-                K::Ident => Some(c.get().leaf_text().to_string()),
-                // `table.cell`: the field.
-                K::FieldAccess => c
-                    .children()
-                    .next_back()
-                    .map(|f| f.get().leaf_text().to_string()),
-                _ => None,
-            })
+            .find(|c| matches!(c.kind(), K::Ident | K::FieldAccess))
+            .and_then(|c| self.source.get(c.range()))
             .unwrap_or_default();
         let Some(args) = child(node, K::Args) else {
             return;
@@ -185,12 +185,15 @@ impl<'a> Scanner<'_, 'a> {
                         .flatten()
                 })
         };
-        match call(&name) {
+        match call(path) {
             Call::Inline if content.is_empty() => {
                 self.view(kind, level).placeholder(node.offset());
             }
             Call::Inline => {
-                for c in &content {
+                for (i, c) in content.iter().enumerate() {
+                    if i > 0 {
+                        self.space(c.offset());
+                    }
                     self.item(c, kind, level);
                 }
             }
@@ -451,6 +454,29 @@ mod tests {
             prose("Before #table(table.cell[One], table.cell[Two]) after."),
             ["Before", "One", "Two", "after."]
         );
+    }
+
+    #[test]
+    fn table_headers_and_footers_are_cells() {
+        let cell = |s: &str| (Scope::Table, s.to_owned());
+        assert_eq!(
+            kinds(
+                "#table(columns: 2, table.header[Name][Age], [Bob], [Four], table.footer([End], table.cell[Last]))"
+            ),
+            ["Name", "Age", "Bob", "Four", "End", "Last"].map(cell)
+        );
+        assert_eq!(
+            kinds("#grid(grid.header[One][Two])"),
+            [
+                (Scope::Paragraph, "One".into()),
+                (Scope::Paragraph, "Two".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn content_arguments_dont_run_together() {
+        assert_eq!(prose("See #note[one][two] here."), ["See one two here."]);
     }
 
     #[test]

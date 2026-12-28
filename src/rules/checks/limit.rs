@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::{Check, Description, Found, Spec};
 use crate::prose;
-use crate::scan::{Block, PLACEHOLDER};
+use crate::scan::{self, Block};
 
 pub(super) const SPEC: Spec = Spec {
     key: "limit",
@@ -64,22 +64,9 @@ impl Unit {
         match self {
             Unit::Words => prose::words(text).count(),
             Unit::Sentences => prose::sentences(text).count(),
-            Unit::Characters => characters(text),
+            Unit::Characters => scan::one_placeholder_each(text).count(),
         }
     }
-}
-
-/// How many characters `text` shows: each run of placeholders, which is
-/// one thing hidden, counts once.
-fn characters(text: &str) -> usize {
-    let mut previous = None;
-    text.chars()
-        .filter(|&c| {
-            let repeat = c == PLACEHOLDER && previous == Some(PLACEHOLDER);
-            previous = Some(c);
-            !repeat
-        })
-        .count()
 }
 
 impl Display for Unit {
@@ -188,6 +175,14 @@ mod tests {
             .into_iter()
             .map(|i| (i.matched, i.args))
             .collect()
+    }
+
+    #[test]
+    fn a_quotation_can_end_a_sentence() {
+        let source = "She looked up and said \"Stop right there.\" Then he turned and left.";
+        assert_eq!(found("{ max = 8 }", source), []);
+        let long = found("{ max = 4 }", source);
+        assert_eq!(long[0].0, "She looked up and said \u{1A}");
     }
 
     #[test]
