@@ -108,7 +108,7 @@ pub fn run(rules: &RuleSet) -> Vec<Failure> {
         }
         for Fix { before, after } in &ex.fix {
             let found = issues(rules, rule, before);
-            let fixed = apply(before, &edits(rules, before, &found));
+            let fixed = apply(before, &edits(rule, before, &found));
             if fixed != *after {
                 fail(format!("fixing {before:?} gave {fixed:?}, not {after:?}"));
             }
@@ -125,11 +125,11 @@ struct Edit {
 
 /// What a `fix` pair checks: the first edit for each issue that has one, in
 /// source order and without overlaps.
-fn edits(rules: &RuleSet, source: &str, issues: &[Issue]) -> Vec<Edit> {
+fn edits(rule: &Rule, source: &str, issues: &[Issue]) -> Vec<Edit> {
     let mut edits: Vec<Edit> = issues
         .iter()
         .filter_map(|issue| {
-            let replacement = fix::replacements(rules, source, issue).into_iter().next()?;
+            let replacement = fix::replacements(rule, source, issue).into_iter().next()?;
             Some(Edit {
                 span: issue.span.clone(),
                 replacement,

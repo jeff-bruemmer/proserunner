@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
+use crate::fix;
 use crate::lint::Issue;
 use crate::policy::{Suppressed, Suppression};
 use crate::rules::{Level, Rule, RuleSet};
@@ -172,11 +173,11 @@ pub struct Reported<'report> {
     pub source: &'report str,
     /// The whole lines the match is on, as bytes of `source`.
     pub lines: Range<usize>,
-    /// What was found, as `lint` and `policy` left it.
-    pub issue: &'report Issue,
     /// Why it wasn't reported, for an issue in [`Report::suppressed`];
     /// `None` for one that's reported.
     pub hidden: Option<Hidden<'report>>,
+    /// What was found, as `lint` and `policy` left it.
+    issue: &'report Issue,
     /// The document it's in.
     document: &'report Document,
 }
@@ -197,6 +198,12 @@ impl<'report> Reported<'report> {
     /// placeholder for inline code, a URL or the like.
     pub fn shown(&self) -> Cow<'report, str> {
         shown(self.matched)
+    }
+
+    /// What can replace the match in the source, best first; see
+    /// [`fix::replacements`].
+    pub fn replacements(&self) -> Vec<String> {
+        fix::replacements(self.rule, self.source, self.issue)
     }
 
     /// The whole lines the match is on.

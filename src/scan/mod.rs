@@ -35,6 +35,7 @@ mod view;
 
 pub use block::{Block, Problem, Scanned, Scope};
 pub use code::Language;
+pub(crate) use code::is_line_marker;
 pub(crate) use control::Control;
 pub use control::{ControlError, Directive, Word};
 pub use format::Format;

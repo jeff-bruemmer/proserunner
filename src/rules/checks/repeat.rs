@@ -3,7 +3,7 @@
 
 use super::{Check, Description, Found, Spec};
 use crate::prose;
-use crate::scan::Block;
+use crate::scan::{Block, is_line_marker};
 
 pub(super) const SPEC: Spec = Spec {
     key: "repeat",
@@ -59,7 +59,7 @@ fn is_unseen(gap: &str) -> bool {
         let line = if i == 0 {
             line
         } else {
-            line.trim_start().trim_start_matches(['/', '!', '#', ';'])
+            line.trim_start().trim_start_matches(is_line_marker)
         };
         line.chars()
             .all(|c| c.is_whitespace() || matches!(c, '*' | '_' | '~' | '>'))

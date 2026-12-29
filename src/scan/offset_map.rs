@@ -34,6 +34,13 @@ impl OffsetMap {
         self.len += len as u32;
     }
 
+    /// Maps each of the next `len` view bytes to source byte `source`.
+    pub(super) fn repeat(&mut self, source: usize, len: usize) {
+        for _ in 0..len {
+            self.extend(source, 1);
+        }
+    }
+
     /// Maps the last view byte to `source` instead.
     pub(super) fn set_last(&mut self, source: usize) {
         let Some(last) = self.len.checked_sub(1) else {
@@ -70,7 +77,7 @@ impl OffsetMap {
                     Some(source) => out.extend(source, (to - at) as usize),
                     None => {
                         let source = outer.get(last).unwrap_or(0);
-                        (at..to).for_each(|_| out.extend(source, 1));
+                        out.repeat(source, (to - at) as usize);
                     }
                 }
                 at = to;

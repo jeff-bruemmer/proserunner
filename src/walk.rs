@@ -107,10 +107,10 @@ pub struct Filters<'walk> {
     /// What each file is read as. A file it has no format for is skipped
     /// when found, and an error when named.
     pub format: FormatOf<'walk>,
-    /// What a file found in a directory is read as, where that differs.
-    /// `None` leaves out source code: a directory of it is rarely meant as
+    /// Whether source code found in a directory, at a path (absolute), is
+    /// checked. By default none is: a directory of it is rarely meant as
     /// prose, while a file someone names is.
-    pub found: Option<FormatOf<'walk>>,
+    pub finds_code: &'walk dyn Fn(&Path) -> bool,
     /// `--stdin-filename`: what `force` checks for standard input.
     pub stdin_name: Option<&'walk Path>,
     /// What relative paths are relative to.
@@ -125,23 +125,10 @@ impl<'walk> Filters<'walk> {
             exclude: None,
             force: false,
             format,
-            found: None,
+            finds_code: &|_| false,
             stdin_name: None,
             cwd,
         }
-    }
-
-    /// The format of the file a walk found at `path` (absolute).
-    fn format_found(&self, path: &Path) -> Option<Format> {
-        match self.found {
-            Some(found) => found(path),
-            None => (self.format)(path).filter(|f| !f.is_code()),
-        }
-    }
-
-    /// Whether a pattern excludes the file at `path` (absolute).
-    fn excludes(&self, path: &Path) -> bool {
-        self.exclude.is_some_and(|e| e.is_match(path))
     }
 }
 
@@ -165,9 +152,11 @@ pub fn inputs(paths: &[PathBuf], filters: Filters<'_>) -> Result<Walk> {
     for path in paths {
         if path.as_os_str() == STDIN {
             let excluded = match filters.stdin_name {
-                Some(name) if filters.force => {
-                    named.excluded(&ctx::absolute(filters.cwd, name), filters)
-                }
+                Some(name) if filters.force => named.excluded(
+                    &ctx::absolute(filters.cwd, name),
+                    filters.exclude,
+                    filters.cwd,
+                ),
                 _ => false,
             };
             if !excluded {
@@ -184,7 +173,7 @@ pub fn inputs(paths: &[PathBuf], filters: Filters<'_>) -> Result<Walk> {
             continue;
         }
         let absolute = ctx::absolute(filters.cwd, path);
-        if filters.force && named.excluded(&absolute, filters) {
+        if filters.force && named.excluded(&absolute, filters.exclude, filters.cwd) {
             continue;
         }
         let format = (filters.format)(&absolute).ok_or_else(|| Error::Unsupported(path.clone()))?;
@@ -213,9 +202,10 @@ struct Named {
 }
 
 impl Named {
-    /// Whether the file at `path` (absolute) is left out.
-    fn excluded(&mut self, path: &Path, filters: Filters<'_>) -> bool {
-        filters.excludes(path) || self.skipped(path, filters.cwd)
+    /// Whether `exclude`, or a `.proserunnerignore` that a walk from `root`
+    /// would read, leaves out the file at `path` (absolute).
+    fn excluded(&mut self, path: &Path, exclude: Option<&Paths>, root: &Path) -> bool {
+        exclude.is_some_and(|e| e.is_match(path)) || self.skipped(path, root)
     }
 
     /// Whether a `.proserunnerignore` keeps a walk from `root` out of the
@@ -248,7 +238,7 @@ impl Named {
 /// would read, leaves out the file at `path` (absolute).
 #[must_use]
 pub fn is_excluded(path: &Path, exclude: &Paths, root: &Path) -> bool {
-    exclude.is_match(path) || Named::default().skipped(path, root)
+    Named::default().excluded(path, Some(exclude), root)
 }
 
 /// A match as whether it ignores, or `None` for no opinion.
@@ -311,9 +301,11 @@ fn walk_dir(dir: &Path, filters: Filters<'_>, walk: &mut Walking) -> Result<()> 
             continue;
         }
         let absolute = ctx::absolute(filters.cwd, path);
-        let Some(format) = filters.format_found(&absolute) else {
+        let format = (filters.format)(&absolute);
+        let checked = format.filter(|f| !f.is_code() || (filters.finds_code)(&absolute));
+        let Some(format) = checked else {
             if let Some(ext) = path.extension() {
-                let exts = match (filters.format)(&absolute) {
+                let exts = match format {
                     Some(_) => &mut only_named,
                     None => &mut unread,
                 };
@@ -321,7 +313,7 @@ fn walk_dir(dir: &Path, filters: Filters<'_>, walk: &mut Walking) -> Result<()> 
             }
             continue;
         };
-        if filters.excludes(&absolute) {
+        if filters.exclude.is_some_and(|e| e.is_match(&absolute)) {
             continue;
         }
         found += 1;
@@ -728,7 +720,7 @@ mod tests {
         let named = inputs(&[root.join("a.mdx"), root.join("c.rs")], filters).unwrap();
         assert_eq!(named.inputs.len(), 2);
         let mut with_code = Filters::new(root, &mdx);
-        with_code.found = Some(&mdx);
+        with_code.finds_code = &|_| true;
         let walk = inputs(&[root.to_path_buf()], with_code).unwrap();
         assert_eq!(walk.inputs.len(), 3);
     }

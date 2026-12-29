@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use super::offset_map::OffsetMap;
 use super::{Block, Scope};
+use crate::prose;
 
 /// Stands in for masked inline content such as code spans and HTML. It's
 /// neither a word character nor whitespace, so a phrase never matches
@@ -96,10 +97,9 @@ impl ViewBuilder {
             return;
         };
         // Whitespace before the link's text can be added after it opens.
-        let shown = &self.text[start..];
-        let start = start + (shown.len() - shown.trim_start().len());
-        if start < self.text.len() {
-            self.links.push(start..self.text.len());
+        let shown = prose::trimmed(&self.text, start..self.text.len());
+        if !shown.is_empty() {
+            self.links.push(shown);
         }
     }
 
@@ -197,9 +197,7 @@ impl ViewBuilder {
     /// Appends a character whose bytes all stand for source byte `at`.
     fn push_char(&mut self, c: char, at: usize) {
         self.text.push(c);
-        for _ in 0..c.len_utf8() {
-            self.map.extend(at, 1);
-        }
+        self.map.repeat(at, c.len_utf8());
     }
 }
 

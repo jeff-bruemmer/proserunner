@@ -194,9 +194,9 @@ delete them.
 
 `cargo bench` measures compiling the rules and linting 5,000 lines of
 each format. The targets are 5 ms to lint 5,000 lines, and 10 ms for a
-whole run on a 2 KB file (`scripts/check-speed`). AsciiDoc and MDX miss
-the first by what their parsers cost. Compare two builds by running
-them in turn, not against saved numbers.
+whole run on a 2 KB file (`scripts/check-speed`). AsciiDoc, MDX
+and source code miss the first by what their parsers cost. Compare two
+builds by running them in turn, not against saved numbers.
 `resources/benchmark-data/docs.md` is a frozen copy of the docs, so its
 numbers stay comparable.
 

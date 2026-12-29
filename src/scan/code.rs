@@ -18,10 +18,11 @@ use std::mem;
 use std::ops::Range;
 use std::sync::{LazyLock, OnceLock};
 
-use regex::Regex;
+use regex::{Captures, Regex};
 use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator as _};
 
 use super::control::{self, Directive};
+use super::decoded::whitespace;
 use super::offset_map::OffsetMap;
 use super::{Options, PLACEHOLDER, Scanned, html, markdown};
 
@@ -90,11 +91,11 @@ static CLOJURE: Grammar = Grammar {
     language: || tree_sitter_clojure_orchard::LANGUAGE.into(),
     line: ";",
     doc: &[],
+    dialect: Dialect::Markdown,
     // A string after the name a `def…` or `ns` form defines, or after the
     // schema of what it returns, unless it's the last thing in the form:
     // then it's the value. A `defmethod` has no docstring: its string is
     // what it dispatches on. `default-to` and the like define nothing.
-    dialect: Dialect::Markdown,
     query: r#"
         (comment) @comment
         (list_lit . (sym_lit) @form . (sym_lit) . (str_lit) @doc . (_)
@@ -234,6 +235,12 @@ impl Language {
     }
 }
 
+/// Whether `c` is in what starts a line comment, `///` and `//!` included,
+/// in any language.
+pub(crate) fn is_line_marker(c: char) -> bool {
+    c == '!' || Language::all().any(|l| l.grammar().line.contains(c))
+}
+
 pub(super) fn scan(language: Language, source: &str, options: Options<'_>) -> Scanned {
     let comments = match comments(language, source) {
         Ok(comments) => comments,
@@ -336,8 +343,13 @@ impl<'src> Line<'src> {
     }
 
     fn indent(self) -> usize {
-        self.text.len() - self.text.trim_start_matches([' ', '\t']).len()
+        indent(self.text)
     }
+}
+
+/// The length of the spaces and tabs `text` starts with.
+fn indent(text: &str) -> usize {
+    text.len() - text.trim_start_matches([' ', '\t']).len()
 }
 
 /// A comment, or line comments that read as one.
@@ -347,10 +359,10 @@ struct Comment<'src> {
     /// The marker of a line comment, such as `///`. `None` for the others,
     /// which don't join.
     marker: Option<&'src str>,
-    /// Whether it can hold directives. Documentation can't: one there is an
-    /// example.
-    directives: bool,
-    dialect: Dialect,
+    /// What its documentation is written in. `None` for a comment that isn't
+    /// documentation, which is the only kind that holds directives: one in
+    /// documentation is an example.
+    dialect: Option<Dialect>,
     lines: Vec<Line<'src>>,
 }
 
@@ -359,12 +371,7 @@ struct Comment<'src> {
 fn comment<'src>(text: &'src str, at: usize, grammar: &Grammar) -> Option<Comment<'src>> {
     let span = at..at + text.len();
     let is_doc = grammar.doc.iter().any(|doc| text.starts_with(doc));
-    let directives = !is_doc;
-    let dialect = if is_doc {
-        grammar.dialect
-    } else {
-        Dialect::Markdown
-    };
+    let dialect = is_doc.then_some(grammar.dialect);
     if let Some(inner) = text.strip_prefix("/*") {
         let inner = inner.strip_suffix("*/").unwrap_or(inner);
         // `/**` and `/*!` start documentation, and `**/` can end it.
@@ -374,7 +381,6 @@ fn comment<'src>(text: &'src str, at: usize, grammar: &Grammar) -> Option<Commen
         return Some(Comment {
             span,
             marker: None,
-            directives,
             dialect,
             lines: without_indent(without_stars(lines(body, start)), 1),
         });
@@ -390,7 +396,6 @@ fn comment<'src>(text: &'src str, at: usize, grammar: &Grammar) -> Option<Commen
     Some(Comment {
         span,
         marker: text.get(..marker),
-        directives,
         dialect,
         lines: lines(rest, at + marker),
     })
@@ -413,8 +418,7 @@ fn docstring<'src>(text: &'src str, at: usize, grammar: &Grammar) -> Option<Comm
     Some(Comment {
         span: at..at + text.len(),
         marker: None,
-        directives: false,
-        dialect: grammar.dialect,
+        dialect: Some(grammar.dialect),
         lines: without_indent(lines(body, at + start), 1),
     })
 }
@@ -447,7 +451,7 @@ fn without_stars(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
             if i == 0 || l.is_blank() {
                 l
             } else {
-                l.skip(l.text.len() - l.text.trim_start().len() + 1)
+                l.skip(whitespace(l.text) + 1)
             }
         })
         .collect()
@@ -486,11 +490,7 @@ fn joined<'src>(source: &'src str, comments: Vec<Comment<'src>>) -> Vec<Comment<
             && source
                 .get(last.span.end..comment.span.start)
                 .is_some_and(|gap| gap.trim().is_empty() && gap.matches('\n').count() == 1)
-            && last
-                .lines
-                .last()
-                .zip(comment.lines.first())
-                .is_some_and(|(a, b)| column(a.at) == column(b.at))
+            && column(last.span.start) == column(comment.span.start)
         {
             last.lines.extend(comment.lines);
             last.span.end = comment.span.end;
@@ -580,7 +580,7 @@ fn end_tag(text: &str, name: &str) -> Option<usize> {
         let at = i + open.len();
         let found = text.get(at..at + name.len())?;
         let rest = &text[at + name.len()..];
-        let close = rest.len() - rest.trim_start().len();
+        let close = whitespace(rest);
         (found.eq_ignore_ascii_case(name) && rest[close..].starts_with('>'))
             .then_some(at + name.len() + close + 1)
     })
@@ -589,11 +589,7 @@ fn end_tag(text: &str, name: &str) -> Option<usize> {
 /// How much of `text`, which follows the tag `name`, isn't prose: a type,
 /// which can go on for lines, and the name of what the tag is about.
 fn tag_arguments(name: &str, text: &str) -> usize {
-    let blank = |at: usize| {
-        let rest = &text[at..];
-        at + (rest.len() - rest.trim_start_matches([' ', '\t']).len())
-    };
-    let start = blank(0);
+    let start = indent(text);
     let group = braces(&text[start..]);
     let is_inline_tag = text[start..].starts_with("{@");
     let typed = group
@@ -602,7 +598,7 @@ fn tag_arguments(name: &str, text: &str) -> usize {
     if !NAMED_TAGS.contains(&name) {
         return typed;
     }
-    let start = blank(typed);
+    let start = typed + indent(&text[typed..]);
     let len = group.filter(|_| is_inline_tag).unwrap_or_else(|| {
         let rest = &text[start..];
         rest.find(char::is_whitespace).unwrap_or(rest.len())
@@ -627,7 +623,13 @@ impl Text {
     /// Adds `text`, which stands for what's at `at`.
     fn insert(&mut self, text: &str, at: usize) {
         self.text.push_str(text);
-        (0..text.len()).for_each(|_| self.map.extend(at, 1));
+        self.map.repeat(at, text.len());
+    }
+
+    /// Adds `line` and the line break after it.
+    fn push_line(&mut self, line: Line<'_>) {
+        self.push(line);
+        self.insert("\n", line.end());
     }
 
     /// Whether what's next starts a paragraph.
@@ -665,6 +667,14 @@ impl<'src> Line<'src> {
         self.at + self.text.len()
     }
 
+    /// The line's first `n` bytes.
+    fn until(self, n: usize) -> Line<'src> {
+        Line {
+            at: self.at,
+            text: &self.text[..n],
+        }
+    }
+
     /// What's left of the line from source offset `at`, if that's in it.
     fn from(self, at: usize) -> Line<'src> {
         self.skip(at.saturating_sub(self.at).min(self.text.len()))
@@ -696,7 +706,7 @@ impl Comment<'_> {
                 }
                 continue;
             }
-            if self.directives {
+            if self.dialect.is_none() {
                 // A comment that's one line ends after its closing marker.
                 let past = if self.lines.len() == 1 {
                     self.span.end
@@ -715,8 +725,7 @@ impl Comment<'_> {
                     if line.closes(open) {
                         code = None;
                     }
-                    out.push(line);
-                    out.insert("\n", end);
+                    out.push_line(line);
                     continue;
                 }
                 Some(Code::Example) => line.tag().is_some(),
@@ -725,14 +734,14 @@ impl Comment<'_> {
             if ended {
                 out.insert(FENCE, line.at);
                 code = None;
-            } else if code.is_none() && self.dialect == Dialect::Doctest && line.is_doctest() {
+            } else if code.is_none() && self.dialect == Some(Dialect::Doctest) && line.is_doctest()
+            {
                 out.insert("\n", line.at);
                 out.insert(FENCE, line.at);
                 code = Some(Code::Doctest);
             }
             if code.is_some() {
-                out.push(line);
-                out.insert("\n", end);
+                out.push_line(line);
                 continue;
             }
 
@@ -747,8 +756,7 @@ impl Comment<'_> {
                 if self.is_code_after(name, i) {
                     out.insert(FENCE, line.at);
                     code = Some(Code::Example);
-                    out.push(rest);
-                    out.insert("\n", end);
+                    out.push_line(rest);
                     continue;
                 }
                 let arguments = source
@@ -763,11 +771,11 @@ impl Comment<'_> {
             if let Some(fence) = line.fence() {
                 code = Some(Code::Fence(fence));
                 out.push(line);
-            } else if indented || done > end {
+            } else if indented {
                 out.push(line);
             } else {
                 // Without its tags, HTML's indentation would make code.
-                if self.dialect == Dialect::Tagged && out.after_blank_line() {
+                if self.dialect == Some(Dialect::Tagged) && out.after_blank_line() {
                     line = line.unindented();
                 }
                 done = done.max(self.prose(source, line, &mut out));
@@ -785,7 +793,7 @@ impl Comment<'_> {
     /// Whether what follows the tag `name` on line `i` is code. When there's
     /// a fence in it, the fence says what is.
     fn is_code_after(&self, name: &str, i: usize) -> bool {
-        self.dialect == Dialect::Tagged
+        self.dialect == Some(Dialect::Tagged)
             && name == EXAMPLE_TAG
             && !self.lines[i + 1..]
                 .iter()
@@ -798,63 +806,83 @@ impl Comment<'_> {
     /// are placeholders. Returns where in the source the last of those ends,
     /// which can be lines on.
     fn prose(&self, source: &str, mut line: Line<'_>, out: &mut Text) -> usize {
-        let markup = MARKUP.as_ref().filter(|_| self.dialect == Dialect::Tagged);
-        while let Some(found) = markup.and_then(|re| re.captures(line.text)) {
+        let pattern = MARKUP
+            .as_ref()
+            .filter(|_| self.dialect == Some(Dialect::Tagged));
+        while let Some(found) = pattern.and_then(|re| re.captures(line.text)) {
             let Some(all) = found.get(0) else { break };
-            let at = line.at + all.start();
+            let start = all.start();
+            let at = line.at + start;
             let rest = source.get(at..self.end()).unwrap_or("");
-            let (before, after) = (&line.text[..all.start()], line.skip(all.end()));
-            let as_written = |len: usize| Line {
-                at: line.at,
-                text: &line.text[..len],
-            };
-
-            let (stand_in, len) = if let Some(tag) = found.name("tag") {
-                let len = braces(rest).filter(|_| OPAQUE_TAGS.contains(&tag.as_str()));
-                (Some(PLACEHOLDER), len)
-            } else if let Some(element) = found.name("element") {
-                let name = element.as_str().to_ascii_lowercase();
-                let starts = found.name("end").is_none();
-                if starts && name == "pre" {
-                    (None, end_tag(rest, &name))
-                } else if starts && html::is_code_text(&name) {
-                    (Some(PLACEHOLDER), end_tag(rest, &name))
-                } else {
-                    (None, html::splits_prose(&name).then_some(all.len()))
-                }
-            } else {
-                // A code span, or backticks that don't start one.
-                let close = after.text.match_indices(all.as_str()).find(|(i, ticks)| {
-                    !after.text[..*i].ends_with('`')
-                        && !after.text[i + ticks.len()..].starts_with('`')
-                });
-                let len = all.end() + close.map_or(0, |(i, ticks)| i + ticks.len());
-                out.push(as_written(len));
-                line = line.skip(len);
+            let (markup, len) = markup(&found, &line.text[start..], rest);
+            if markup == Markup::Written {
+                out.push(line.until(start + len));
+                line = line.skip(start + len);
                 continue;
-            };
-
-            let Some(len) = len else {
-                out.push(as_written(all.end()));
-                line = after;
-                continue;
-            };
-            out.push(as_written(before.len()));
-            match stand_in {
-                Some(c) => out.insert(c.encode_utf8(&mut [0; 4]), at),
-                None => out.insert("\n\n", at),
+            }
+            out.push(line.until(start));
+            match markup {
+                Markup::Break => out.insert("\n\n", at),
+                _ => out.insert(PLACEHOLDER.encode_utf8(&mut [0; 4]), at),
             }
             if at + len > line.end() {
                 return at + len;
             }
             line = line.from(at + len);
-            if stand_in.is_none() {
+            if markup == Markup::Break {
                 line = line.unindented();
             }
         }
         out.push(line);
         line.at
     }
+}
+
+/// How something [`MARKUP`] finds reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Markup {
+    /// As it's written.
+    Written,
+    /// As something hidden: code, or a reference.
+    Hidden,
+    /// As the end of a paragraph.
+    Break,
+}
+
+/// How what `found` matched reads, and its length. `line` and `rest` both
+/// start with the match: `line` ends with its line, and `rest` with the
+/// comment.
+fn markup(found: &Captures<'_>, line: &str, rest: &str) -> (Markup, usize) {
+    let all = &found[0];
+    let (markup, len) = if let Some(tag) = found.name("tag") {
+        let len = braces(rest).filter(|_| OPAQUE_TAGS.contains(&tag.as_str()));
+        (Markup::Hidden, len)
+    } else if let Some(element) = found.name("element") {
+        let name = element.as_str().to_ascii_lowercase();
+        let starts = found.name("end").is_none();
+        if starts && name == "pre" {
+            (Markup::Break, end_tag(rest, &name))
+        } else if starts && html::is_code_text(&name) {
+            (Markup::Hidden, end_tag(rest, &name))
+        } else {
+            let len = html::splits_prose(&name).then_some(all.len());
+            (Markup::Break, len)
+        }
+    } else {
+        (Markup::Written, code_span(line, all))
+    };
+    len.map_or((Markup::Written, all.len()), |len| (markup, len))
+}
+
+/// The length of the code span that `text` starts with, whose backticks are
+/// `ticks`. `None` when nothing closes it.
+fn code_span(text: &str, ticks: &str) -> Option<usize> {
+    let after = &text[ticks.len()..];
+    after
+        .match_indices(ticks)
+        .map(|(i, _)| (i, i + ticks.len()))
+        .find(|&(i, end)| !after[..i].ends_with('`') && !after[end..].starts_with('`'))
+        .map(|(_, end)| ticks.len() + end)
 }
 
 #[cfg(test)]

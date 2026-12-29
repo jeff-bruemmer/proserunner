@@ -3,18 +3,16 @@
 
 use crate::lint::Issue;
 use crate::prose;
-use crate::rules::{EntryKind, RuleSet};
+use crate::rules::{EntryKind, Rule};
 
-/// What can replace `issue.span` in `source`: each of the issue's
-/// suggestions, best first, in the case of the match. A term keeps its own
-/// case, as does a suggestion that changes only case. None when there are no
-/// suggestions, or when the match holds markup (`very* unique`) or a
-/// comment's markers, which a replacement would take out.
+/// What can replace `issue.span` in `source`, for an issue `rule` found:
+/// each of its suggestions, best first, in the case of the match. A term
+/// keeps its own case, as does a suggestion that changes only case. None
+/// when there are no suggestions, or when the match holds markup
+/// (`very* unique`) or a comment's markers, which a replacement would take
+/// out.
 #[must_use]
-pub fn replacements(rules: &RuleSet, source: &str, issue: &Issue) -> Vec<String> {
-    let Some(rule) = rules.get(issue.rule) else {
-        return Vec::new();
-    };
+pub fn replacements(rule: &Rule, source: &str, issue: &Issue) -> Vec<String> {
     let Some(wording) = rule.wording(issue.entry) else {
         return Vec::new();
     };
@@ -60,7 +58,7 @@ fn preserve_case(matched: &str, replacement: &str) -> String {
 mod tests {
     use super::*;
     use crate::lint;
-    use crate::rules;
+    use crate::rules::{self, RuleSet};
     use crate::scan::{Format, Options};
 
     #[test]
@@ -79,7 +77,7 @@ mod tests {
             lint::document(&rules, Format::Markdown, source, Options::default())
                 .issues
                 .iter()
-                .flat_map(|issue| replacements(&rules, source, issue))
+                .flat_map(|issue| replacements(rules.get(issue.rule).unwrap(), source, issue))
                 .collect()
         };
         assert_eq!(

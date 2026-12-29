@@ -6,11 +6,12 @@
 mod common;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write as _};
+use std::io::{BufReader, Write as _};
 use std::path::Path;
 use std::process::Stdio;
 
 use common::{CLEAN, DIRTY, Env, Run, files, run};
+use lsp_server::{Message, Notification, Request};
 use proserunner::scan::Format;
 use serde_json::{Value, json};
 
@@ -1813,32 +1814,18 @@ fn show_suppressed_says_what_hid_each_issue() {
     );
 }
 
-/// The next message a language server writes to `out`.
-fn lsp_message(out: &mut impl BufRead) -> Value {
-    let mut length = 0;
-    for line in out.by_ref().lines() {
-        let line = line.unwrap();
-        if line.is_empty() {
-            break;
-        }
-        if let Some(n) = line.strip_prefix("Content-Length: ") {
-            length = n.parse().unwrap();
-        }
-    }
-    let mut body = vec![0; length];
-    out.read_exact(&mut body).unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
 #[test]
 fn lsp_checks_the_last_of_many_changes() {
     const CHANGES: i64 = 20;
     let env = Env::new();
     let uri = format!("file://{}/a.md", env.root().display());
+    let request = |id: i32, method: &str, params: Value| {
+        Message::from(Request::new(id.into(), method.into(), params))
+    };
     let notify =
-        |method: &str, params: Value| json!({"jsonrpc": "2.0", "method": method, "params": params});
+        |method: &str, params: Value| Message::from(Notification::new(method.into(), params));
     let mut messages = vec![
-        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        request(1, "initialize", json!({"capabilities": {}})),
         notify("initialized", json!({})),
         notify(
             "textDocument/didOpen",
@@ -1854,10 +1841,6 @@ fn lsp_checks_the_last_of_many_changes() {
             }),
         )
     }));
-    let framed = |message: &Value| {
-        let body = message.to_string();
-        format!("Content-Length: {}\r\n\r\n{body}", body.len())
-    };
 
     let mut child = env
         .process()
@@ -1868,15 +1851,21 @@ fn lsp_checks_the_last_of_many_changes() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let sent: String = messages.iter().map(framed).collect();
-    stdin.write_all(sent.as_bytes()).unwrap();
+    // In one write, so that they arrive together.
+    let mut sent = Vec::new();
+    for message in messages {
+        message.write(&mut sent).unwrap();
+    }
+    stdin.write_all(&sent).unwrap();
 
     let mut checks = 0;
     loop {
-        let message = lsp_message(&mut stdout);
-        if message["method"] == "textDocument/publishDiagnostics" {
+        let message = Message::read(&mut stdout).unwrap().unwrap();
+        if let Message::Notification(n) = message
+            && n.method == "textDocument/publishDiagnostics"
+        {
             checks += 1;
-            if message["params"]["version"] == CHANGES {
+            if n.params["version"] == CHANGES {
                 break;
             }
         }
@@ -1884,11 +1873,11 @@ fn lsp_checks_the_last_of_many_changes() {
     // One, unless a busy machine holds a message up.
     assert!(checks <= CHANGES / 4, "{checks} checks");
 
-    let end = [
-        json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}),
-        json!({"jsonrpc": "2.0", "method": "exit"}),
-    ];
-    let end: String = end.iter().map(framed).collect();
-    stdin.write_all(end.as_bytes()).unwrap();
+    for message in [
+        request(2, "shutdown", Value::Null),
+        notify("exit", Value::Null),
+    ] {
+        message.write(&mut stdin).unwrap();
+    }
     assert!(child.wait().unwrap().success());
 }

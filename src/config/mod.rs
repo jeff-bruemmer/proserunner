@@ -518,11 +518,10 @@ impl Config {
         self.mapped(path).or_else(|| Format::of(path))
     }
 
-    /// Like [`Config::format_of`], for a file found in a directory: source
-    /// code counts only with `comments`, or when a `[formats]` row maps it.
-    pub fn format_found(&self, path: &Path, comments: bool) -> Option<Format> {
-        self.mapped(path)
-            .or_else(|| Format::of(path).filter(|f| comments || !f.is_code()))
+    /// Whether a `[formats]` row says how to read the file at `path`
+    /// (absolute).
+    pub fn maps(&self, path: &Path) -> bool {
+        self.mapped(path).is_some()
     }
 
     /// What the last `[formats]` row that matches `path` says.
@@ -1329,13 +1328,9 @@ mod tests {
         assert_eq!(of("/work/proj/main.tex"), None);
         let rust = Some(Format::Code(Language::Rust));
         assert_eq!(of("/work/proj/main.rs"), rust);
-        let found = |p: &str, comments| c.format_found(Path::new(p), comments);
-        assert_eq!(found("/work/proj/main.rs", false), None);
-        assert_eq!(found("/work/proj/main.rs", true), rust);
-        assert_eq!(
-            found("/work/proj/legacy/main.rs", false),
-            Some(Format::Text)
-        );
+        assert_eq!(of("/work/proj/legacy/main.rs"), Some(Format::Text));
+        assert!(!c.maps(Path::new("/work/proj/main.rs")));
+        assert!(c.maps(Path::new("/work/proj/legacy/main.rs")));
     }
 
     #[test]

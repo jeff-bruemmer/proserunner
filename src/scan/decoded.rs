@@ -114,7 +114,7 @@ fn same(rest: &str, want: &str, escapes: Escapes) -> usize {
 }
 
 /// The length of the whitespace `s` starts with.
-fn whitespace(s: &str) -> usize {
+pub(super) fn whitespace(s: &str) -> usize {
     s.len() - s.trim_start().len()
 }
 

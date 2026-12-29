@@ -62,9 +62,9 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     let format_of = |p: &Path| config.format_of(p);
     let stdin = stdin_as(ctx, args, &format_of)?;
     let comments = cli::switch(args.comments, args.no_comments, config.comments.value);
-    let format_found = |p: &Path| config.format_found(p, comments);
+    let finds_code = |p: &Path| comments || config.maps(p);
     let mut filters = Filters::new(&ctx.cwd, &format_of);
-    filters.found = Some(&format_found);
+    filters.finds_code = &finds_code;
     filters.exclude = Some(&exclude);
     filters.force = args.force_exclude;
     filters.stdin_name = args.stdin_filename.as_deref();

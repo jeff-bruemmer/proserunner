@@ -36,11 +36,10 @@ use lsp_types::{
 };
 use proserunner::check::{Checker, RunSettings};
 use proserunner::ctx::{self, Ctx};
-use proserunner::fix;
 use proserunner::fsutil;
 use proserunner::ignores::{self, Entry};
 use proserunner::report::{self, Document, Reported};
-use proserunner::rules::{Level, RuleSet};
+use proserunner::rules::Level;
 use proserunner::scan::Format;
 use proserunner::source::Source;
 use proserunner::walk;
@@ -336,7 +335,7 @@ impl Server<'_> {
             .issues
             .iter()
             .filter(|i| overlaps(range(i), params.range))
-            .flat_map(|i| actions(uri, &workspace.rules, i))
+            .flat_map(|i| actions(uri, i))
             .collect()
     }
 
@@ -474,7 +473,7 @@ fn failure(e: &Error) -> Diagnostic {
 /// What can be done about `issue`, in the document at `uri`: a replacement
 /// for each suggestion, best first, then ignoring it, unless the document
 /// has no file, which no ignore can name.
-fn actions(uri: &Uri, rules: &RuleSet, issue: &Reported<'_>) -> Vec<CodeActionOrCommand> {
+fn actions(uri: &Uri, issue: &Reported<'_>) -> Vec<CodeActionOrCommand> {
     let diagnostic = diagnostic(issue);
     let action = |title: String| CodeAction {
         title,
@@ -508,7 +507,8 @@ fn actions(uri: &Uri, rules: &RuleSet, issue: &Reported<'_>) -> Vec<CodeActionOr
             ..action(title)
         }
     };
-    fix::replacements(rules, issue.source, issue.issue)
+    issue
+        .replacements()
         .into_iter()
         .enumerate()
         .map(replace)
