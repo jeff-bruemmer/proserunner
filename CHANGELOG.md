@@ -56,7 +56,8 @@ A rewrite in Rust. See [Upgrading from 0.8](docs/upgrading.md).
 - A file that can't be checked, such as one with a misspelled directive,
   no longer hides the other files' issues. The run still exits 2, and
   `json`, `sarif`, `github`, `checkstyle` and `verbose` output list it.
-- MDX that's read as Markdown, because it isn't valid, gets a warning.
+- MDX that's read as Markdown, because it isn't valid, gets a warning, in
+  an editor too.
 - Org and AsciiDoc files that nest more than 256 levels deep aren't
   checked, and MDX files that do are read as Markdown. They could crash
   the run. Nor are AsciiDoc files that nest blocks more than 32 levels

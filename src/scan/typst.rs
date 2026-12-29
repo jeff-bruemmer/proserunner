@@ -264,7 +264,7 @@ impl<'a> Scanner<'_, 'a> {
         let raw = written.strip_prefix('"').and_then(|t| t.strip_suffix('"'));
         if let (Some(value), Some(raw)) = (value, raw) {
             let mut view = ViewBuilder::new(Scope::Paragraph, None);
-            decoded::push(&mut view, &value, raw, alt.offset() + 1, Escapes::Backslash);
+            decoded::push(&mut view, &value, raw, alt.offset() + 1, Escapes::Typst);
             self.alts.extend(view.finish());
         }
     }
@@ -400,6 +400,26 @@ mod tests {
         );
         assert_eq!(super::super::tests::links(&blocks), ["here"]);
         assert_eq!(&src[blocks[2].source_range(src, 0..7)], "A chart");
+    }
+
+    #[test]
+    fn escapes_in_alt_text_map_to_source() {
+        for (escape, shown) in [
+            ("\\u{2014}", "\u{2014}"),
+            ("\\u{1F600}", "\u{1F600}"),
+            ("\\\\", "\\"),
+            ("\\\"", "\""),
+            // Typst leaves what isn't an escape as it's written.
+            ("\\u{zz}", "\\u{zz}"),
+            ("\\_", "\\_"),
+        ] {
+            let src = format!("#image(\"a.png\", alt: \"Sales {escape} we utilize it\")\n");
+            let blocks = scan(&src, Options::default()).blocks;
+            assert_eq!(texts(&blocks), [format!("Sales {shown} we utilize it")]);
+            let at = blocks[0].text.find("utilize").unwrap();
+            let source = blocks[0].source_range(&src, at..at + "utilize".len());
+            assert_eq!(&src[source], "utilize", "{escape}");
+        }
     }
 
     #[test]

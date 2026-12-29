@@ -34,11 +34,11 @@ use lsp_types::{
     TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
     TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit,
 };
-use proserunner::check::{Checker, RunSettings};
+use proserunner::check::{Checked, Checker, RunSettings};
 use proserunner::ctx::{self, Ctx};
 use proserunner::fsutil;
 use proserunner::ignores::{self, Entry};
-use proserunner::report::{self, Document, Reported};
+use proserunner::report::{self, Reported};
 use proserunner::rules::Level;
 use proserunner::scan::Format;
 use proserunner::source::Source;
@@ -48,6 +48,7 @@ use proserunner::{Error, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::check::{gave_up, read_as};
 use super::{EXIT_OK, setup};
 
 /// What a diagnostic says found it.
@@ -299,9 +300,11 @@ impl Server<'_> {
                 continue;
             };
             let (diagnostics, warnings) = match check(self.ctx, self.config_file, open) {
-                Ok(Some((workspace, document))) => {
-                    let report = report::build(&workspace.rules, slice::from_ref(&document));
-                    let diagnostics = report.issues.iter().map(diagnostic).collect();
+                Ok(Some((workspace, checked))) => {
+                    let documents = slice::from_ref(&checked.document);
+                    let report = report::build(&workspace.rules, documents);
+                    let issues = report.issues.iter().map(diagnostic);
+                    let diagnostics = caveats(&checked).into_iter().chain(issues).collect();
                     (diagnostics, workspace.warnings)
                 }
                 Ok(None) => (Vec::new(), Vec::new()),
@@ -328,10 +331,10 @@ impl Server<'_> {
         let Some(open) = self.open.get(uri.as_str()).filter(|_| wants_fixes) else {
             return Vec::new();
         };
-        let Ok(Some((workspace, document))) = check(self.ctx, self.config_file, open) else {
+        let Ok(Some((workspace, checked))) = check(self.ctx, self.config_file, open) else {
             return Vec::new();
         };
-        report::build(&workspace.rules, slice::from_ref(&document))
+        report::build(&workspace.rules, slice::from_ref(&checked.document))
             .issues
             .iter()
             .filter(|i| overlaps(range(i), params.range))
@@ -408,7 +411,7 @@ fn check(
     ctx: &Ctx,
     config_file: Option<&Path>,
     open: &Open,
-) -> Result<Option<(Workspace, Document)>> {
+) -> Result<Option<(Workspace, Checked)>> {
     let path = path_of(&open.uri);
     let project = ctx.project_for(path.as_deref())?;
     let workspace = Workspace::load(ctx, project, config_file, UseIgnores::Yes)?;
@@ -433,8 +436,8 @@ fn check(
         .as_deref()
         .map_or_else(|| open.uri.to_string(), |p| ctx.display(p));
     let source = Source::new(display, path, format, open.text.as_str());
-    let document = checker.check(source)?.document;
-    Ok(Some((workspace, document)))
+    let checked = checker.check(source)?;
+    Ok(Some((workspace, checked)))
 }
 
 /// An issue as the editor shows it.
@@ -462,10 +465,35 @@ fn severity(level: Level) -> DiagnosticSeverity {
 /// Why a document wasn't checked, such as a mistake in config, where a
 /// writer sees it: on its first line.
 fn failure(e: &Error) -> Diagnostic {
+    remark(1, DiagnosticSeverity::ERROR, format!("Not checked: {e}"))
+}
+
+/// What a run warns about in a document it checked: that it was read as
+/// another format, and each pattern that gave up. They're diagnostics, not
+/// messages, so they go away once they're no longer so.
+fn caveats(checked: &Checked) -> Vec<Diagnostic> {
+    let read_as = checked.problem.as_ref().and_then(read_as);
+    let read_as = read_as.map(|why| (1, format!("This is {why}")));
+    let gave_up = checked
+        .warnings
+        .iter()
+        .map(|w| (w.position.line, gave_up(w)));
+    read_as
+        .into_iter()
+        .chain(gave_up)
+        .map(|(line, message)| remark(line, DiagnosticSeverity::WARNING, message))
+        .collect()
+}
+
+/// A diagnostic about the document and not an issue in it, at the start of
+/// `line`, which counts from 1.
+fn remark(line: usize, severity: DiagnosticSeverity, message: String) -> Diagnostic {
+    let start = Position::new(number(line - 1), 0);
     Diagnostic {
-        severity: Some(DiagnosticSeverity::ERROR),
+        range: Range::new(start, start),
+        severity: Some(severity),
         source: Some(SOURCE.into()),
-        message: format!("Not checked: {e}"),
+        message,
         ..Diagnostic::default()
     }
 }
@@ -571,7 +599,6 @@ fn format_named(language: &str) -> Option<Format> {
 /// Where `issue` is, as the protocol counts: from 0, and in UTF-16 code
 /// units.
 fn range(issue: &Reported<'_>) -> Range {
-    let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let position = |line: usize, at: usize| {
         let column = report::utf16_column(issue.source, at);
         Position::new(number(line - 1), number(column - 1))
@@ -580,6 +607,11 @@ fn range(issue: &Reported<'_>) -> Range {
         position(issue.line, issue.span.start),
         position(issue.end_line, issue.span.end),
     )
+}
+
+/// `n` as the protocol has numbers.
+fn number(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// Whether two ranges share a position. A cursor is an empty range, which
@@ -814,6 +846,48 @@ mod tests {
             }});
             let [settings, ignores] = project.clone();
             assert_eq!(watched(editor), json!([settings, ignores, user]));
+        });
+    }
+
+    #[test]
+    fn what_a_run_warns_about_is_shown_until_its_fixed() {
+        Editor::with("schema = 1\n", |editor, root| {
+            let uri = uri(root, "a.mdx");
+            editor.open(&uri, "mdx", "We utilize <b>it.\n");
+            let shown = editor.diagnostics();
+            assert_eq!(shown.len(), 2, "{shown:?}");
+            assert!(
+                shown[0].starts_with("0:0-0 This is read as markdown, because it isn't valid MDX"),
+                "{shown:?}"
+            );
+            assert_eq!(shown[1], "0:3-10 default/needless-variants");
+            editor.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": {"uri": uri, "version": 2},
+                    "contentChanges": [{"text": "We use it.\n"}],
+                }),
+            );
+            assert!(editor.diagnostics().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_pattern_that_gives_up_is_shown_where_it_did() {
+        let config = "schema = 1\nrules = [\"default\", { path = \".proserunner/rules\", prefix = \"mine\" }]\n";
+        Editor::with(config, |editor, root| {
+            let rules = root.join(".proserunner/rules");
+            fs::create_dir_all(&rules).unwrap();
+            let slow = "schema = 1\nmessage = \"Slow.\"\npatterns = ['(a|aa)+\\1b']\n";
+            fs::write(rules.join("slow.toml"), slow).unwrap();
+            let text = format!("Ok.\n\n{}\n", "a".repeat(40));
+            editor.open(&uri(root, "a.md"), "markdown", &text);
+            let shown = editor.diagnostics();
+            assert_eq!(shown.len(), 1, "{shown:?}");
+            assert!(
+                shown[0].starts_with("2:0-0 `mine/slow` gave up on the pattern"),
+                "{shown:?}"
+            );
         });
     }
 

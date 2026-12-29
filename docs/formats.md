@@ -187,6 +187,8 @@ The comments in source code are prose, and nothing else in it is.
   "src/**/*.rs" = "rust"
   ```
 
+  `--no-comments` skips source code in directories, whatever config says.
+
 - **Prose:** comments, and docstrings in Python and Clojure, read as
   Markdown. Line comments on lines next to each other are one comment.
   In Javadoc and JSDoc, HTML such as `<p>` and `<li>` separates

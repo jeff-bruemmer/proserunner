@@ -479,6 +479,8 @@ fn source_code_is_checked_when_asked() {
         "schema = 1\n[formats]\n\"*.rs\" = \"rust\"\n",
     );
     assert_eq!(issues(&["src"]), found);
+    assert_eq!(issues(&["src", "--no-comments"]), "");
+    assert_eq!(issues(&["src/main.rs", "--no-comments"]), found);
 }
 
 #[test]

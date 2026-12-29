@@ -22,7 +22,7 @@ use regex::{Captures, Regex};
 use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator as _};
 
 use super::control::{self, Directive};
-use super::decoded::whitespace;
+use super::decoded::{enclosed, whitespace};
 use super::offset_map::OffsetMap;
 use super::{Options, PLACEHOLDER, Scanned, html, markdown};
 
@@ -96,15 +96,30 @@ static CLOJURE: Grammar = Grammar {
     // schema of what it returns, unless it's the last thing in the form:
     // then it's the value. A `defmethod` has no docstring: its string is
     // what it dispatches on. `default-to` and the like define nothing.
-    query: r#"
+    //
+    // To this grammar a comment or a discarded `#_ form` is a form like any
+    // other, so they're allowed between forms, and `@code` can't be one.
+    query: r##"
         (comment) @comment
-        (list_lit . (sym_lit) @form . (sym_lit) . (str_lit) @doc . (_)
+        (list_lit
+          . [(comment) (dis_expr)]* . (sym_lit) @form
+          . [(comment) (dis_expr)]* . (sym_lit)
+          . [(comment) (dis_expr)]* . (str_lit) @doc
+          . [(comment) (dis_expr)]* . (_) @code
           (#match? @form "^(.*/)?(def.*|ns)$")
-          (#not-match? @form "^(.*/)?(defmethod|default.*)$"))
-        (list_lit . (sym_lit) @form . (sym_lit) . (kwd_lit) . (_) . (str_lit) @doc . (_)
+          (#not-match? @form "^(.*/)?(defmethod|default.*)$")
+          (#not-match? @code "^(;|#!|#_)"))
+        (list_lit
+          . [(comment) (dis_expr)]* . (sym_lit) @form
+          . [(comment) (dis_expr)]* . (sym_lit)
+          . [(comment) (dis_expr)]* . (kwd_lit)
+          . [(comment) (dis_expr)]* . (_) @code
+          . [(comment) (dis_expr)]* . (str_lit) @doc
+          . [(comment) (dis_expr)]* . (_) @code
           (#match? @form "^(.*/)?def.*$")
-          (#not-match? @form "^(.*/)?(defmethod|default.*)$"))
-    "#,
+          (#not-match? @form "^(.*/)?(defmethod|default.*)$")
+          (#not-match? @code "^(;|#!|#_)"))
+    "##,
 };
 
 static GO: Grammar = Grammar {
@@ -557,23 +572,6 @@ static MARKUP: LazyLock<Option<Regex>> = LazyLock::new(|| {
 /// code is likely to hold.
 const FENCE: &str = "~~~~~~~~\n";
 
-/// The length of the `{…}` that `text` starts with, braces inside it and
-/// all.
-fn braces(text: &str) -> Option<usize> {
-    let mut depth = 0_usize;
-    for (i, b) in text.bytes().enumerate() {
-        match b {
-            b'{' => depth += 1,
-            b'}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        if depth == 0 {
-            return (b == b'}').then_some(i + 1);
-        }
-    }
-    None
-}
-
 /// Where the first `</name>` in `text` ends, in any case.
 fn end_tag(text: &str, name: &str) -> Option<usize> {
     text.match_indices("</").find_map(|(i, open)| {
@@ -590,7 +588,7 @@ fn end_tag(text: &str, name: &str) -> Option<usize> {
 /// which can go on for lines, and the name of what the tag is about.
 fn tag_arguments(name: &str, text: &str) -> usize {
     let start = indent(text);
-    let group = braces(&text[start..]);
+    let group = enclosed(&text[start..], b'{', b'}');
     let is_inline_tag = text[start..].starts_with("{@");
     let typed = group
         .filter(|_| !is_inline_tag)
@@ -600,8 +598,10 @@ fn tag_arguments(name: &str, text: &str) -> usize {
     }
     let start = typed + indent(&text[typed..]);
     let len = group.filter(|_| is_inline_tag).unwrap_or_else(|| {
-        let rest = &text[start..];
-        rest.find(char::is_whitespace).unwrap_or(rest.len())
+        // A name in brackets can have a default value, with spaces in it.
+        let optional = enclosed(&text[start..], b'[', b']').unwrap_or(0);
+        let rest = &text[start + optional..];
+        optional + rest.find(char::is_whitespace).unwrap_or(rest.len())
     });
     start + len
 }
@@ -855,7 +855,7 @@ enum Markup {
 fn markup(found: &Captures<'_>, line: &str, rest: &str) -> (Markup, usize) {
     let all = &found[0];
     let (markup, len) = if let Some(tag) = found.name("tag") {
-        let len = braces(rest).filter(|_| OPAQUE_TAGS.contains(&tag.as_str()));
+        let len = enclosed(rest, b'{', b'}').filter(|_| OPAQUE_TAGS.contains(&tag.as_str()));
         (Markup::Hidden, len)
     } else if let Some(element) = found.name("element") {
         let name = element.as_str().to_ascii_lowercase();
@@ -1040,6 +1040,21 @@ mod tests {
     }
 
     #[test]
+    fn default_values_are_not_prose() {
+        let src = "/**\n * @param {string} [msg=Please utilize this] The message\n * @param [list=[1, 2]] - the list\n * @param [name] Name of it\n * @param [open the rest\n * @throws [Foo](a.html) if not\n */\n";
+        assert_eq!(
+            prose(Language::Javascript, src),
+            [
+                "The message",
+                "the list",
+                "Name of it",
+                "the rest",
+                "if not"
+            ]
+        );
+    }
+
+    #[test]
     fn examples_are_code() {
         let js = "/**\n * Adds.\n * @param b - the other\n * @example\n * utilize(total);\n *\n * utilize(more);\n * @returns the sum\n * @example\n * Some prose:\n * ```\n * utilize(total);\n * ```\n */\n";
         let py = "def f():\n    \"\"\"Adds.\n\n    Example:\n        >>> utilize(1)\n        2\n\n    >>> utilize(2)\n    ... + 1\n    4\n\n    Text.\n    \"\"\"\n";
@@ -1133,6 +1148,22 @@ mod tests {
     fn clojure_strings_that_document_nothing() {
         let src = "(defmethod handle \"utilize\" [event] 1)\n(mu/defmethod handle :a [x] \"utilize\" x)\n(default-to x \"utilize\" 1)\n(defmulti handle \"Handles.\" :type)\n";
         assert_eq!(prose(Language::Clojure, src), ["Handles."]);
+    }
+
+    #[test]
+    fn clojure_comments_between_forms() {
+        // A comment or a discarded form after a value doesn't make it a
+        // docstring.
+        let src = "(def a \"utilize\" ; One\n)\n(def b \"utilize\" #_ 1)\n(mu/def c :- :string \"utilize\" ; Two\n)\n(mu/def d :- ; Three\n :string \"utilize\")\n";
+        assert_eq!(prose(Language::Clojure, src), ["One", "Two", "Three"]);
+        // Nor does one before a docstring hide it.
+        let src = "(defn e ; One\n ; two\n #_ old \"Doc e.\" ; Three\n [x])\n(mu/defn f :- #_ :int :string ; Four\n \"Doc f.\" #_ 1 [x])\n(def g \"Doc g.\" #_ 1 ; Five\n 2)\n";
+        assert_eq!(
+            prose(Language::Clojure, src),
+            [
+                "One", "two", "Doc e.", "Three", "Four", "Doc f.", "Doc g.", "Five"
+            ]
+        );
     }
 
     #[test]

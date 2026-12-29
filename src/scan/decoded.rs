@@ -18,6 +18,9 @@ pub(super) enum Escapes {
     Backslash,
     /// `''` for `'`: YAML single-quoted strings.
     DoubledQuote,
+    /// `\n`, `\"`, `\u{H…}` and the like: Typst strings. A `\` that starts
+    /// none of them is itself.
+    Typst,
 }
 
 impl Escapes {
@@ -52,6 +55,19 @@ impl Escapes {
             Escapes::DoubledQuote => {
                 (rest.starts_with("''") && want.starts_with('\'')).then_some((2, 1))?
             }
+            Escapes::Typst => {
+                let after = rest.strip_prefix('\\')?;
+                let len = match after.chars().next()? {
+                    '\\' | '"' | 'n' | 'r' | 't' => 1,
+                    'u' => 1 + enclosed(&after[1..], b'{', b'}')?,
+                    _ => return None,
+                };
+                // Digits that are no character stay as written.
+                if len > 1 && want.starts_with(&rest[..1 + len]) {
+                    return None;
+                }
+                (1 + len, first)
+            }
         };
         (rest.get(..from).is_some() && want.get(..to).is_some()).then_some((from, to))
     }
@@ -61,7 +77,7 @@ impl Escapes {
         match self {
             Escapes::Verbatim => b"",
             Escapes::Markdown => b"\\&",
-            Escapes::Backslash => b"\\",
+            Escapes::Backslash | Escapes::Typst => b"\\",
             Escapes::DoubledQuote => b"'",
         }
     }
@@ -111,6 +127,24 @@ fn same(rest: &str, want: &str, escapes: Escapes) -> usize {
         .rev()
         .find(|&k| rest.is_char_boundary(k))
         .unwrap_or(0)
+}
+
+/// The length of what's between `open` and `close`, both ASCII, at the
+/// start of `text`, with them and any pairs inside. `None` when it doesn't
+/// start with `open`, or nothing closes it.
+pub(super) fn enclosed(text: &str, open: u8, close: u8) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (i, b) in text.bytes().enumerate() {
+        if b == open {
+            depth += 1;
+        } else if b == close {
+            depth = depth.saturating_sub(1);
+        }
+        if depth == 0 {
+            return (b == close && i > 0).then_some(i + 1);
+        }
+    }
+    None
 }
 
 /// The length of the whitespace `s` starts with.
