@@ -22,6 +22,7 @@ use std::ops::Range;
 use html5gum::emitters::callback::{CallbackEmitter, CallbackEvent};
 use html5gum::{Span, Tokenizer};
 
+use super::block;
 use super::control::{self, Directive};
 use super::piece::Piece;
 use super::view::ViewBuilder;
@@ -246,8 +247,24 @@ struct Open {
     role: Role,
     /// Its content isn't prose.
     skips: bool,
-    /// An `<a>` with an `href`.
-    link: bool,
+    /// For an `<a>` with an `href`, where it starts.
+    link: Option<LinkStart>,
+}
+
+/// Where a link starts.
+#[derive(Clone, Copy)]
+struct LinkStart {
+    /// In the source.
+    at: usize,
+    /// The first block that can have text of it.
+    block: usize,
+}
+
+/// A link that was open when a block ended, so its text can be in many.
+struct LongLink {
+    span: Range<usize>,
+    /// The blocks that can have text of it.
+    blocks: Range<usize>,
 }
 
 struct Scanner<'src> {
@@ -262,6 +279,7 @@ struct Scanner<'src> {
     /// The alt text of images in it, each a paragraph after it.
     alts: Vec<Block>,
     blocks: Vec<Block>,
+    long_links: Vec<LongLink>,
     directives: Vec<Directive>,
 }
 
@@ -275,6 +293,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         current: None,
         alts: Vec::new(),
         blocks: Vec::new(),
+        long_links: Vec::new(),
         directives: Vec::new(),
     };
     let tokens = tokens(source);
@@ -305,7 +324,17 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
             Token::Other { .. } => {}
         }
     }
+    let unclosed: Vec<LinkStart> = s.stack.iter().filter_map(|o| o.link).collect();
+    for link in unclosed {
+        s.end_link(link, source.len());
+    }
     s.finish();
+    for link in s.long_links {
+        let end = link.blocks.end.min(s.blocks.len());
+        if let Some(blocks) = s.blocks.get_mut(link.blocks.start..end) {
+            block::drop_split_link(blocks, &link.span);
+        }
+    }
     Scanned::new(s.blocks, s.directives)
 }
 
@@ -372,8 +401,13 @@ impl Scanner<'_> {
         if skips {
             self.skip += 1;
         }
-        let link = name == "a" && attributes.href;
-        if link && let Some(view) = self.current.as_mut() {
+        let link = (name == "a" && attributes.href).then_some(LinkStart {
+            at,
+            block: self.blocks.len(),
+        });
+        if link.is_some()
+            && let Some(view) = self.current.as_mut()
+        {
             view.open_link();
         }
         self.stack.push(Open {
@@ -451,14 +485,28 @@ impl Scanner<'_> {
             if open.role == Role::Quote && self.skip == 0 {
                 self.view().push_rewritten("\u{201D}", at..at + 1);
             }
-            if open.link
-                && let Some(view) = self.current.as_mut()
-            {
-                view.close_link();
+            if let Some(link) = open.link {
+                self.end_link(link, at);
             }
             if is_block(open.role) {
                 self.close();
             }
+        }
+    }
+
+    /// Ends `link` at source offset `at`.
+    fn end_link(&mut self, link: LinkStart, at: usize) {
+        if let Some(view) = self.current.as_mut() {
+            view.close_link();
+        }
+        // The open block and its images' alt text come after the others.
+        let open = usize::from(self.current.is_some()) + self.alts.len();
+        let end = self.blocks.len() + open;
+        if end > link.block + 1 {
+            self.long_links.push(LongLink {
+                span: link.at..at,
+                blocks: link.block..end,
+            });
         }
     }
 
@@ -496,7 +544,7 @@ impl Scanner<'_> {
     /// starts with it.
     fn view(&mut self) -> &mut ViewBuilder {
         let (kind, level) = self.kind();
-        let in_link = self.current.is_none() && self.stack.iter().any(|o| o.link);
+        let in_link = self.current.is_none() && self.stack.iter().any(|o| o.link.is_some());
         self.current.get_or_insert_with(|| {
             let mut view = ViewBuilder::new(kind, level);
             if in_link {
@@ -620,9 +668,31 @@ mod tests {
 
     #[test]
     fn links_are_kept() {
-        let src = "<p>Read <a href=x> <b>here</b> </a>, <a id=y>not</a>.</p><a href=z><p>One</p><p>Two</p></a><p>Three</p>";
+        let src = "<p>Read <a href=x> <b>here</b> </a>, <a id=y>not</a>.</p><a href=z><p>One</p></a><p>Two</p>";
         let blocks = scan(src, Options::default()).blocks;
-        assert_eq!(super::super::tests::links(&blocks), ["here", "One", "Two"]);
+        assert_eq!(super::super::tests::links(&blocks), ["here", "One"]);
+    }
+
+    #[test]
+    fn a_link_in_many_blocks_is_whole_in_none() {
+        for (src, links) in [
+            ("<a href=x><h3>Setup</h3><p>More</p></a>", vec![]),
+            // Text of the link beside its blocks, and one that never ends.
+            ("<div><a href=x>Setup<p>More</p></a></div>", vec![]),
+            ("<div><a href=x><p>Setup</p>More</a> text</div>", vec![]),
+            ("<a href=x><h3>Setup</h3><p>More", vec![]),
+            // Alt text is the link's too.
+            ("<a href=x><p>More</p><img alt=Setup></a>", vec![]),
+            // Its neighbours keep theirs.
+            (
+                "<div><a href=x>One</a> <a href=y><p>Setup</p><p>More</p></a> <a href=z>Two</a></div>",
+                vec!["One", "Two"],
+            ),
+            ("<div>Text <a href=x><p>One</p></a> text</div>", vec!["One"]),
+        ] {
+            let blocks = scan(src, Options::default()).blocks;
+            assert_eq!(super::super::tests::links(&blocks), links, "{src}");
+        }
     }
 
     #[test]

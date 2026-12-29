@@ -80,14 +80,19 @@ fn broken(e: impl error::Error) -> Error {
 fn serve(ctx: &Ctx, config_file: Option<&Path>, connection: &Connection) -> Result<()> {
     let capabilities = serde_json::to_value(capabilities()).map_err(broken)?;
     let params = connection.initialize(capabilities).map_err(broken)?;
-    let watching = read::<InitializeParams>(params)
-        .ok()
-        .and_then(|p| p.capabilities.workspace?.did_change_watched_files)
+    let (client, folders) = read::<InitializeParams>(params)
+        .map(|p| (p.capabilities, p.workspace_folders))
         .unwrap_or_default();
+    let watching = client
+        .workspace
+        .and_then(|w| w.did_change_watched_files)
+        .unwrap_or_default();
+    let folders = folders.unwrap_or_default();
     let mut server = Server {
         ctx,
         config_file,
         connection,
+        folders: folders.iter().filter_map(|f| path_of(&f.uri)).collect(),
         open: BTreeMap::new(),
         unchecked: BTreeSet::new(),
         told: HashSet::new(),
@@ -181,6 +186,8 @@ struct Server<'run> {
     ctx: &'run Ctx,
     config_file: Option<&'run Path>,
     connection: &'run Connection,
+    /// The directories open in the editor.
+    folders: Vec<PathBuf>,
     /// By URI.
     open: BTreeMap<String, Open>,
     /// Those to check once no message waits, by URI.
@@ -299,17 +306,18 @@ impl Server<'_> {
             let Some(open) = self.open.get(&key) else {
                 continue;
             };
-            let (diagnostics, warnings) = match check(self.ctx, self.config_file, open) {
-                Ok(Some((workspace, checked))) => {
-                    let documents = slice::from_ref(&checked.document);
-                    let report = report::build(&workspace.rules, documents);
-                    let issues = report.issues.iter().map(diagnostic);
-                    let diagnostics = caveats(&checked).into_iter().chain(issues).collect();
-                    (diagnostics, workspace.warnings)
-                }
-                Ok(None) => (Vec::new(), Vec::new()),
-                Err(e) => (vec![failure(&e)], Vec::new()),
-            };
+            let (diagnostics, warnings) =
+                match check(self.ctx, self.config_file, &self.folders, open) {
+                    Ok(Some((workspace, checked))) => {
+                        let documents = slice::from_ref(&checked.document);
+                        let report = report::build(&workspace.rules, documents);
+                        let issues = report.issues.iter().map(diagnostic);
+                        let diagnostics = caveats(&checked).into_iter().chain(issues).collect();
+                        (diagnostics, workspace.warnings)
+                    }
+                    Ok(None) => (Vec::new(), Vec::new()),
+                    Err(e) => (vec![failure(&e)], Vec::new()),
+                };
             let (uri, version) = (open.uri.clone(), open.version);
             self.publish(uri, diagnostics, Some(version))?;
             for warning in warnings {
@@ -331,7 +339,8 @@ impl Server<'_> {
         let Some(open) = self.open.get(uri.as_str()).filter(|_| wants_fixes) else {
             return Vec::new();
         };
-        let Ok(Some((workspace, checked))) = check(self.ctx, self.config_file, open) else {
+        let Ok(Some((workspace, checked))) = check(self.ctx, self.config_file, &self.folders, open)
+        else {
             return Vec::new();
         };
         report::build(&workspace.rules, slice::from_ref(&checked.document))
@@ -407,13 +416,18 @@ fn respond<P: DeserializeOwned, R: Serialize>(
 
 /// Checks `open` as `proserunner check --force-exclude` checks its file.
 /// `None` for one that's excluded, or that proserunner doesn't read.
+/// `folders` are those open in the editor.
 fn check(
     ctx: &Ctx,
     config_file: Option<&Path>,
+    folders: &[PathBuf],
     open: &Open,
 ) -> Result<Option<(Workspace, Checked)>> {
     let path = path_of(&open.uri);
     let project = ctx.project_for(path.as_deref())?;
+    let root = path
+        .as_deref()
+        .map(|p| outermost(p, project.as_deref(), folders, &ctx.cwd).to_path_buf());
     let workspace = Workspace::load(ctx, project, config_file, UseIgnores::Yes)?;
     let config = &workspace.settings.config;
     let format = path
@@ -423,9 +437,8 @@ fn check(
     let Some(format) = format else {
         return Ok(None);
     };
-    if path
-        .as_deref()
-        .is_some_and(|p| walk::is_excluded(p, &config.exclude, &ctx.cwd))
+    if let (Some(path), Some(root)) = (&path, &root)
+        && walk::is_excluded(path, &config.exclude, root)
     {
         return Ok(None);
     }
@@ -438,6 +451,25 @@ fn check(
     let source = Source::new(display, path, format, open.text.as_str());
     let checked = checker.check(source)?;
     Ok(Some((workspace, checked)))
+}
+
+/// Where a walk that reaches `path` starts: the outermost of its `project`,
+/// the editor's `folders` and `cwd` that it's in, so that no directory an
+/// ignore file covers is passed over. An editor can start the server
+/// anywhere, so `cwd` alone doesn't say. It's `cwd` for a path in none.
+fn outermost<'a>(
+    path: &Path,
+    project: Option<&'a Path>,
+    folders: &'a [PathBuf],
+    cwd: &'a Path,
+) -> &'a Path {
+    project
+        .into_iter()
+        .chain(folders.iter().map(PathBuf::as_path))
+        .chain(iter::once(cwd))
+        .filter(|root| path.starts_with(root))
+        .min_by_key(|root| root.components().count())
+        .unwrap_or(cwd)
 }
 
 /// An issue as the editor shows it.
@@ -643,12 +675,26 @@ mod tests {
 
         /// The same, in an editor with `capabilities`.
         fn that_can(capabilities: Value, config: &str, session: impl FnOnce(&mut Editor, &Path)) {
+            let start = |_: &Path| json!({"capabilities": capabilities});
+            Editor::started_in("", start, config, session);
+        }
+
+        /// The same, for a server started in `cwd`, a directory of the
+        /// project, with the `initialize` params that `start` gives for
+        /// the project's root.
+        fn started_in(
+            cwd: &str,
+            start: impl FnOnce(&Path) -> Value,
+            config: &str,
+            session: impl FnOnce(&mut Editor, &Path),
+        ) {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("a project");
             fs::create_dir_all(root.join(".proserunner")).unwrap();
             fs::write(root.join(".proserunner/config.toml"), config).unwrap();
             fs::create_dir_all(dir.path().join("home/.config/proserunner")).unwrap();
-            let ctx = Ctx::new(root.clone(), Some(dir.path().join("home")), None, true);
+            let home = dir.path().join("home");
+            let ctx = Ctx::new(root.join(cwd), Some(home), None, true);
             let (server, client) = Connection::memory();
             thread::scope(|s| {
                 let serving = s.spawn(|| serve(&ctx, None, &server));
@@ -656,7 +702,7 @@ mod tests {
                     connection: client,
                     next: 0,
                 };
-                editor.request("initialize", json!({"capabilities": capabilities}));
+                editor.request("initialize", start(&root));
                 editor.notify("initialized", json!({}));
                 session(&mut editor, &root);
                 editor.request("shutdown", Value::Null);
@@ -808,6 +854,33 @@ mod tests {
             editor.notify("workspace/didChangeWatchedFiles", json!({"changes": []}));
             let shown = editor.diagnostics();
             assert!(shown[0].contains("Not checked: "), "{shown:?}");
+        });
+    }
+
+    #[test]
+    fn an_ignore_file_applies_wherever_the_server_starts() {
+        let excludes = |editor: &mut Editor, root: &Path| {
+            fs::write(root.join(walk::IGNORE_FILE), "drafts/\n").unwrap();
+            editor.open(&uri(root, "drafts/a.md"), "markdown", "We utilize it.\n");
+            assert!(editor.diagnostics().is_empty());
+            editor.open(&uri(root, "a.md"), "markdown", "We utilize it.\n");
+            assert_eq!(editor.diagnostics().len(), 1);
+        };
+        let nothing = |_: &Path| json!({"capabilities": {}});
+        Editor::started_in("drafts", nothing, "schema = 1\n", excludes);
+
+        // With no project, the editor's folder says where it starts.
+        let folder = |root: &Path| {
+            fs::remove_dir_all(root.join(ctx::PROJECT_DIR)).unwrap();
+            let folder = json!({"uri": uri(root, ""), "name": "a project"});
+            json!({"capabilities": {}, "workspaceFolders": [folder]})
+        };
+        Editor::started_in("drafts", folder, "schema = 1\n", excludes);
+
+        // A project of its own in there doesn't bring it back.
+        Editor::with("schema = 1\n", |editor, root| {
+            fs::create_dir_all(root.join("drafts").join(ctx::PROJECT_DIR)).unwrap();
+            excludes(editor, root);
         });
     }
 

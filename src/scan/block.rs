@@ -2,6 +2,7 @@
 //! its matching view back to the source.
 
 use std::fmt::{self, Display, Formatter};
+use std::mem;
 use std::ops::Range;
 
 use serde::Deserialize;
@@ -60,7 +61,7 @@ pub struct Block {
     /// The source offset of each byte of `text`.
     pub(super) map: OffsetMap,
     /// The bytes of `text` that each link shows, without the whitespace
-    /// around them.
+    /// around them. A link that shows text in other blocks too isn't here.
     pub(crate) links: Vec<Range<usize>>,
 }
 
@@ -98,6 +99,23 @@ impl Block {
     /// The source offset of view byte `i`.
     pub fn source_offset(&self, i: usize) -> usize {
         self.map.get(i).unwrap_or(0)
+    }
+}
+
+/// Takes the link at source `span` out of `blocks` when more than one of
+/// them has text in it: what each shows isn't the whole of the link's text.
+pub(super) fn drop_split_link(blocks: &mut [Block], span: &Range<usize>) {
+    let is_part = |b: &&Block| {
+        let last = b.text.len().saturating_sub(1);
+        b.source_offset(0) < span.end && b.source_offset(last) >= span.start
+    };
+    if blocks.iter().filter(is_part).nth(1).is_none() {
+        return;
+    }
+    for block in blocks {
+        let mut links = mem::take(&mut block.links);
+        links.retain(|shown| !span.contains(&block.source_offset(shown.start)));
+        block.links = links;
     }
 }
 

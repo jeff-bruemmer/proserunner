@@ -266,7 +266,8 @@ link-text = ["{,click }here", "this page"]
 
 Reports a link whose whole text is one of these, in any punctuation:
 `[here](setup.md)`, but not "here" in a sentence, nor
-`[start here](setup.md)`. Braces expand as in `words`. The built-in
+`[start here](setup.md)`. In HTML and MDX, a link around several blocks,
+such as a card with a heading, isn't reported for the text of one. Braces expand as in `words`. The built-in
 `link-text` rule has a list, so write your own only to add to it.
 
 ## Messages

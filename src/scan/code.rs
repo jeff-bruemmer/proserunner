@@ -56,7 +56,8 @@ enum Dialect {
     /// What Javadoc and JSDoc have: HTML, inline tags such as `{@code …}`,
     /// and code after `@example`.
     Tagged,
-    /// Python's examples, which start with `>>>`.
+    /// What Python's docstrings have: fields such as `:param name:`, and
+    /// examples, which start with `>>>`.
     Doctest,
 }
 
@@ -585,8 +586,20 @@ fn end_tag(text: &str, name: &str) -> Option<usize> {
 }
 
 /// How much of `text`, which follows the tag `name`, isn't prose: a type,
-/// which can go on for lines, and the name of what the tag is about.
+/// which can go on for lines, the name of what the tag is about, and a dash
+/// before the description, which would make a list of it.
 fn tag_arguments(name: &str, text: &str) -> usize {
+    let end = tag_subject(name, text);
+    let dash = end + indent(&text[end..]);
+    let is_dash = text[dash..]
+        .strip_prefix('-')
+        .is_some_and(|rest| rest.starts_with(char::is_whitespace));
+    if is_dash { dash + 1 } else { end }
+}
+
+/// The length of the type and the name that `text`, which follows the tag
+/// `name`, starts with.
+fn tag_subject(name: &str, text: &str) -> usize {
     let start = indent(text);
     let group = enclosed(&text[start..], b'{', b'}');
     let is_inline_tag = text[start..].starts_with("{@");
@@ -685,7 +698,22 @@ impl<'src> Line<'src> {
     }
 }
 
-impl Comment<'_> {
+impl<'src> Comment<'src> {
+    /// The documentation tag that `line` starts with, and the line after
+    /// it. In any other comment, an `@` is prose.
+    fn tag(&self, line: Line<'src>) -> Option<(&'src str, Line<'src>)> {
+        line.tag().filter(|_| self.dialect == Some(Dialect::Tagged))
+    }
+
+    /// What's after the docstring field that `line` starts with.
+    fn field(&self, line: Line<'src>) -> Option<Line<'src>> {
+        if self.dialect != Some(Dialect::Doctest) {
+            return None;
+        }
+        let field = FIELD.as_ref()?.find(line.text)?;
+        Some(line.skip(field.end()).unindented())
+    }
+
     /// Its text as Markdown. Lines that are directives go to `directives`
     /// instead, and what a tag documents is a paragraph of its own. Code is
     /// as written, in a fence.
@@ -728,7 +756,7 @@ impl Comment<'_> {
                     out.push_line(line);
                     continue;
                 }
-                Some(Code::Example) => line.tag().is_some(),
+                Some(Code::Example) => self.tag(line).is_some(),
                 Some(Code::Doctest) => line.is_blank(),
             };
             if ended {
@@ -751,7 +779,7 @@ impl Comment<'_> {
             if line.is_banner() {
                 line = line.skip(line.text.len());
             }
-            if let Some((name, rest)) = line.tag() {
+            if let Some((name, rest)) = self.tag(line) {
                 out.insert("\n", line.at);
                 if self.is_code_after(name, i) {
                     out.insert(FENCE, line.at);
@@ -764,9 +792,9 @@ impl Comment<'_> {
                     .map_or(0, |text| tag_arguments(name, text));
                 done = rest.at + arguments;
                 line = rest.from(done).unindented();
-            } else if let Some(field) = FIELD.as_ref().and_then(|re| re.find(line.text)) {
+            } else if let Some(rest) = self.field(line) {
                 out.insert("\n", line.at);
-                line = line.skip(field.end()).unindented();
+                line = rest;
             }
             if let Some(fence) = line.fence() {
                 code = Some(Code::Fence(fence));
@@ -793,11 +821,10 @@ impl Comment<'_> {
     /// Whether what follows the tag `name` on line `i` is code. When there's
     /// a fence in it, the fence says what is.
     fn is_code_after(&self, name: &str, i: usize) -> bool {
-        self.dialect == Some(Dialect::Tagged)
-            && name == EXAMPLE_TAG
+        name == EXAMPLE_TAG
             && !self.lines[i + 1..]
                 .iter()
-                .take_while(|l| l.tag().is_none())
+                .take_while(|&&l| self.tag(l).is_none())
                 .any(|l| l.fence().is_some())
     }
 
@@ -984,6 +1011,60 @@ mod tests {
         assert_eq!(
             prose(Language::Python, src),
             ["Adds.", "Name of it", "the sum"]
+        );
+    }
+
+    #[test]
+    fn only_tagged_documentation_has_tags() {
+        for (language, src) in [
+            (
+                Language::Python,
+                "# Wrap it with\n# @property in order to cache it\n",
+            ),
+            (
+                Language::Java,
+                "// Wrap it with\n// @property in order to cache it\n",
+            ),
+            (
+                Language::Rust,
+                "/// Wrap it with\n/// @property in order to cache it\n",
+            ),
+        ] {
+            assert_eq!(
+                prose(language, src),
+                ["Wrap it with @property in order to cache it"],
+                "{language:?}"
+            );
+        }
+        assert_eq!(
+            prose(Language::Javascript, "// @TODO fix this\n"),
+            ["@TODO fix this"]
+        );
+    }
+
+    #[test]
+    fn only_docstrings_have_fields() {
+        let src = "# Set it to\n# :memory: in order to test\n";
+        assert_eq!(
+            prose(Language::Python, src),
+            ["Set it to :memory: in order to test"]
+        );
+    }
+
+    #[test]
+    fn a_dash_before_a_description_is_not_a_list() {
+        let src = "/**\n * @param b - the other\n * @param {{\n *   id: string,\n * }} c - one more\n * @returns {number} - the sum\n * @throws\n * - a list\n */\n";
+        let blocks = scan_as(Format::Code(Language::Javascript), src, Options::default()).blocks;
+        let found: Vec<(&str, Scope)> =
+            blocks.iter().map(|b| (b.text.as_str(), b.kind())).collect();
+        assert_eq!(
+            found,
+            [
+                ("the other", Scope::Paragraph),
+                ("one more", Scope::Paragraph),
+                ("the sum", Scope::Paragraph),
+                ("a list", Scope::List),
+            ]
         );
     }
 

@@ -18,6 +18,7 @@ use markdown::mdast::{AttributeContent, AttributeValue, Image, ImageReference, N
 use markdown::message::Message;
 use markdown::{Constructs, MdxSignal, ParseOptions, to_mdast};
 
+use super::block;
 use super::control::{self, Directive};
 use super::decoded::{self, Escapes};
 use super::front_matter::{self, Syntax};
@@ -144,9 +145,13 @@ impl Scanner<'_> {
                 }
                 Some(name) if html::is_opaque(name) => {}
                 Some(name) if is_link(name) => {
+                    let first = self.blocks.len();
                     let around = mem::replace(&mut self.in_link, true);
                     self.children(node, scope);
                     self.in_link = around;
+                    if let Some((start, end)) = range(node) {
+                        block::drop_split_link(&mut self.blocks[first..], &(start..end));
+                    }
                 }
                 _ => self.children(node, scope),
             },
@@ -178,7 +183,7 @@ impl Scanner<'_> {
     }
 
     /// A block of prose: `node`'s inline content. Inside a link, all of it
-    /// is the link's text.
+    /// is text of the link.
     fn prose(&mut self, node: &Node, kind: Scope, level: Option<u8>) {
         let mut view = ViewBuilder::new(kind, level);
         if self.in_link {
@@ -409,14 +414,11 @@ mod tests {
     }
 
     #[test]
-    fn a_link_around_blocks_is_a_link_in_each() {
+    fn a_link_in_many_blocks_is_whole_in_none() {
         let src = "<Link href=\"/a\">\n  Click here\n</Link>\n\n<a href=\"/b\">\n  <div>\n    ## One\n\n    Two\n  </div>\n</a>\n\nAfter.\n";
         let blocks = scan(src, Options::default()).blocks;
         assert_eq!(texts(&blocks), ["Click here", "One", "Two", "After."]);
-        assert_eq!(
-            super::super::tests::links(&blocks),
-            ["Click here", "One", "Two"]
-        );
+        assert_eq!(super::super::tests::links(&blocks), ["Click here"]);
     }
 
     #[test]

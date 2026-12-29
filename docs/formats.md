@@ -197,8 +197,9 @@ The comments in source code are prose, and nothing else in it is.
   `<code>` and inline tags that hold code or a reference, such as
   `{@code …}` and `{@link …}`.
 - **Skipped:** the code, and code in comments, indented or fenced;
-  comment markers; banners such as `=====`; tags such as `@param name`,
-  but not what they say; `<pre>` in Javadoc and JSDoc; and `#!` lines.
+  comment markers; banners such as `=====`; `<pre>` and tags such as
+  `@param name` in Javadoc and JSDoc, and fields such as `:param name:` in
+  Python's docstrings, but not what they say; and `#!` lines.
   Python's `>>>` examples are code up to the next blank line, and so is
   what follows `@example` in JSDoc, unless a fence in it says which part
   is. A line of `~~~` is a fence, and a
