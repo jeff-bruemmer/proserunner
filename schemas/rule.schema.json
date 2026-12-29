@@ -518,6 +518,14 @@
       ],
       "description": "Report sentences or blocks longer than `max` words, sentences or characters."
     },
+    "link-text": {
+      "default": [],
+      "description": "Report links whose whole text is one of these, such as \"here\", in any punctuation. Braces expand as in `words`.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "message": {
       "description": "The message for each issue. `{match}` stands for the match, `{suggestion}` for the entry's suggestions and `{rule}` for the rule's name. An entry's own `message` takes its place.",
       "type": "string"

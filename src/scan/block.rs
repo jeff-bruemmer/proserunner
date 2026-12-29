@@ -59,6 +59,9 @@ pub struct Block {
     pub(crate) text: String,
     /// The source offset of each byte of `text`.
     pub(super) map: OffsetMap,
+    /// The bytes of `text` that each link shows, without the whitespace
+    /// around them.
+    pub(crate) links: Vec<Range<usize>>,
 }
 
 impl Block {
@@ -162,6 +165,17 @@ impl Scanned {
             problem: Some(Problem::Unread { why }),
             ..Scanned::default()
         }
+    }
+
+    /// The same blocks for the source that `outer` maps their own source
+    /// to: for a scan of text put together from pieces of a document.
+    /// Directives stay behind, since the document has its own.
+    pub(super) fn into_blocks_through(self, outer: &OffsetMap) -> Vec<Block> {
+        let mut blocks = self.blocks;
+        for block in &mut blocks {
+            block.map = block.map.through(outer);
+        }
+        blocks
     }
 
     /// Moves every offset `by` bytes on, for a scan of text that starts

@@ -14,6 +14,8 @@ prose (a paragraph, a heading, a list item, a table cell) as one line:
 - Quoted text becomes a placeholder, unless you pass `--quoted-text`.
   Curly double quotes always quote. Other quotes quote only at word
   edges, so `5" wide`, `it's` and `dogs'` hide nothing.
+- An image becomes a placeholder, and its alt text is a paragraph of its
+  own.
 - Code is skipped, unless you pass `--code-blocks`. Then each code block
   is a block in the `code` scope.
 
@@ -26,6 +28,7 @@ prose (a paragraph, a heading, a list item, a table cell) as one line:
 | `.html`, `.htm`, `.xhtml` | HTML | `html` | [html5gum](https://crates.io/crates/html5gum) |
 | `.adoc`, `.asciidoc` | AsciiDoc | `asciidoc` | [asciidoc-parser](https://crates.io/crates/asciidoc-parser) |
 | `.typ` | Typst | `typst` | [typst-syntax](https://crates.io/crates/typst-syntax) |
+| `.rs`, `.py`, … | [Source code](#source-code) | `rust`, `python`, … | [tree-sitter](https://crates.io/crates/tree-sitter) |
 
 The name is what `[formats]` in [config](config.md#formats) and
 `--stdin-format` take.
@@ -56,7 +59,7 @@ CommonMark, with tables, footnotes, strikethrough, task lists, and
 [front matter](#front-matter).
 
 - **Prose:** paragraphs, headings, list items, table cells, block
-  quotes, footnotes, and link text.
+  quotes, footnotes, link text, and alt text.
 - **Placeholders:** inline code, inline HTML, autolinks and footnote
   references.
 - **Skipped:** code blocks, HTML blocks, and link and image targets.
@@ -65,14 +68,15 @@ CommonMark, with tables, footnotes, strikethrough, task lists, and
 
 Markdown, as `@mdx-js/mdx` reads it, plus ESM, JSX and expressions.
 
-- **Prose:** what's prose in Markdown, and the content of JSX elements,
-  such as `<Note>…</Note>`.
+- **Prose:** what's prose in Markdown; the content of JSX elements,
+  such as `<Note>…</Note>`; and the `alt` of `<img>` and `<Image>`, when
+  it's a string.
 - **Placeholders:** inline code, images, footnote references,
   expressions in a sentence (`{props.year}`), components with no
   children in one (`<Icon />`), and elements that hold no prose, such as
   `<code>` and `<kbd>`.
 - **Skipped:** `import` and `export`, expressions on lines of their own,
-  JSX attributes and code blocks.
+  other JSX attributes, and code blocks.
 
 A file that isn't valid MDX, such as one with an unclosed tag, is read
 as Markdown, with a warning, and so is one that markdown-rs fails on.
@@ -105,8 +109,8 @@ layout: docs                # not checked
 
 - **Prose:** `#+TITLE`, `#+SUBTITLE` and headlines, which are headings,
   without their `TODO` keywords, priorities and tags; paragraphs, list
-  items, table cells and footnotes; and text in blocks such as
-  `#+BEGIN_QUOTE`.
+  items, table cells and footnotes; text in blocks such as
+  `#+BEGIN_QUOTE`; and the `:alt` of an `#+ATTR_HTML:` line.
 - **Placeholders:** `=verbatim=`, `~code~`, links with no description,
   timestamps, footnote references, macros, math, entities and inline
   source.
@@ -123,11 +127,12 @@ fences are code, but a line such as ```` ```this``` ```` is prose.
 
 - **Prose:** `<title>`, the document's title; headings, paragraphs,
   list items, table cells and block quotes; and other text, such as in
-  a `<div>`, as paragraphs. `<q>` is quoted text.
+  a `<div>`, as paragraphs. An `<img>`'s `alt` is a paragraph too. `<q>` is
+  quoted text.
 - **Placeholders:** `<code>`, `<kbd>`, `<samp>`, `<var>`, `<tt>`,
   images, form controls, `<svg>`, `<math>` and media.
 - **Skipped:** `<pre>`, scripts, styles, templates, `<noscript>`,
-  comments and attributes.
+  comments and other attributes.
 
 ## AsciiDoc
 
@@ -135,8 +140,8 @@ AsciiDoc as Asciidoctor reads it.
 
 - **Prose:** the document, section and block titles; paragraphs,
   admonitions, quotes, lists, table cells, and example, sidebar and open
-  blocks; and footnotes, as paragraphs of their own. Links keep their
-  text.
+  blocks; and footnotes and the alt text an image macro gives, as
+  paragraphs of their own. Links keep their text.
 - **Placeholders:** monospace, passthroughs, attribute references
   (`{name}`), and macros such as `kbd:[…]` and `image:…[]`.
   `` "`Curved`" `` quotes are quoted text.
@@ -151,12 +156,59 @@ AsciiDoc as Asciidoctor reads it.
 - **Prose:** headings, `#title[…]` as the document's title, paragraphs,
   list, enum and term items, table and grid cells, figure captions,
   block quotes, and the content of any function call, such as
-  `#emph[…]` or `#block[…]`. Footnotes are paragraphs of their own.
+  `#emph[…]` or `#block[…]`. Footnotes, and a call's `alt`, are paragraphs
+  of their own.
 - **Placeholders:** inline raw text, math, links, references
   (`@intro`), calls with no content such as `#image("…")`, and
   `#quote[…]` in a sentence, as quoted text.
 - **Skipped:** comments, labels, set, show and let rules, imports, code,
   strings and raw blocks.
+
+## Source code
+
+The comments in source code are prose, and nothing else in it is.
+
+| Language | Name | Extensions |
+| --- | --- | --- |
+| Clojure | `clojure` | `.clj`, `.cljs`, `.cljc`, `.bb` |
+| Go | `go` | `.go` |
+| Java | `java` | `.java` |
+| JavaScript | `javascript` | `.js`, `.jsx`, `.mjs`, `.cjs` |
+| Python | `python` | `.py`, `.pyi` |
+| Rust | `rust` | `.rs` |
+| TypeScript | `typescript`, `tsx` | `.ts`, `.mts`, `.cts`, `.tsx` |
+
+- **When:** a file you name is checked. In a directory, source code is
+  checked only with `--comments`, with `check.comments` in config, or when
+  a row of `[formats]` maps it:
+
+  ```toml
+  [formats]
+  "src/**/*.rs" = "rust"
+  ```
+
+- **Prose:** comments, and docstrings in Python and Clojure, read as
+  Markdown. Line comments on lines next to each other are one comment.
+  In Javadoc and JSDoc, HTML such as `<p>` and `<li>` separates
+  paragraphs.
+- **Placeholders:** what Markdown has, and in Javadoc and JSDoc,
+  `<code>` and inline tags that hold code or a reference, such as
+  `{@code …}` and `{@link …}`.
+- **Skipped:** the code, and code in comments, indented or fenced;
+  comment markers; banners such as `=====`; tags such as `@param name`,
+  but not what they say; `<pre>` in Javadoc and JSDoc; and `#!` lines.
+  Python's `>>>` examples are code up to the next blank line, and so is
+  what follows `@example` in JSDoc, unless a fence in it says which part
+  is. A line of `~~~` is a fence, and a
+  longer one is a banner.
+- **`TODO` and `FIXME`** are errors in prose, but often mean to stay in
+  code. To allow them there:
+
+  ```toml
+  [[overrides]]
+  paths = ["src/"]
+  rule."default/annotations".level = "off"
+  ```
 
 ## Heading levels
 
@@ -190,6 +242,7 @@ proserunner-disable-next-line [ids…]   rules off on the next line only
 | Org | `# proserunner-disable default/hedging` |
 | Text | `proserunner-disable default/hedging`, on a line of its own |
 | AsciiDoc, Typst | `// proserunner-disable default/hedging` |
+| Source code | A line of a comment that isn't documentation: `// proserunner-disable default/hedging` |
 
 - **Ids:** with none, a directive applies to every rule. Separate them
   with spaces or commas. After `--`, the rest is a note for people:

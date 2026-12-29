@@ -24,8 +24,8 @@ pub(super) fn describe() -> Description {
 }
 
 /// A word followed by the same word, ignoring case. The words must be
-/// separated only by whitespace in the source, or by emphasis or quote
-/// markers around them.
+/// separated only by whitespace in the source, or by markers that show
+/// nothing: see [`is_unseen`].
 pub(super) fn block(block: &Block, source: &str, out: &mut Vec<Found>) {
     let mut words = prose::words(&block.text);
     let Some(mut a) = words.next() else {
@@ -36,11 +36,11 @@ pub(super) fn block(block: &Block, source: &str, out: &mut Vec<Found>) {
         let found = gap.chars().all(char::is_whitespace)
             && !gap.is_empty()
             && same_word(&block.text[a.clone()], &block.text[b.clone()])
-            && source
-                .get(block.source_offset(a.end - 1) + 1..block.source_offset(b.start))
-                .unwrap_or("")
-                .chars()
-                .all(|c| c.is_whitespace() || matches!(c, '*' | '_' | '~' | '>'));
+            && is_unseen(
+                source
+                    .get(block.source_offset(a.end - 1) + 1..block.source_offset(b.start))
+                    .unwrap_or(""),
+            );
         if found {
             out.push(Found {
                 range: a.start..b.end,
@@ -49,6 +49,21 @@ pub(super) fn block(block: &Block, source: &str, out: &mut Vec<Found>) {
         }
         a = b;
     }
+}
+
+/// Whether `gap`, the source between two words, is whitespace, emphasis
+/// and quote markers, and the markers that start a line of a comment, such
+/// as `//` and `;;`.
+fn is_unseen(gap: &str) -> bool {
+    gap.split('\n').enumerate().all(|(i, line)| {
+        let line = if i == 0 {
+            line
+        } else {
+            line.trim_start().trim_start_matches(['/', '!', '#', ';'])
+        };
+        line.chars()
+            .all(|c| c.is_whitespace() || matches!(c, '*' | '_' | '~' | '>'))
+    })
 }
 
 /// Whether two words are the same, ignoring case. Stops at the first
@@ -63,12 +78,16 @@ fn same_word(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::rules::{EntryRef, compile_one};
-    use crate::scan::{self, Format, Options};
+    use crate::scan::{self, Format, Language, Options};
 
     /// What `block` finds in each block of Markdown `source`.
     fn repeated(source: &str) -> Vec<String> {
+        repeated_in(Format::Markdown, source)
+    }
+
+    fn repeated_in(format: Format, source: &str) -> Vec<String> {
         let mut found = Vec::new();
-        for b in scan::scan(Format::Markdown, source, Options::default()).blocks {
+        for b in scan::scan(format, source, Options::default()).blocks {
             let mut out = Vec::new();
             super::block(&b, source, &mut out);
             found.extend(out.into_iter().map(|f| b.text[f.range].to_owned()));
@@ -88,6 +107,21 @@ mod tests {
         assert!(repeated("It's its own.").is_empty());
         // Overlapping pairs: the rule keeps the first.
         assert_eq!(repeated("the the the"), ["the the", "the the"]);
+    }
+
+    #[test]
+    fn repeated_across_comment_lines() {
+        for (language, source) in [
+            (Language::Rust, "// Returns the\n// the sum.\n"),
+            (Language::Rust, "    //! Returns the\n    //! the sum.\n"),
+            (Language::Python, "# Returns the\n# the sum.\n"),
+            (Language::Clojure, ";; Returns the\n;; the sum.\n"),
+            (Language::Java, "/**\n * Returns the\n * the sum.\n */\n"),
+        ] {
+            let found = repeated_in(Format::Code(language), source);
+            assert_eq!(found, ["the the"], "{source}");
+        }
+        assert!(repeated_in(Format::Code(Language::Rust), "// the\n// `x` the\n").is_empty());
     }
 
     #[test]

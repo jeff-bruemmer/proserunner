@@ -6,6 +6,7 @@ use super::capitalization::{self, Capitalization};
 use super::consistent::{self, Consistent};
 use super::hooks::{Doc, Found, FoundIn, Want};
 use super::limit::{self, Limit};
+use super::link_text::{self, LinkText};
 use super::metric::{self, Metric};
 use super::repeat;
 use super::spec::{Description, Spec};
@@ -13,13 +14,14 @@ use crate::rules::rule_file::RuleFile;
 use crate::scan::Block;
 
 /// Every check's spec, in the order `compile` turns them on.
-const SPECS: [&Spec; 6] = [
+const SPECS: [&Spec; 7] = [
     &repeat::SPEC,
     &consistent::SPEC,
     &limit::SPEC,
     &capitalization::SPEC,
     &acronyms::SPEC,
     &metric::SPEC,
+    &link_text::SPEC,
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +32,7 @@ pub(crate) enum Check {
     Capitalization(Capitalization),
     Acronyms(Acronyms),
     Metric(Metric),
+    LinkText(LinkText),
 }
 
 impl Check {
@@ -41,6 +44,7 @@ impl Check {
             Check::Capitalization(_) => &capitalization::SPEC,
             Check::Acronyms(_) => &acronyms::SPEC,
             Check::Metric(_) => &metric::SPEC,
+            Check::LinkText(_) => &link_text::SPEC,
         }
     }
 
@@ -49,9 +53,11 @@ impl Check {
         match self {
             Check::Consistent(c) => c.wants(),
             Check::Acronyms(a) => a.wants(),
-            Check::Repeat | Check::Limit(_) | Check::Capitalization(_) | Check::Metric(_) => {
-                Vec::new()
-            }
+            Check::Repeat
+            | Check::Limit(_)
+            | Check::Capitalization(_)
+            | Check::Metric(_)
+            | Check::LinkText(_) => Vec::new(),
         }
     }
 
@@ -62,6 +68,7 @@ impl Check {
             Check::Limit(l) => l.block(block, out),
             Check::Capitalization(c) => c.block(block, out),
             Check::Metric(m) => m.block(block, out),
+            Check::LinkText(l) => l.block(block, out),
             Check::Consistent(_) | Check::Acronyms(_) => {}
         }
     }
@@ -71,7 +78,9 @@ impl Check {
         match self {
             Check::Consistent(_) | Check::Acronyms(_) => true,
             Check::Metric(m) => m.is_document(),
-            Check::Repeat | Check::Limit(_) | Check::Capitalization(_) => false,
+            Check::Repeat | Check::Limit(_) | Check::Capitalization(_) | Check::LinkText(_) => {
+                false
+            }
         }
     }
 
@@ -82,7 +91,7 @@ impl Check {
             Check::Consistent(c) => c.document(doc, out),
             Check::Acronyms(a) => a.document(doc, out),
             Check::Metric(m) => m.document(doc, out),
-            Check::Repeat | Check::Limit(_) | Check::Capitalization(_) => {}
+            Check::Repeat | Check::Limit(_) | Check::Capitalization(_) | Check::LinkText(_) => {}
         }
     }
 
@@ -95,6 +104,7 @@ impl Check {
             Check::Capitalization(c) => c.describe(),
             Check::Acronyms(a) => a.describe(),
             Check::Metric(m) => m.describe(),
+            Check::LinkText(l) => l.describe(),
         }
     }
 }
@@ -114,6 +124,7 @@ pub(crate) fn compile(file: &RuleFile) -> Result<Vec<Check>, String> {
             .map_err(named(&capitalization::SPEC))?,
         acronyms::compile(file.acronyms.as_ref()),
         metric::compile(file.metric.as_ref()).map_err(named(&metric::SPEC))?,
+        link_text::compile(&file.link_text, file.case).map_err(named(&link_text::SPEC))?,
     ];
     Ok(checks.into_iter().flatten().collect())
 }
@@ -139,7 +150,8 @@ mod tests {
                 "limit",
                 "capitalization",
                 "acronyms",
-                "metric"
+                "metric",
+                "link-text"
             ]
         );
         assert_eq!(Check::Repeat.spec().key, "repeat");

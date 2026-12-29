@@ -57,14 +57,10 @@ pub(super) fn compile(groups: &[Vec<String>], case: Case) -> Result<Option<Check
                 expanded[f].len()
             ));
         }
-        let fold = |s: &str| match case {
-            Case::Insensitive => s.to_lowercase(),
-            Case::Sensitive => s.to_owned(),
-        };
         let mut seen: Vec<(String, &str)> = Vec::new();
         for (f, words) in expanded.iter().enumerate() {
             for (k, word) in words.iter().enumerate() {
-                let folded = fold(word);
+                let folded = case.fold(word);
                 if let Some((_, other)) = seen.iter().find(|(s, _)| *s == folded) {
                     let why = match case {
                         Case::Insensitive => {

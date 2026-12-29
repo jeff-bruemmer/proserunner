@@ -5,13 +5,14 @@
 //! the element is HTML that holds none, such as `<code>` or `<script>`,
 //! and so are the strings `front_matter` reads. ESM (`import`, `export`)
 //! and expressions (`{…}`) aren't prose; an expression in a sentence is a
-//! placeholder. Inline control directives go in comment expressions:
+//! placeholder. So is an image, whose alt text, in Markdown or JSX, is a
+//! paragraph of its own after the block it's in. Inline control directives go in comment expressions:
 //! `{/* proserunner-disable */}`.
 //!
 //! A file that isn't valid MDX, or that nests too deep to read as MDX, is
 //! read as Markdown.
 
-use markdown::mdast::Node;
+use markdown::mdast::{AttributeContent, AttributeValue, Image, ImageReference, Node};
 use markdown::message::Message;
 use markdown::{Constructs, MdxSignal, ParseOptions, to_mdast};
 
@@ -39,6 +40,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
     let mut s = Scanner {
         source,
         options,
+        alts: Vec::new(),
         blocks: Vec::new(),
         directives: Vec::new(),
     };
@@ -97,6 +99,8 @@ fn esm(code: &str) -> MdxSignal {
 struct Scanner<'src> {
     source: &'src str,
     options: Options<'src>,
+    /// The alt text of images in the block being read.
+    alts: Vec<Block>,
     blocks: Vec<Block>,
     directives: Vec<Directive>,
 }
@@ -128,6 +132,11 @@ impl Scanner<'_> {
             Node::Yaml(yaml) => self.front_matter(node, &yaml.value, Syntax::Yaml),
             Node::Toml(toml) => self.front_matter(node, &toml.value, Syntax::Toml),
             Node::MdxJsxFlowElement(element) => match element.name.as_deref() {
+                Some(name) if is_image(name) => {
+                    self.jsx_alt(node, &element.attributes);
+                    self.blocks.append(&mut self.alts);
+                    self.children(node, scope);
+                }
                 Some(name) if html::is_opaque(name) => {}
                 _ => self.children(node, scope),
             },
@@ -163,6 +172,7 @@ impl Scanner<'_> {
         let mut view = ViewBuilder::new(kind, level);
         self.inlines(&mut view, node);
         self.blocks.extend(view.finish());
+        self.blocks.append(&mut self.alts);
     }
 
     fn inlines(&mut self, view: &mut ViewBuilder, node: &Node) {
@@ -172,14 +182,26 @@ impl Scanner<'_> {
             };
             match child {
                 Node::Text(text) => self.text(view, &text.value, start, end),
-                Node::Emphasis(_)
-                | Node::Strong(_)
-                | Node::Delete(_)
-                | Node::Link(_)
-                | Node::LinkReference(_) => self.inlines(view, child),
+                Node::Emphasis(_) | Node::Strong(_) | Node::Delete(_) => self.inlines(view, child),
+                Node::Link(_) | Node::LinkReference(_) => self.link(view, child),
+                Node::Image(Image { alt, .. })
+                | Node::ImageReference(ImageReference { alt, .. }) => {
+                    view.placeholder(start);
+                    self.alt(alt, start, end);
+                }
                 Node::Break(_) => view.space(start),
                 Node::MdxJsxTextElement(element) => match element.name.as_deref() {
                     Some("br") => view.space(start),
+                    Some(name) if is_image(name) => {
+                        if element.children.is_empty() {
+                            view.placeholder(start);
+                        }
+                        self.jsx_alt(child, &element.attributes);
+                        self.inlines(view, child);
+                    }
+                    Some("a" | "Link") if !element.children.is_empty() => {
+                        self.link(view, child);
+                    }
                     Some(name)
                         if html::is_opaque(name)
                             || (element.children.is_empty() && is_component(name)) =>
@@ -192,9 +214,44 @@ impl Scanner<'_> {
                     self.directive(child);
                     view.placeholder(start);
                 }
-                // Code, math, images, footnote references.
+                // Code, math, footnote references.
                 _ => view.placeholder(start),
             }
+        }
+    }
+
+    fn link(&mut self, view: &mut ViewBuilder, node: &Node) {
+        view.open_link();
+        self.inlines(view, node);
+        view.close_link();
+    }
+
+    /// The alt text of a Markdown image at `start..end`: `value`, which has
+    /// lost its markup.
+    fn alt(&mut self, value: &str, start: usize, end: usize) {
+        let at = start + "![".len();
+        let mut view = ViewBuilder::new(Scope::Paragraph, None);
+        self.text(&mut view, value, at, end.max(at));
+        self.alts.extend(view.finish());
+    }
+
+    /// The `alt` in `attributes`, those of the JSX element `node`, when
+    /// it's a string and not an expression.
+    fn jsx_alt(&mut self, node: &Node, attributes: &[AttributeContent]) {
+        let has_alt = attributes.iter().any(|a| {
+            matches!(a, AttributeContent::Property(p)
+                if p.name == "alt" && matches!(p.value, Some(AttributeValue::Literal(_))))
+        });
+        let Some((start, end)) = range(node).filter(|_| has_alt) else {
+            return;
+        };
+        let Some(raw) = self.source.get(start..end) else {
+            return;
+        };
+        if let Some((at, text)) = quoted_alt(raw) {
+            let mut view = ViewBuilder::new(Scope::Paragraph, None);
+            html::push_text(&mut view, text, start + at);
+            self.alts.extend(view.finish());
         }
     }
 
@@ -226,6 +283,28 @@ impl Scanner<'_> {
     }
 }
 
+/// Whether a JSX name is an image: HTML's, or the component that Next.js
+/// and Astro have for one.
+fn is_image(name: &str) -> bool {
+    matches!(name, "img" | "Image")
+}
+
+/// The string `alt` has in the source of a JSX tag, and where it starts.
+/// The parser gives an attribute no position.
+fn quoted_alt(tag: &str) -> Option<(usize, &str)> {
+    tag.match_indices("alt").find_map(|(i, name)| {
+        if !tag[..i].ends_with(char::is_whitespace) {
+            return None;
+        }
+        let rest = tag[i + name.len()..].trim_start().strip_prefix('=')?;
+        let rest = rest.trim_start();
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let text = &rest[1..];
+        let len = text.find(quote)?;
+        Some((tag.len() - text.len(), &text[..len]))
+    })
+}
+
 /// Whether a JSX name is a component, which may show something with no
 /// children, and not an HTML element: `Icon`, `ui.Icon`.
 fn is_component(name: &str) -> bool {
@@ -250,6 +329,16 @@ mod tests {
     }
 
     #[test]
+    fn a_link_with_no_children_is_a_placeholder() {
+        assert_eq!(
+            prose(
+                "Due to <Link href=\"/x\" /> the <a id=\"y\" />fact, see <Link href=\"/z\">this</Link>.\n"
+            ),
+            ["Due to # the fact, see this."]
+        );
+    }
+
+    #[test]
     fn esm_jsx_and_expressions() {
         let src = "import {Chart} from './chart.js'\nexport const meta = {\n  title: 'x',\n  tags: [\n    {name: 'utilize'}\n  ]\n}\n\n# A *very* title\n\nText with {props.year} and <Kbd>Ctrl</Kbd>, <code>utilize()</code>.\n\n<Note type=\"info\">\n  Inside a **note**.\n</Note>\n\n<Chart year={2024} />\n\n<script>{`utilize`}</script>\n";
         let blocks = scan(src, Options::default()).blocks;
@@ -260,6 +349,36 @@ mod tests {
                 ("Text with \u{1A} and Ctrl, \u{1A}.", None),
                 ("Inside a note.", None),
             ]
+        );
+    }
+
+    #[test]
+    fn alt_text_is_a_paragraph_of_its_own() {
+        let src = "See the ![the \\*new logo](a.png) and <img alt=\"a &amp; b\" src=\"x\" />.\n\n<Image\n  src={y}\n  alt='Wide one'\n/>\n\n<Image alt={z} />\n";
+        assert_eq!(
+            prose(src),
+            ["See the # and #.", "the *new logo", "a & b", "Wide one"]
+        );
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(&src[blocks[3].source_range(src, 0..8)], "Wide one");
+    }
+
+    #[test]
+    fn what_an_image_component_holds_is_prose() {
+        let src = "<Image alt=\"A logo\" src=\"a.png\">\n\nWe utilize it.\n\n</Image>\n\nSee <Image alt=\"b\">the caption</Image>.\n";
+        assert_eq!(
+            prose(src),
+            ["A logo", "We utilize it.", "See the caption.", "b"]
+        );
+    }
+
+    #[test]
+    fn links_are_kept() {
+        let src = "Read [here](a), [this page][r] or <a href=\"b\">that</a>.\n\n[r]: c\n";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(
+            super::super::tests::links(&blocks),
+            ["here", "this page", "that"]
         );
     }
 

@@ -84,6 +84,14 @@ fn front_matter() {
     ]));
 }
 
+#[test]
+fn code() {
+    insta::assert_snapshot!(plain(&[
+        "resources/formats/drivel.rs",
+        "resources/formats/drivel.clj"
+    ]));
+}
+
 /// Every format but `plain`, on one file, so a change to what a format
 /// writes shows up as a diff too.
 #[test]

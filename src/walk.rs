@@ -107,6 +107,10 @@ pub struct Filters<'walk> {
     /// What each file is read as. A file it has no format for is skipped
     /// when found, and an error when named.
     pub format: FormatOf<'walk>,
+    /// What a file found in a directory is read as, where that differs.
+    /// `None` leaves out source code: a directory of it is rarely meant as
+    /// prose, while a file someone names is.
+    pub found: Option<FormatOf<'walk>>,
     /// `--stdin-filename`: what `force` checks for standard input.
     pub stdin_name: Option<&'walk Path>,
     /// What relative paths are relative to.
@@ -121,8 +125,17 @@ impl<'walk> Filters<'walk> {
             exclude: None,
             force: false,
             format,
+            found: None,
             stdin_name: None,
             cwd,
+        }
+    }
+
+    /// The format of the file a walk found at `path` (absolute).
+    fn format_found(&self, path: &Path) -> Option<Format> {
+        match self.found {
+            Some(found) => found(path),
+            None => (self.format)(path).filter(|f| !f.is_code()),
         }
     }
 
@@ -189,7 +202,7 @@ pub fn inputs(paths: &[PathBuf], filters: Filters<'_>) -> Result<Walk> {
 }
 
 /// proserunner's own ignore file, which outranks the others.
-const IGNORE_FILE: &str = ".proserunnerignore";
+pub const IGNORE_FILE: &str = ".proserunnerignore";
 
 /// `--force-exclude` for files named directly: the patterns, and each
 /// directory's `.proserunnerignore`, read once.
@@ -229,6 +242,13 @@ impl Named {
         });
         nearest.unwrap_or(false)
     }
+}
+
+/// Whether `exclude`, or a `.proserunnerignore` that a walk from `root`
+/// would read, leaves out the file at `path` (absolute).
+#[must_use]
+pub fn is_excluded(path: &Path, exclude: &Paths, root: &Path) -> bool {
+    exclude.is_match(path) || Named::default().skipped(path, root)
 }
 
 /// A match as whether it ignores, or `None` for no opinion.
@@ -274,6 +294,7 @@ fn walk_dir(dir: &Path, filters: Filters<'_>, walk: &mut Walking) -> Result<()> 
     fs::read_dir(dir).map_err(|e| Error::io(dir, e))?;
 
     let mut found = 0;
+    let mut only_named = BTreeSet::new();
     let mut unread = BTreeSet::new();
     for entry in walker(dir, filters).build() {
         let entry = match entry {
@@ -290,9 +311,13 @@ fn walk_dir(dir: &Path, filters: Filters<'_>, walk: &mut Walking) -> Result<()> 
             continue;
         }
         let absolute = ctx::absolute(filters.cwd, path);
-        let Some(format) = (filters.format)(&absolute) else {
+        let Some(format) = filters.format_found(&absolute) else {
             if let Some(ext) = path.extension() {
-                unread.insert(format!(".{}", ext.to_string_lossy().to_lowercase()));
+                let exts = match (filters.format)(&absolute) {
+                    Some(_) => &mut only_named,
+                    None => &mut unread,
+                };
+                exts.insert(format!(".{}", ext.to_string_lossy().to_lowercase()));
             }
             continue;
         };
@@ -315,15 +340,30 @@ fn walk_dir(dir: &Path, filters: Filters<'_>, walk: &mut Walking) -> Result<()> 
         walk.push(input, Some(absolute));
     }
     if found == 0 {
-        walk.walk.skipped.push(nothing_to_check(dir, &unread));
+        walk.walk
+            .skipped
+            .push(nothing_to_check(dir, &only_named, &unread));
     }
     Ok(())
 }
 
 /// Why a directory named had nothing to check, naming the extensions of
-/// the files in it that proserunner doesn't read, when there are some.
-fn nothing_to_check(dir: &Path, unread: &BTreeSet<String>) -> String {
+/// the files in it that proserunner reads `only_named`, or else of those it
+/// leaves `unread`, when there are some.
+fn nothing_to_check(
+    dir: &Path,
+    only_named: &BTreeSet<String>,
+    unread: &BTreeSet<String>,
+) -> String {
     const SHOWN: usize = 5;
+    if !only_named.is_empty() {
+        let code: Vec<String> = only_named.iter().cloned().collect();
+        return format!(
+            "{}: no files to check; --comments checks the comments in {} files",
+            dir.display(),
+            english::and_list(&code)
+        );
+    }
     if unread.is_empty() {
         return format!("{}: no files to check", dir.display());
     }
@@ -434,7 +474,7 @@ mod tests {
     #[test]
     fn named_files_must_be_supported() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("x.rs");
+        let file = dir.path().join("x.tex");
         fs::write(&file, "x").unwrap();
         let filters = Filters::new(dir.path(), &Format::of);
         assert!(matches!(
@@ -685,8 +725,27 @@ mod tests {
                 markdown(root.join("b.md"), false)
             ]
         );
-        let named = inputs(&[root.join("a.mdx")], filters).unwrap();
-        assert_eq!(named.inputs.len(), 1);
+        let named = inputs(&[root.join("a.mdx"), root.join("c.rs")], filters).unwrap();
+        assert_eq!(named.inputs.len(), 2);
+        let mut with_code = Filters::new(root, &mdx);
+        with_code.found = Some(&mdx);
+        let walk = inputs(&[root.to_path_buf()], with_code).unwrap();
+        assert_eq!(walk.inputs.len(), 3);
+    }
+
+    #[test]
+    fn a_directory_of_source_code_names_the_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("a.rs"), "x").unwrap();
+        fs::write(root.join("b.tex"), "x").unwrap();
+        let walk = inputs(&[root.to_path_buf()], Filters::new(root, &Format::of)).unwrap();
+        assert!(walk.inputs.is_empty());
+        assert!(
+            walk.skipped[0].ends_with("--comments checks the comments in .rs files"),
+            "{:?}",
+            walk.skipped
+        );
     }
 
     #[test]

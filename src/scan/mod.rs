@@ -15,6 +15,7 @@ use crate::contain;
 
 mod asciidoc;
 mod block;
+mod code;
 mod control;
 mod decoded;
 mod format;
@@ -33,6 +34,7 @@ mod typst;
 mod view;
 
 pub use block::{Block, Problem, Scanned, Scope};
+pub use code::Language;
 pub(crate) use control::Control;
 pub use control::{ControlError, Directive, Word};
 pub use format::Format;
@@ -130,6 +132,14 @@ mod tests {
 
     pub(crate) fn levels(blocks: &[Block]) -> Vec<(&str, Option<u8>)> {
         blocks.iter().map(|b| (b.text.as_str(), b.level)).collect()
+    }
+
+    /// The text each link shows.
+    pub(crate) fn links(blocks: &[Block]) -> Vec<&str> {
+        blocks
+            .iter()
+            .flat_map(|b| b.links.iter().map(|r| &b.text[r.clone()]))
+            .collect()
     }
 
     #[test]

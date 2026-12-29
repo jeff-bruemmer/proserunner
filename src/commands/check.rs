@@ -61,7 +61,10 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     let exclude = config.exclude.and(ctx, &args.exclude, "--exclude")?;
     let format_of = |p: &Path| config.format_of(p);
     let stdin = stdin_as(ctx, args, &format_of)?;
+    let comments = cli::switch(args.comments, args.no_comments, config.comments.value);
+    let format_found = |p: &Path| config.format_found(p, comments);
     let mut filters = Filters::new(&ctx.cwd, &format_of);
+    filters.found = Some(&format_found);
     filters.exclude = Some(&exclude);
     filters.force = args.force_exclude;
     filters.stdin_name = args.stdin_filename.as_deref();

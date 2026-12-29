@@ -45,6 +45,13 @@ A rewrite in Rust. See [Upgrading from 0.8](docs/upgrading.md).
   isn't counted as one long sentence.
 - A pattern with lookaround doesn't warn that it gave up in a very long
   block that it can't match, or in one outside its rule's scope.
+- An image's alt text is a paragraph of its own in every format. In
+  Markdown it was part of the sentence around it, so `the ![the logo](a.png)`
+  was a repeated word, and other formats didn't check it.
+- `link-text` is a new built-in rule, for links that only say "here",
+  "this page", "learn more" and the like.
+- A file of source code that's named is checked: its comments are prose.
+  It was an error.
 
 - A file that can't be checked, such as one with a misspelled directive,
   no longer hides the other files' issues. The run still exits 2, and
@@ -60,8 +67,12 @@ A rewrite in Rust. See [Upgrading from 0.8](docs/upgrading.md).
 - Rules in TOML: `words`, `patterns`, `terms`, suggestions, messages,
   scopes, `heading-levels`, exceptions and examples, tested with
   `rules test`.
-- Checks: `repeat`, `consistent`, `limit`, `capitalization`, `acronyms`
-  and `metric`.
+- Checks: `repeat`, `consistent`, `limit`, `capitalization`, `acronyms`,
+  `metric` and `link-text`.
+- `lsp`, a language server: issues as you write, fixes, and an action to
+  ignore one.
+- Comments in Clojure, Go, Java, JavaScript, Python, Rust and TypeScript,
+  in directories with `--comments` or `check.comments`.
 - Config in layers, with `extends`, `[rule."…"]` and `source/*`,
   `[[overrides]]`, `accept`, `mask`, `inherit` and `[formats]`, and
   `proserunner config` to show where each value came from.

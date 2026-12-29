@@ -33,6 +33,7 @@ impl Config {
             exclude,
             quoted_text,
             code_blocks,
+            comments,
             front_matter,
             output,
             formats,
@@ -90,6 +91,12 @@ impl Config {
             "code-blocks",
             &code_blocks.value.to_string(),
             &code_blocks.origin,
+        );
+        line(
+            &mut out,
+            "comments",
+            &comments.value.to_string(),
+            &comments.origin,
         );
         let keys: Vec<String> = front_matter
             .value
@@ -315,6 +322,7 @@ mask = ['x+']
 exclude = ["drafts/", "docs/a.md"]
 quoted-text = true
 code-blocks = true
+comments = true
 front-matter = ["title"]
 output = "json"
 [formats]

@@ -2,10 +2,12 @@
 //! headings, list items, table cells and block quotes is prose, and the
 //! strings `front_matter` reads. Code, HTML, the rest of front matter and
 //! link destinations never reach the rules, so there's no need for rules
-//! to guess at markup. Inline control directives go in HTML comments.
+//! to guess at markup. An image is a placeholder, and its alt text a
+//! paragraph of its own after the block it's in. Inline control directives go in HTML comments.
 
 use std::borrow::Cow;
 use std::iter::Peekable;
+use std::mem;
 use std::ops::Range;
 
 use pulldown_cmark::{
@@ -39,6 +41,11 @@ struct Scanner<'src> {
     /// Inside an autolink, whose text is its URL.
     autolink: bool,
     current: Option<ViewBuilder>,
+    /// The blocks that open images are in, innermost last. While there are
+    /// any, `current` is the alt text of the innermost.
+    around: Vec<Option<ViewBuilder>>,
+    /// The alt text of images in `current`, each a paragraph after it.
+    alts: Vec<Block>,
     blocks: Vec<Block>,
     /// The lines of the HTML block being read, with their source offsets.
     html: Option<Vec<Piece<'src>>>,
@@ -55,8 +62,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         // but only one at the very start is front matter. Read the body
         // again without them.
         let text = source.get(body..).unwrap_or("");
-        let events = Parser::new_ext(text, extensions()).into_offset_iter();
-        let mut rest = read(text, options, events).unwrap_or_default();
+        let mut rest = fragment(text, options);
         rest.shift(body);
         rest
     });
@@ -117,6 +123,13 @@ fn take_front_matter<'a>(
     (Vec::new(), source.len())
 }
 
+/// The blocks of `source`, Markdown that's part of something else, such as
+/// a comment: `---` at its start is a rule, not front matter.
+pub(super) fn fragment(source: &str, options: Options<'_>) -> Scanned {
+    let events = Parser::new_ext(source, extensions()).into_offset_iter();
+    read(source, options, events).unwrap_or_default()
+}
+
 /// The blocks and directives of `events`, or `None` at a metadata block,
 /// which isn't front matter after the very start.
 fn read<'a>(
@@ -131,6 +144,8 @@ fn read<'a>(
         skip: 0,
         autolink: false,
         current: None,
+        around: Vec::new(),
+        alts: Vec::new(),
         blocks: Vec::new(),
         html: None,
         directives: Vec::new(),
@@ -183,6 +198,26 @@ impl<'src> Scanner<'src> {
             }
             Event::End(TagEnd::Link) if self.autolink => self.autolink = false,
             Event::Text(_) if self.autolink => {}
+            // Alt text shows no links.
+            Event::Start(Tag::Link { .. }) if self.skip == 0 && self.around.is_empty() => {
+                self.view().open_link();
+            }
+            Event::End(TagEnd::Link) if self.around.is_empty() => {
+                if let Some(view) = self.current.as_mut() {
+                    view.close_link();
+                }
+            }
+            Event::Start(Tag::Image { .. }) if self.skip == 0 => {
+                self.view().placeholder(start);
+                let alt = ViewBuilder::new(Scope::Paragraph, None);
+                self.around.push(self.current.replace(alt));
+            }
+            Event::End(TagEnd::Image) => {
+                if let Some(around) = self.around.pop() {
+                    let alt = mem::replace(&mut self.current, around);
+                    self.alts.extend(alt.and_then(ViewBuilder::finish));
+                }
+            }
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(text) if self.skip == 0 => {
@@ -229,7 +264,7 @@ impl<'src> Scanner<'src> {
             | Tag::DefinitionList
             | Tag::DefinitionListTitle
             | Tag::DefinitionListDefinition => Container::Other,
-            // Inline tags: emphasis, links and images don't split prose.
+            // Inline tags, such as emphasis, don't split prose.
             _ => return,
         };
         self.close();
@@ -292,6 +327,7 @@ impl<'src> Scanner<'src> {
         if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
             self.blocks.push(block);
         }
+        self.blocks.append(&mut self.alts);
     }
 }
 
@@ -311,6 +347,32 @@ mod tests {
     fn markup_is_not_prose() {
         let src = "# A *very* [unique](http://x.com/utilize) title\n\nUse `utilize` here.\n";
         assert_eq!(prose(src), ["A very unique title", "Use \u{1A} here."]);
+    }
+
+    #[test]
+    fn alt_text_is_a_paragraph_of_its_own() {
+        let src = "See the ![the *new* `x` logo](a.png) and [![Build *status*](c.svg)](d).\n\n![](e.png)\n\n# ![Alone][r]\n\n[r]: f.png\n";
+        assert_eq!(
+            prose(src),
+            [
+                "See the \u{1A} and \u{1A}.",
+                "the new \u{1A} logo",
+                "Build status",
+                "Alone",
+            ]
+        );
+        let blocks = scan(src, Options::default()).blocks;
+        assert!(blocks.iter().all(|b| b.kind == Scope::Paragraph));
+        assert_eq!(&src[blocks[1].source_range(src, 0..7)], "the *new");
+    }
+
+    #[test]
+    fn links_are_kept() {
+        let src =
+            "Read [ *here* ](a), [this\npage][r], <https://x.org> or [![Alt](i)](b).\n\n[r]: c\n";
+        let blocks = scan(src, Options::default()).blocks;
+        let links = super::super::tests::links(&blocks);
+        assert_eq!(links, ["here", "this page", "\u{1A}"]);
     }
 
     #[test]

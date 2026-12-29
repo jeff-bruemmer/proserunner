@@ -20,6 +20,7 @@ mod check;
 mod consistent;
 mod hooks;
 mod limit;
+mod link_text;
 mod metric;
 mod repeat;
 mod spec;

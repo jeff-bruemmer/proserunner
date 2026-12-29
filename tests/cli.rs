@@ -6,12 +6,13 @@
 mod common;
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write as _};
 use std::path::Path;
 use std::process::Stdio;
 
 use common::{CLEAN, DIRTY, Env, Run, files, run};
 use proserunner::scan::Format;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[test]
 fn no_issues_exits_0() {
@@ -169,7 +170,7 @@ fn global_flags_go_before_a_command_and_check_flags_dont() {
     env.write("dirty.md", DIRTY);
     let r = run(env.cmd().args(["-q", "rules"]));
     assert_eq!(r.code, 0, "{}", r.stderr);
-    assert_eq!(r.stdout.lines().count(), 22);
+    assert_eq!(r.stdout.lines().count(), 23);
     let r = run(env
         .cmd()
         .args(["--config", "team.toml", "explain", "hedging"]));
@@ -418,7 +419,7 @@ fn stdin_flags_need_standard_input_and_a_format() {
     assert_eq!(r.code, 2);
     assert!(
         r.stderr
-            .contains("[possible values: markdown, mdx, org, text, html, asciidoc, typst]"),
+            .contains("[possible values: markdown, mdx, org, text, html, asciidoc, typst, clojure, go, java, javascript, python, rust, tsx, typescript]"),
         "{}",
         r.stderr
     );
@@ -434,7 +435,7 @@ fn stdin_format_help_names_every_document_format() {
         .nth(1)
         .unwrap_or("");
     let line = help.lines().nth(1).unwrap_or("");
-    for format in Format::all() {
+    for format in Format::all().filter(|f| !f.is_code()) {
         assert!(
             line.contains(format.name()),
             "{} isn't in {line}",
@@ -456,10 +457,34 @@ fn missing_file_is_an_error() {
 }
 
 #[test]
+fn source_code_is_checked_when_asked() {
+    let env = Env::new();
+    env.write("src/main.rs", "// We utilize it.\nfn main() {}\n");
+    env.write("src/notes.md", "Clean.\n");
+    let issues = |args: &[&str]| run(env.cmd().args(args).args(["-o", "plain"])).stdout;
+    let found = "src/main.rs:1:7: [1] \"utilize\" -> Prefer: use. (default/needless-variants)\n";
+    assert_eq!(issues(&["src"]), "");
+    assert_eq!(issues(&["src/main.rs"]), found);
+    assert_eq!(issues(&["src", "--comments"]), found);
+
+    env.write(
+        ".proserunner/config.toml",
+        "schema = 1\n[check]\ncomments = true\n",
+    );
+    assert_eq!(issues(&["src"]), found);
+    assert_eq!(issues(&["src", "--no-comments"]), "");
+    env.write(
+        ".proserunner/config.toml",
+        "schema = 1\n[formats]\n\"*.rs\" = \"rust\"\n",
+    );
+    assert_eq!(issues(&["src"]), found);
+}
+
+#[test]
 fn unsupported_file_is_an_error() {
     let env = Env::new();
-    env.write("main.rs", "fn main() {}");
-    let r = run(env.cmd().arg("main.rs"));
+    env.write("main.tex", "text");
+    let r = run(env.cmd().arg("main.tex"));
     assert_eq!(r.code, 2);
     assert!(r.stderr.contains("unsupported file type"), "{}", r.stderr);
 }
@@ -748,12 +773,12 @@ fn rules_list_and_test() {
     let env = Env::new();
     let r = run(env.cmd().arg("rules"));
     assert_eq!(r.code, 0);
-    assert_eq!(r.stdout.lines().count(), 22);
+    assert_eq!(r.stdout.lines().count(), 23);
     assert!(r.stdout.contains("default/cliches"), "{}", r.stdout);
 
     let r = run(env.cmd().args(["rules", "test"]));
     assert_eq!(r.code, 0, "{}", r.stdout);
-    assert_eq!(r.stderr, "22 rules; every example passes.\n");
+    assert_eq!(r.stderr, "23 rules; every example passes.\n");
 }
 
 #[test]
@@ -778,11 +803,11 @@ fn rules_export_writes_the_builtins_once() {
     let env = Env::new();
     let r = run(env.cmd().args(["rules", "export", "out"]));
     assert_eq!(r.code, 0, "{}", r.stderr);
-    assert_eq!(fs::read_dir(env.path("out")).unwrap().count(), 22);
+    assert_eq!(fs::read_dir(env.path("out")).unwrap().count(), 23);
     // Exported rules are ordinary rule files.
     let r = run(env.cmd().args(["rules", "test", "out"]));
     assert_eq!(r.code, 0, "{}", r.stdout);
-    assert_eq!(r.stderr, "22 rules; every example passes.\n");
+    assert_eq!(r.stderr, "23 rules; every example passes.\n");
     let r = run(env.cmd().args(["rules", "export", "out"]));
     assert_eq!(r.code, 2);
     assert!(r.stderr.contains("not overwriting"), "{}", r.stderr);
@@ -1618,6 +1643,7 @@ fn guide_and_schema_print_what_this_version_reads() {
         ("config", "docs/config.md"),
         ("rules", "docs/rules.md"),
         ("formats", "docs/formats.md"),
+        ("editors", "docs/editors.md"),
         ("upgrading", "docs/upgrading.md"),
     ] {
         let r = run(env.cmd().args(["guide", topic]));
@@ -1685,7 +1711,7 @@ fn rules_export_copies_some_rules_and_says_how_to_use_them() {
     let r = run(env.cmd().args(["rules", "export", "all"]));
     assert!(
         r.stderr.starts_with(
-            "Wrote 22 rules to all/.\nTo use them in place of the built-ins, set `rules = [\"all\"]` in config.\n"
+            "Wrote 23 rules to all/.\nTo use them in place of the built-ins, set `rules = [\"all\"]` in config.\n"
         ),
         "{}",
         r.stderr
@@ -1785,4 +1811,84 @@ fn show_suppressed_says_what_hid_each_issue() {
         r.stderr,
         "proserunner: --show-suppressed works with -o group, plain and json, not -o sarif\n"
     );
+}
+
+/// The next message a language server writes to `out`.
+fn lsp_message(out: &mut impl BufRead) -> Value {
+    let mut length = 0;
+    for line in out.by_ref().lines() {
+        let line = line.unwrap();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(n) = line.strip_prefix("Content-Length: ") {
+            length = n.parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    out.read_exact(&mut body).unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+#[test]
+fn lsp_checks_the_last_of_many_changes() {
+    const CHANGES: i64 = 20;
+    let env = Env::new();
+    let uri = format!("file://{}/a.md", env.root().display());
+    let notify =
+        |method: &str, params: Value| json!({"jsonrpc": "2.0", "method": method, "params": params});
+    let mut messages = vec![
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        notify("initialized", json!({})),
+        notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "markdown", "version": 0, "text": ""}}),
+        ),
+    ];
+    messages.extend((1..=CHANGES).map(|version| {
+        notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": {"uri": uri, "version": version},
+                "contentChanges": [{"text": "We utilize it.\n"}],
+            }),
+        )
+    }));
+    let framed = |message: &Value| {
+        let body = message.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len())
+    };
+
+    let mut child = env
+        .process()
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let sent: String = messages.iter().map(framed).collect();
+    stdin.write_all(sent.as_bytes()).unwrap();
+
+    let mut checks = 0;
+    loop {
+        let message = lsp_message(&mut stdout);
+        if message["method"] == "textDocument/publishDiagnostics" {
+            checks += 1;
+            if message["params"]["version"] == CHANGES {
+                break;
+            }
+        }
+    }
+    // One, unless a busy machine holds a message up.
+    assert!(checks <= CHANGES / 4, "{checks} checks");
+
+    let end = [
+        json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}),
+        json!({"jsonrpc": "2.0", "method": "exit"}),
+    ];
+    let end: String = end.iter().map(framed).collect();
+    stdin.write_all(end.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
 }

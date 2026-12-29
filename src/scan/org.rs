@@ -14,7 +14,9 @@
 
 use orgize::ast::Headline;
 use orgize::rowan::ast::AstNode;
-use orgize::{Org, ParseConfig, SyntaxElement, SyntaxKind as K, SyntaxNode, TextRange};
+use orgize::{
+    Org, ParseConfig, SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken, TextRange,
+};
 
 use super::control::{self, Directive};
 use super::view::ViewBuilder;
@@ -191,6 +193,12 @@ impl Scanner<'_> {
             self.prose(node, origin, scope, None);
             return;
         };
+        let affiliated = node
+            .children()
+            .filter(|c| c.kind() == K::AFFILIATED_KEYWORD);
+        for keyword in affiliated {
+            self.alt(&keyword, origin);
+        }
         let rest = TextRange::new(keywords.text_range().end(), node.text_range().end());
         let (start, end) = origin.range(rest);
         let Some(text) = self.source.get(start..end) else {
@@ -199,6 +207,30 @@ impl Scanner<'_> {
         let org = Org::parse(text);
         let at = Origin { at: start, skip: 0 };
         self.children(org.document().syntax(), at, scope);
+    }
+
+    /// The alt text in `keyword`, if it's `#+ATTR_HTML: :alt …`, up to the
+    /// next `:key`.
+    fn alt(&mut self, keyword: &SyntaxNode, origin: Origin) {
+        const NAME: &str = "ATTR_HTML";
+        const KEY: &str = " :alt ";
+        let Some((_, value)) =
+            key_and_value(keyword).filter(|(key, _)| key.text().eq_ignore_ascii_case(NAME))
+        else {
+            return;
+        };
+        let (start, end) = origin.range(value.text_range());
+        let Some(line) = self.source.get(start..end) else {
+            return;
+        };
+        let Some(at) = line.find(KEY).map(|i| i + KEY.len()) else {
+            return;
+        };
+        let text = &line[at..];
+        let len = text.find(" :").unwrap_or(text.len());
+        let mut view = ViewBuilder::new(Scope::Paragraph, None);
+        view.push_source(&text[..len], start + at);
+        self.blocks.extend(view.finish());
     }
 
     fn headline(&mut self, node: &SyntaxNode, origin: Origin) {
@@ -226,14 +258,12 @@ impl Scanner<'_> {
         }
     }
 
-    /// `#+TITLE` and `#+SUBTITLE`, as headings; other keywords are
-    /// skipped.
+    /// `#+TITLE` and `#+SUBTITLE`, as headings, and the alt text in an
+    /// `#+attr_html`, which the parser ties to what's below it only in
+    /// uppercase. Other keywords are skipped.
     fn keyword(&mut self, node: &SyntaxNode, origin: Origin) {
-        let mut texts = node
-            .children_with_tokens()
-            .filter_map(SyntaxElement::into_token)
-            .filter(|t| t.kind() == K::TEXT);
-        let (Some(key), Some(value)) = (texts.next(), texts.next()) else {
+        self.alt(node, origin);
+        let Some((key, value)) = key_and_value(node) else {
             return;
         };
         if key.text().eq_ignore_ascii_case("TITLE") || key.text().eq_ignore_ascii_case("SUBTITLE") {
@@ -308,9 +338,11 @@ impl Scanner<'_> {
             view.placeholder(at);
             return;
         }
+        view.open_link();
         for element in parts {
             self.object(view, element, origin);
         }
+        view.close_link();
     }
 
     fn push(&self, view: &mut ViewBuilder, start: usize, end: usize) {
@@ -372,6 +404,16 @@ fn is_export(block: &SyntaxNode) -> bool {
     })
 }
 
+/// The key and the value of a keyword: `TITLE` and ` Text` in
+/// `#+TITLE: Text`.
+fn key_and_value(keyword: &SyntaxNode) -> Option<(SyntaxToken, SyntaxToken)> {
+    let mut texts = keyword
+        .children_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(|t| t.kind() == K::TEXT);
+    texts.next().zip(texts.next())
+}
+
 /// `node`'s first child of `kind`.
 fn child(node: &SyntaxNode, kind: K) -> Option<SyntaxNode> {
     node.children().find(|c| c.kind() == kind)
@@ -395,6 +437,31 @@ mod tests {
             .into_iter()
             .map(|b| (b.kind, b.text.replace('\u{1A}', "#")))
             .collect()
+    }
+
+    #[test]
+    fn alt_text_and_links() {
+        let src = "#+CAPTION: Not read\n#+ATTR_HTML: :width 10 :alt The new logo :class x\n[[./a.png]]\n\nRead [[b][here]] or [[c]].\n";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(texts(&blocks), ["The new logo", "Read here or \u{1A}."]);
+        assert_eq!(&src[blocks[0].source_range(src, 0..12)], "The new logo");
+        assert_eq!(super::super::tests::links(&blocks), ["here"]);
+    }
+
+    #[test]
+    fn alt_text_in_any_case_and_indented() {
+        for src in [
+            "#+attr_html: :alt We utilize it\n[[./a.png]]\n",
+            "  #+ATTR_HTML: :alt We utilize it\n  [[./a.png]]\n",
+            "- item\n\n  #+ATTR_HTML: :alt We utilize it\n  [[./a.png]]\n",
+            "- item\n\n  #+attr_html: :alt We utilize it :class x\n  [[./a.png]]\n",
+            "#+CAPTION: Not read\n#+attr_html: :alt We utilize it\n[[./a.png]]\n",
+        ] {
+            let blocks = scan(src, Options::default()).blocks;
+            let alt = blocks.iter().find(|b| b.text == "We utilize it");
+            let alt = alt.unwrap_or_else(|| panic!("{src}: {:?}", texts(&blocks)));
+            assert_eq!(&src[alt.source_range(src, 0..13)], "We utilize it");
+        }
     }
 
     #[test]

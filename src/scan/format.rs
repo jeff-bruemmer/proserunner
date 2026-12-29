@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use super::code::{self, Language};
 use super::{Options, Scanned, asciidoc, html, markdown, mdx, org, text, typst};
 
 /// What a document is written in, which decides how it's scanned.
@@ -23,6 +24,8 @@ pub enum Format {
     Asciidoc,
     /// Typst.
     Typst,
+    /// Source code, whose comments are prose.
+    Code(Language),
 }
 
 impl Format {
@@ -39,6 +42,7 @@ impl Format {
             Format::Typst,
         ]
         .into_iter()
+        .chain(Language::all().map(Format::Code))
     }
 
     /// What config and `--stdin-format` call it.
@@ -51,6 +55,7 @@ impl Format {
             Format::Html => "html",
             Format::Asciidoc => "asciidoc",
             Format::Typst => "typst",
+            Format::Code(language) => language.name(),
         }
     }
 
@@ -64,6 +69,7 @@ impl Format {
             Format::Html => &["html", "htm", "xhtml"],
             Format::Asciidoc => &["adoc", "asciidoc"],
             Format::Typst => &["typ"],
+            Format::Code(language) => language.extensions(),
         }
     }
 
@@ -76,6 +82,11 @@ impl Format {
                 .iter()
                 .any(|e| e.eq_ignore_ascii_case(ext))
         })
+    }
+
+    /// Whether it's source code, of which only comments are prose.
+    pub fn is_code(self) -> bool {
+        matches!(self, Format::Code(_))
     }
 
     /// The format called `name` in config and on the command line.
@@ -99,6 +110,7 @@ impl Format {
             Format::Html => html::scan(source, options),
             Format::Asciidoc => asciidoc::scan(source, options),
             Format::Typst => typst::scan(source, options),
+            Format::Code(language) => code::scan(language, source, options),
         }
     }
 }
@@ -118,6 +130,10 @@ mod tests {
         assert_eq!(Format::of(Path::new("paper.typ")), Some(Format::Typst));
         assert_eq!(Format::of(Path::new("paper.tex")), None);
         assert_eq!(Format::of(Path::new("Makefile")), None);
+        assert_eq!(
+            Format::of(Path::new("src/Main.TSX")),
+            Some(Format::Code(Language::Tsx))
+        );
     }
 
     #[test]
@@ -127,7 +143,12 @@ mod tests {
         }
         assert_eq!(Format::named("markdown"), Some(Format::Markdown));
         assert_eq!(Format::named("md"), None);
-        let extensions: Vec<_> = Format::extensions().collect();
+        assert_eq!(Format::named("rust"), Some(Format::Code(Language::Rust)));
+        let extensions: Vec<_> = Format::all()
+            .filter(|f| !f.is_code())
+            .flat_map(|f| f.own_extensions())
+            .copied()
+            .collect();
         assert_eq!(
             extensions,
             [

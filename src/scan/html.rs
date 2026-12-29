@@ -5,7 +5,8 @@
 //! controls, SVG, math and media become placeholders. Scripts, styles and
 //! templates are skipped. Character references are decoded as HTML does,
 //! and `<q>` reads as quoted. Inline control directives go in `<!-- -->`
-//! comments.
+//! comments. An image's `alt` is a paragraph of its own, after the block
+//! the image is in.
 //!
 //! The tokenizer reads tags, comments, raw text and references; this
 //! module keeps a stack of open elements to know what each piece of text
@@ -15,6 +16,8 @@
 //! the like closes nothing outside it.
 
 use std::convert::Infallible;
+use std::mem;
+use std::ops::Range;
 
 use html5gum::emitters::callback::{CallbackEmitter, CallbackEvent};
 use html5gum::{Span, Tokenizer};
@@ -74,6 +77,12 @@ pub(super) fn is_opaque(name: &str) -> bool {
     matches!(role(name), Role::Pre | Role::Placeholder | Role::Hidden)
 }
 
+/// An element that starts and ends a block, for other formats that embed
+/// HTML elements, such as Javadoc.
+pub(super) fn splits_prose(name: &str) -> bool {
+    matches!(role(name), Role::Block(_) | Role::Heading(_))
+}
+
 /// Skipped elements that a start tag inside can't reach out of: `<li>` in
 /// an `<svg>` doesn't end the `<li>` around it.
 fn is_boundary(name: &str) -> bool {
@@ -81,7 +90,7 @@ fn is_boundary(name: &str) -> bool {
 }
 
 /// Code that a checked `<pre>` shows as text.
-fn is_code_text(name: &str) -> bool {
+pub(super) fn is_code_text(name: &str) -> bool {
     matches!(name, "code" | "kbd" | "samp" | "tt" | "var")
 }
 
@@ -115,6 +124,15 @@ const MAX_DEPTH: usize = 256;
 /// bytes with its `&` and `;`.
 const MAX_REFERENCE: usize = 64;
 
+/// The attributes of a start tag that matter here.
+#[derive(Default)]
+struct Attributes {
+    /// Where the value of `alt` is, if it has one.
+    alt: Option<Range<usize>>,
+    /// Whether it has an `href`, which makes an `<a>` a link.
+    href: bool,
+}
+
 /// What the tokenizer found, with source offsets.
 enum Token {
     /// A start tag: its lowercase name, where its `<` is, and whether it
@@ -123,6 +141,7 @@ enum Token {
         name: String,
         at: usize,
         self_closing: bool,
+        attributes: Attributes,
     },
     End {
         name: String,
@@ -155,13 +174,26 @@ impl Token {
     }
 }
 
+/// Where the attribute value that the tokenizer places at `at` starts. It
+/// places one without quotes a character late.
+fn value_start(source: &str, at: usize) -> usize {
+    let before = source.get(..at).unwrap_or("");
+    match before.chars().next_back() {
+        Some(c) if !matches!(c, '"' | '\'' | '=') && !c.is_whitespace() => at - c.len_utf8(),
+        _ => at,
+    }
+}
+
 /// The tokens of `source`, in order.
 fn tokens(source: &str) -> Vec<Token> {
     // A start tag's name and `<`, until its `>`.
     let mut open: Option<(String, usize)> = None;
+    let mut attributes = Attributes::default();
+    let mut is_alt = false;
     let callback = move |event: CallbackEvent<'_>, span: Span<usize>| match event {
         CallbackEvent::OpenStartTag { name } => {
             open = Some((String::from_utf8_lossy(name).into_owned(), span.start));
+            attributes = Attributes::default();
             None
         }
         CallbackEvent::CloseStartTag { self_closing } => {
@@ -170,7 +202,19 @@ fn tokens(source: &str) -> Vec<Token> {
                 name,
                 at,
                 self_closing,
+                attributes: mem::take(&mut attributes),
             })
+        }
+        CallbackEvent::AttributeName { name } => {
+            is_alt = name == b"alt";
+            attributes.href |= name == b"href";
+            None
+        }
+        CallbackEvent::AttributeValue { .. } => {
+            if is_alt {
+                attributes.alt = Some(value_start(source, span.start)..span.end);
+            }
+            None
         }
         CallbackEvent::EndTag { name } => Some(Token::End {
             name: String::from_utf8_lossy(name).into_owned(),
@@ -185,9 +229,7 @@ fn tokens(source: &str) -> Vec<Token> {
             end: span.end,
         }),
         CallbackEvent::Doctype { .. } => Some(Token::Other { at: span.start }),
-        CallbackEvent::AttributeName { .. }
-        | CallbackEvent::AttributeValue { .. }
-        | CallbackEvent::Error(_) => None,
+        CallbackEvent::Error(_) => None,
     };
     let mut emitter = CallbackEmitter::<_, Token, usize>::new(callback);
     emitter.naively_switch_states(true);
@@ -204,6 +246,8 @@ struct Open {
     role: Role,
     /// Its content isn't prose.
     skips: bool,
+    /// An `<a>` with an `href`.
+    link: bool,
 }
 
 struct Scanner<'src> {
@@ -215,6 +259,8 @@ struct Scanner<'src> {
     /// How many open `<pre>` elements are checked as code.
     pre: usize,
     current: Option<ViewBuilder>,
+    /// The alt text of images in it, each a paragraph after it.
+    alts: Vec<Block>,
     blocks: Vec<Block>,
     directives: Vec<Directive>,
 }
@@ -227,6 +273,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         skip: 0,
         pre: 0,
         current: None,
+        alts: Vec::new(),
         blocks: Vec::new(),
         directives: Vec::new(),
     };
@@ -237,7 +284,8 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
                 name,
                 at,
                 self_closing,
-            } => s.start(*at, name, *self_closing),
+                attributes,
+            } => s.start(*at, name, *self_closing, attributes),
             Token::End { name, at } => s.end(*at, name),
             &Token::Text { at, end } => {
                 // A text token ends where the next one starts. At the end of
@@ -275,22 +323,10 @@ impl Scanner<'_> {
             self.space(start);
             return;
         }
-        let view = self.view();
-        let mut done = 0;
-        for (i, _) in text.match_indices('&') {
-            if i < done {
-                continue;
-            }
-            if let Some((len, decoded)) = reference(&text[i..]) {
-                view.push_source(&text[done..i], start + done);
-                view.push_rewritten(&decoded, start + i..start + i + len);
-                done = i + len;
-            }
-        }
-        view.push_source(&text[done..], start + done);
+        push_text(self.view(), text, start);
     }
 
-    fn start(&mut self, at: usize, name: &str, self_closing: bool) {
+    fn start(&mut self, at: usize, name: &str, self_closing: bool, attributes: &Attributes) {
         let mut role = role(name);
         if self.pre > 0 && is_code_text(name) {
             role = Role::Inline;
@@ -307,7 +343,10 @@ impl Scanner<'_> {
         if void || self_closing {
             match role {
                 _ if is_block(role) => self.close(),
-                Role::Placeholder => self.placeholder(at),
+                Role::Placeholder => {
+                    self.placeholder(at);
+                    self.alt(name, attributes);
+                }
                 _ => {}
             }
             return;
@@ -333,10 +372,15 @@ impl Scanner<'_> {
         if skips {
             self.skip += 1;
         }
+        let link = name == "a" && attributes.href;
+        if link && let Some(view) = self.current.as_mut() {
+            view.open_link();
+        }
         self.stack.push(Open {
             name: name.to_owned(),
             role,
             skips,
+            link,
         });
     }
 
@@ -407,9 +451,30 @@ impl Scanner<'_> {
             if open.role == Role::Quote && self.skip == 0 {
                 self.view().push_rewritten("\u{201D}", at..at + 1);
             }
+            if open.link
+                && let Some(view) = self.current.as_mut()
+            {
+                view.close_link();
+            }
             if is_block(open.role) {
                 self.close();
             }
+        }
+    }
+
+    /// The alt text of the `name` element with `attributes`, if it's an
+    /// image that has some.
+    fn alt(&mut self, name: &str, attributes: &Attributes) {
+        // `<input type="image">` has alt text too, but it's a control's name.
+        if name != "img" || self.skip > 0 {
+            return;
+        }
+        if let Some(range) = attributes.alt.clone()
+            && let Some(text) = self.source.get(range.clone())
+        {
+            let mut view = ViewBuilder::new(Scope::Paragraph, None);
+            push_text(&mut view, text, range.start);
+            self.alts.extend(view.finish());
         }
     }
 
@@ -427,11 +492,18 @@ impl Scanner<'_> {
         }
     }
 
-    /// The open block, opening one if needed.
+    /// The open block, opening one if needed. One that starts inside a link
+    /// starts with it.
     fn view(&mut self) -> &mut ViewBuilder {
         let (kind, level) = self.kind();
-        self.current
-            .get_or_insert_with(|| ViewBuilder::new(kind, level))
+        let in_link = self.current.is_none() && self.stack.iter().any(|o| o.link);
+        self.current.get_or_insert_with(|| {
+            let mut view = ViewBuilder::new(kind, level);
+            if in_link {
+                view.open_link();
+            }
+            view
+        })
     }
 
     /// The innermost element's scope, and its level if it's a heading.
@@ -458,7 +530,25 @@ impl Scanner<'_> {
         if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
             self.blocks.push(block);
         }
+        self.blocks.append(&mut self.alts);
     }
+}
+
+/// Appends `text`, the source at `at`, with its character references
+/// decoded.
+pub(super) fn push_text(view: &mut ViewBuilder, text: &str, at: usize) {
+    let mut done = 0;
+    for (i, _) in text.match_indices('&') {
+        if i < done {
+            continue;
+        }
+        if let Some((len, decoded)) = reference(&text[i..]) {
+            view.push_source(&text[done..i], at + done);
+            view.push_rewritten(&decoded, at + i..at + i + len);
+            done = i + len;
+        }
+    }
+    view.push_source(&text[done..], at + done);
 }
 
 fn is_block(role: Role) -> bool {
@@ -517,6 +607,25 @@ mod tests {
     }
 
     #[test]
+    fn alt_text_is_a_paragraph_of_its_own() {
+        let src = "<p>See the <img src=x alt=\"the new &amp; shiny logo\"> now.</p><img alt=logo /><img alt=''><svg><img alt=no></svg><input alt=no>";
+        assert_eq!(
+            prose(src),
+            ["See the # now.", "the new & shiny logo", "logo"]
+        );
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(&src[blocks[1].source_range(src, 0..7)], "the new");
+        assert_eq!(&src[blocks[2].source_range(src, 0..4)], "logo");
+    }
+
+    #[test]
+    fn links_are_kept() {
+        let src = "<p>Read <a href=x> <b>here</b> </a>, <a id=y>not</a>.</p><a href=z><p>One</p><p>Two</p></a><p>Three</p>";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(super::super::tests::links(&blocks), ["here", "One", "Two"]);
+    }
+
+    #[test]
     fn block_kinds_and_heading_levels() {
         let src = "<!DOCTYPE html>\n<html><head><title>The &amp; title</title>\n\
             <meta charset=utf-8><style>p { color: red }</style></head>\n\
@@ -570,7 +679,7 @@ mod tests {
 
     #[test]
     fn code_media_and_scripts() {
-        let src = "<p>Run <code>utilize()</code> or <kbd>Ctrl</kbd>, see <img src=x alt=y> and \
+        let src = "<p>Run <code>utilize()</code> or <kbd>Ctrl</kbd>, see <img src=x> and \
                    <svg><text>utilize</text></svg>.</p><script>if (a < b) utilize()</script>\
                    <template><p>utilize</p></template><pre>utilize</pre>\
                    <noscript><p>utilize</p></noscript><p>Type <textarea>utilize</textarea> here.";

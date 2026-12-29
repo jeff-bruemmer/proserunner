@@ -64,6 +64,9 @@ pub struct ViewBuilder {
     map: OffsetMap,
     /// Source offset of whitespace seen since the last character.
     pending_space: Option<usize>,
+    links: Vec<Range<usize>>,
+    /// Where the open link starts in `text`.
+    link: Option<usize>,
 }
 
 impl ViewBuilder {
@@ -75,6 +78,28 @@ impl ViewBuilder {
             text: String::new(),
             map: OffsetMap::default(),
             pending_space: None,
+            links: Vec::new(),
+            link: None,
+        }
+    }
+
+    /// What's added from here to [`ViewBuilder::close_link`] is the text of
+    /// one link. Links don't nest: this ends one that's open.
+    pub fn open_link(&mut self) {
+        self.close_link();
+        self.link = Some(self.text.len());
+    }
+
+    /// Ends the open link, if there is one.
+    pub fn close_link(&mut self) {
+        let Some(start) = self.link.take() else {
+            return;
+        };
+        // Whitespace before the link's text can be added after it opens.
+        let shown = &self.text[start..];
+        let start = start + (shown.len() - shown.trim_start().len());
+        if start < self.text.len() {
+            self.links.push(start..self.text.len());
         }
     }
 
@@ -138,12 +163,14 @@ impl ViewBuilder {
 
     /// The finished block, or `None` if it holds no prose.
     #[must_use]
-    pub fn finish(self) -> Option<Block> {
+    pub fn finish(mut self) -> Option<Block> {
+        self.close_link();
         has_prose(&self.text).then_some(Block {
             kind: self.kind,
             level: self.level,
             text: self.text,
             map: self.map,
+            links: self.links,
         })
     }
 
@@ -220,6 +247,24 @@ mod tests {
         let mut v = ViewBuilder::new(Scope::Paragraph, None);
         v.push_source("  a  ", 0);
         assert_eq!(v.finish().unwrap().text, "a");
+    }
+
+    #[test]
+    fn links_cover_their_text() {
+        let src = "See  here , or there";
+        let mut v = ViewBuilder::new(Scope::Paragraph, None);
+        v.push_source("See", 0);
+        v.open_link();
+        v.push_source("  here ", 3);
+        v.close_link();
+        v.push_source(", or ", 10);
+        v.open_link();
+        v.open_link();
+        v.push_source("there", 15);
+        let b = v.finish().unwrap();
+        let shown: Vec<&str> = b.links.iter().map(|r| &b.text[r.clone()]).collect();
+        assert_eq!(shown, ["here", "there"]);
+        assert_eq!(&src[b.source_range(src, b.links[0].clone())], "here");
     }
 
     #[test]

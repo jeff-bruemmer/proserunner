@@ -6,7 +6,8 @@ description: Check prose with the proserunner CLI and handle its issues. Use whe
 # Proserunner
 
 Proserunner is a prose linter. It reads prose, not code, from the
-supported formats. It numbers each issue and exits with a status.
+supported formats, and the comments in source code. It numbers each
+issue and exits with a status.
 
 ## First move
 
@@ -69,6 +70,8 @@ change it. Use `proserunner rules` to list rule ids and levels.
 - `--fail-on error`: let warnings pass. Use it only when the user asks.
 - `--stdin-filename PATH`: check unsaved text as `PATH`.
 - `--exclude PATTERN`: skip paths for this run.
+- `--comments`: check the comments in source code in a directory. A
+  source file you name is checked without it.
 - `--quoted-text` and `--code-blocks`: check text that proserunner hides
   by default.
 - `proserunner guide` prints the full docs. `proserunner guide rules`

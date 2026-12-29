@@ -11,7 +11,7 @@ use std::hint;
 use criterion::{Criterion, criterion_group, criterion_main};
 use proserunner::lint;
 use proserunner::rules::{self, RuleSet, RuleSource};
-use proserunner::scan::{Format, Options};
+use proserunner::scan::{Format, Language, Options};
 
 const XLARGE: &str = include_str!("../resources/benchmark-data/xlarge.md");
 const MEDIUM: &str = include_str!("../resources/benchmark-data/medium.md");
@@ -21,6 +21,7 @@ const HTML: &str = include_str!("../resources/formats/drivel.html");
 const ADOC: &str = include_str!("../resources/formats/drivel.adoc");
 const MDX: &str = include_str!("../resources/formats/drivel.mdx");
 const TYPST: &str = include_str!("../resources/formats/drivel.typ");
+const RUST: &str = include_str!("../resources/formats/drivel.rs");
 
 /// `text` repeated to at least 5,000 lines.
 fn five_k_lines(text: &str) -> String {
@@ -119,6 +120,7 @@ fn lint_5k_lines(c: &mut Criterion) {
     let adoc = five_k_lines(ADOC);
     let mdx = five_k_lines(MDX);
     let typst = five_k_lines(TYPST);
+    let rust = five_k_lines(RUST);
     for (name, format, text) in [
         ("lint 5k lines", Format::Markdown, XLARGE),
         (
@@ -132,6 +134,11 @@ fn lint_5k_lines(c: &mut Criterion) {
         ("lint 5k lines (asciidoc)", Format::Asciidoc, adoc.as_str()),
         ("lint 5k lines (mdx)", Format::Mdx, mdx.as_str()),
         ("lint 5k lines (typst)", Format::Typst, typst.as_str()),
+        (
+            "lint 5k lines (rust)",
+            Format::Code(Language::Rust),
+            rust.as_str(),
+        ),
     ] {
         c.bench_function(name, |b| {
             b.iter(|| lint::document(&set, format, hint::black_box(text), Options::default()))

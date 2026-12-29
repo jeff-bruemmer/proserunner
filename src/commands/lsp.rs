@@ -1,0 +1,849 @@
+//! `lsp`: a language server on standard input and output. An editor starts
+//! it, sends each document as it changes, and shows the issues it gets
+//! back, with fixes for those that have suggestions and an action that
+//! ignores one.
+//!
+//! The server keeps the open documents' text and nothing else. Each check
+//! loads config, rules and ignore lists as a run does, which takes a few
+//! milliseconds, so what it shows is what `proserunner check` would. It asks
+//! the editor to say when a settings file changes, and then checks again.
+//! While changes keep coming, it reads them before it checks, so typing
+//! fast doesn't queue up checks.
+//!
+//! [`check`] and the functions below it don't know about the connection.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::error;
+use std::iter;
+use std::mem;
+use std::path::{Path, PathBuf};
+use std::slice;
+use std::time::Duration;
+
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
+use lsp_types::notification::{self as note, Notification as _};
+use lsp_types::request::{self, Request as _};
+use lsp_types::{
+    CodeAction, CodeActionKind, CodeActionOptions, CodeActionOrCommand, CodeActionParams,
+    CodeActionProviderCapability, Command, Diagnostic, DiagnosticSeverity,
+    DidChangeTextDocumentParams, DidChangeWatchedFilesRegistrationOptions,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, ExecuteCommandOptions,
+    ExecuteCommandParams, FileSystemWatcher, GlobPattern, InitializeParams, MessageType,
+    NumberOrString, OneOf, Position, PublishDiagnosticsParams, Range, Registration,
+    RegistrationParams, RelativePattern, SaveOptions, ServerCapabilities, ShowMessageParams,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit,
+};
+use proserunner::check::{Checker, RunSettings};
+use proserunner::ctx::{self, Ctx};
+use proserunner::fix;
+use proserunner::fsutil;
+use proserunner::ignores::{self, Entry};
+use proserunner::report::{self, Document, Reported};
+use proserunner::rules::{Level, RuleSet};
+use proserunner::scan::Format;
+use proserunner::source::Source;
+use proserunner::walk;
+use proserunner::workspace::{ScopeChoice, Settings, UseIgnores, Workspace, Writer};
+use proserunner::{Error, Result};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use super::{EXIT_OK, setup};
+
+/// What a diagnostic says found it.
+const SOURCE: &str = "proserunner";
+
+/// The command that ignores an issue in its file.
+const IGNORE: &str = "proserunner.ignore";
+
+/// How long no message comes before a check. The connection holds one
+/// message at a time, so the next can be on its way when none waits.
+const SETTLE: Duration = Duration::from_millis(10);
+
+/// Serves the editor on standard input and output until it says to exit.
+pub(crate) fn lsp(ctx: &Ctx, config_file: Option<&Path>) -> Result<u8> {
+    setup::hint_at_08_settings(ctx, ctx.project().as_deref());
+    let (connection, threads) = Connection::stdio();
+    serve(ctx, config_file, &connection)?;
+    // Its writer thread ends when the connection's gone.
+    drop(connection);
+    threads.join().map_err(|e| Error::io("<stdio>", e))?;
+    Ok(EXIT_OK)
+}
+
+/// What went wrong with the connection, as an error.
+fn broken(e: impl error::Error) -> Error {
+    Error::Usage(format!("lsp: {e}"))
+}
+
+fn serve(ctx: &Ctx, config_file: Option<&Path>, connection: &Connection) -> Result<()> {
+    let capabilities = serde_json::to_value(capabilities()).map_err(broken)?;
+    let params = connection.initialize(capabilities).map_err(broken)?;
+    let watching = read::<InitializeParams>(params)
+        .ok()
+        .and_then(|p| p.capabilities.workspace?.did_change_watched_files)
+        .unwrap_or_default();
+    let mut server = Server {
+        ctx,
+        config_file,
+        connection,
+        open: BTreeMap::new(),
+        unchecked: BTreeSet::new(),
+        told: HashSet::new(),
+    };
+    if watching.dynamic_registration == Some(true) {
+        let relative = watching.relative_pattern_support == Some(true);
+        server.watch(watchers(ctx, config_file, relative))?;
+    }
+    while let Ok(first) = connection.receiver.recv() {
+        let more = iter::from_fn(|| connection.receiver.recv_timeout(SETTLE).ok());
+        for message in iter::once(first).chain(more) {
+            if !server.handle(message)? {
+                return Ok(());
+            }
+        }
+        server.check_changed()?;
+    }
+    Ok(())
+}
+
+fn capabilities() -> ServerCapabilities {
+    ServerCapabilities {
+        text_document_sync: Some(TextDocumentSyncCapability::Options(
+            TextDocumentSyncOptions {
+                open_close: Some(true),
+                change: Some(TextDocumentSyncKind::FULL),
+                save: Some(TextDocumentSyncSaveOptions::SaveOptions(
+                    SaveOptions::default(),
+                )),
+                ..TextDocumentSyncOptions::default()
+            },
+        )),
+        code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
+            code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+            ..CodeActionOptions::default()
+        })),
+        execute_command_provider: Some(ExecuteCommandOptions {
+            commands: vec![IGNORE.into()],
+            ..ExecuteCommandOptions::default()
+        }),
+        ..ServerCapabilities::default()
+    }
+}
+
+/// What to watch for a change of settings: a project's, and, in an editor
+/// that can watch `relative` to a directory outside the project, the user's
+/// and `config_file`.
+fn watchers(ctx: &Ctx, config_file: Option<&Path>, relative: bool) -> Vec<FileSystemWatcher> {
+    let project = [
+        format!("**/{}/**", ctx::PROJECT_DIR),
+        format!("**/{}", walk::IGNORE_FILE),
+    ]
+    .map(GlobPattern::String);
+    // Some editors can't watch a directory that isn't there.
+    let user = ctx
+        .config_dir
+        .as_deref()
+        .filter(|dir| dir.is_dir())
+        .and_then(|dir| below(dir, "**".into()));
+    let named = config_file.and_then(|file| {
+        let file = ctx.absolute(file);
+        below(file.parent()?, file.file_name()?.to_str()?.into())
+    });
+    let outside = user.into_iter().chain(named).filter(|_| relative);
+    project
+        .into_iter()
+        .chain(outside)
+        .map(|glob_pattern| FileSystemWatcher {
+            glob_pattern,
+            kind: None,
+        })
+        .collect()
+}
+
+/// What matches `pattern` in `dir`.
+fn below(dir: &Path, pattern: String) -> Option<GlobPattern> {
+    let base_uri = OneOf::Right(uri_of(dir)?);
+    Some(GlobPattern::Relative(RelativePattern { base_uri, pattern }))
+}
+
+/// A document open in the editor.
+struct Open {
+    uri: Uri,
+    /// What the editor says it's written in.
+    language: String,
+    version: i32,
+    text: String,
+}
+
+struct Server<'run> {
+    ctx: &'run Ctx,
+    config_file: Option<&'run Path>,
+    connection: &'run Connection,
+    /// By URI.
+    open: BTreeMap<String, Open>,
+    /// Those to check once no message waits, by URI.
+    unchecked: BTreeSet<String>,
+    /// Warnings shown already, such as a rule file that doesn't load.
+    told: HashSet<String>,
+}
+
+impl Server<'_> {
+    /// Handles one message. `false` once the editor says to exit.
+    fn handle(&mut self, message: Message) -> Result<bool> {
+        match message {
+            Message::Request(request) => {
+                if self.connection.handle_shutdown(&request).map_err(broken)? {
+                    return Ok(false);
+                }
+                let response = self.answer(request);
+                self.send(Message::Response(response))?;
+            }
+            Message::Notification(notification) => self.hear(notification)?,
+            Message::Response(_) => {}
+        }
+        Ok(true)
+    }
+
+    /// Asks the editor to say when a file that `watchers` match changes. Its
+    /// response changes nothing.
+    fn watch(&self, watchers: Vec<FileSystemWatcher>) -> Result<()> {
+        let method = note::DidChangeWatchedFiles::METHOD;
+        let options = DidChangeWatchedFilesRegistrationOptions { watchers };
+        let registration = Registration {
+            id: method.into(),
+            method: method.into(),
+            register_options: Some(serde_json::to_value(options).map_err(broken)?),
+        };
+        self.send(Message::Request(Request::new(
+            RequestId::from(method.to_owned()),
+            request::RegisterCapability::METHOD.into(),
+            RegistrationParams {
+                registrations: vec![registration],
+            },
+        )))
+    }
+
+    fn answer(&mut self, request: Request) -> Response {
+        let Request { id, method, params } = request;
+        match method.as_str() {
+            request::CodeActionRequest::METHOD => {
+                respond(id, params, |p: CodeActionParams| Ok(self.actions(&p)))
+            }
+            request::ExecuteCommand::METHOD => {
+                respond(id, params, |p: ExecuteCommandParams| self.execute(p))
+            }
+            _ => Response::new_err(
+                id,
+                ErrorCode::MethodNotFound as i32,
+                format!("proserunner doesn't answer {method}"),
+            ),
+        }
+    }
+
+    fn hear(&mut self, notification: Notification) -> Result<()> {
+        let Notification { method, params } = notification;
+        match method.as_str() {
+            note::DidOpenTextDocument::METHOD => {
+                if let Ok(DidOpenTextDocumentParams { text_document: d }) = read(params) {
+                    let key = d.uri.to_string();
+                    let open = Open {
+                        uri: d.uri,
+                        language: d.language_id,
+                        version: d.version,
+                        text: d.text,
+                    };
+                    self.open.insert(key.clone(), open);
+                    self.unchecked.insert(key);
+                }
+            }
+            note::DidChangeTextDocument::METHOD => {
+                if let Ok(p) = read::<DidChangeTextDocumentParams>(params) {
+                    let key = p.text_document.uri.to_string();
+                    // Each change is the whole text, so the last is all.
+                    if let Some(open) = self.open.get_mut(&key)
+                        && let Some(change) = p.content_changes.into_iter().next_back()
+                    {
+                        open.text = change.text;
+                        open.version = p.text_document.version;
+                        self.unchecked.insert(key);
+                    }
+                }
+            }
+            note::DidCloseTextDocument::METHOD => {
+                if let Ok(p) = read::<DidCloseTextDocumentParams>(params) {
+                    let key = p.text_document.uri.to_string();
+                    if self.open.remove(&key).is_some() {
+                        self.publish(p.text_document.uri, Vec::new(), None)?;
+                    }
+                }
+            }
+            // What was saved can be config, a rule or an ignore list.
+            note::DidSaveTextDocument::METHOD | note::DidChangeWatchedFiles::METHOD => {
+                self.recheck_all();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn recheck_all(&mut self) {
+        self.unchecked.extend(self.open.keys().cloned());
+    }
+
+    /// Checks each document that changed, and shows what's in it.
+    fn check_changed(&mut self) -> Result<()> {
+        for key in mem::take(&mut self.unchecked) {
+            // It can have closed since it changed.
+            let Some(open) = self.open.get(&key) else {
+                continue;
+            };
+            let (diagnostics, warnings) = match check(self.ctx, self.config_file, open) {
+                Ok(Some((workspace, document))) => {
+                    let report = report::build(&workspace.rules, slice::from_ref(&document));
+                    let diagnostics = report.issues.iter().map(diagnostic).collect();
+                    (diagnostics, workspace.warnings)
+                }
+                Ok(None) => (Vec::new(), Vec::new()),
+                Err(e) => (vec![failure(&e)], Vec::new()),
+            };
+            let (uri, version) = (open.uri.clone(), open.version);
+            self.publish(uri, diagnostics, Some(version))?;
+            for warning in warnings {
+                self.tell(warning)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The actions for the issues in a range: each suggestion, then
+    /// ignoring the issue.
+    fn actions(&self, params: &CodeActionParams) -> Vec<CodeActionOrCommand> {
+        let wants_fixes = params.context.only.as_ref().is_none_or(|kinds| {
+            kinds
+                .iter()
+                .any(|k| *k == CodeActionKind::QUICKFIX || *k == CodeActionKind::EMPTY)
+        });
+        let uri = &params.text_document.uri;
+        let Some(open) = self.open.get(uri.as_str()).filter(|_| wants_fixes) else {
+            return Vec::new();
+        };
+        let Ok(Some((workspace, document))) = check(self.ctx, self.config_file, open) else {
+            return Vec::new();
+        };
+        report::build(&workspace.rules, slice::from_ref(&document))
+            .issues
+            .iter()
+            .filter(|i| overlaps(range(i), params.range))
+            .flat_map(|i| actions(uri, &workspace.rules, i))
+            .collect()
+    }
+
+    fn execute(&mut self, params: ExecuteCommandParams) -> Result<(), String> {
+        if params.command != IGNORE {
+            return Err(format!("proserunner has no command {}", params.command));
+        }
+        let argument = params.arguments.into_iter().next().unwrap_or_default();
+        let ignore: Ignore = read(argument).map_err(|e| e.to_string())?;
+        ignore
+            .write(self.ctx, self.config_file)
+            .map_err(|e| e.to_string())?;
+        self.recheck_all();
+        Ok(())
+    }
+
+    fn publish(&self, uri: Uri, diagnostics: Vec<Diagnostic>, version: Option<i32>) -> Result<()> {
+        self.notify::<note::PublishDiagnostics>(PublishDiagnosticsParams {
+            uri,
+            diagnostics,
+            version,
+        })
+    }
+
+    /// Shows a warning, once.
+    fn tell(&mut self, message: String) -> Result<()> {
+        if !self.told.insert(message.clone()) {
+            return Ok(());
+        }
+        self.notify::<note::ShowMessage>(ShowMessageParams {
+            typ: MessageType::WARNING,
+            message: format!("{SOURCE}: {message}"),
+        })
+    }
+
+    fn notify<N: note::Notification>(&self, params: N::Params) -> Result<()> {
+        self.send(Message::Notification(Notification::new(
+            N::METHOD.into(),
+            params,
+        )))
+    }
+
+    fn send(&self, message: Message) -> Result<()> {
+        self.connection.sender.send(message).map_err(broken)
+    }
+}
+
+fn read<T: DeserializeOwned>(params: serde_json::Value) -> serde_json::Result<T> {
+    serde_json::from_value(params)
+}
+
+/// The response to request `id`: what `answer` makes of its `params`.
+fn respond<P: DeserializeOwned, R: Serialize>(
+    id: RequestId,
+    params: serde_json::Value,
+    answer: impl FnOnce(P) -> Result<R, String>,
+) -> Response {
+    match read(params) {
+        Err(e) => Response::new_err(id, ErrorCode::InvalidParams as i32, e.to_string()),
+        Ok(params) => match answer(params) {
+            Ok(result) => Response::new_ok(id, result),
+            Err(message) => Response::new_err(id, ErrorCode::RequestFailed as i32, message),
+        },
+    }
+}
+
+/// Checks `open` as `proserunner check --force-exclude` checks its file.
+/// `None` for one that's excluded, or that proserunner doesn't read.
+fn check(
+    ctx: &Ctx,
+    config_file: Option<&Path>,
+    open: &Open,
+) -> Result<Option<(Workspace, Document)>> {
+    let path = path_of(&open.uri);
+    let project = ctx.project_for(path.as_deref())?;
+    let workspace = Workspace::load(ctx, project, config_file, UseIgnores::Yes)?;
+    let config = &workspace.settings.config;
+    let format = path
+        .as_deref()
+        .and_then(|p| config.format_of(p))
+        .or_else(|| format_named(&open.language));
+    let Some(format) = format else {
+        return Ok(None);
+    };
+    if path
+        .as_deref()
+        .is_some_and(|p| walk::is_excluded(p, &config.exclude, &ctx.cwd))
+    {
+        return Ok(None);
+    }
+
+    let settings = RunSettings::try_new(config)?;
+    let checker = Checker::new(&workspace.rules, &workspace.policy, &settings);
+    let display = path
+        .as_deref()
+        .map_or_else(|| open.uri.to_string(), |p| ctx.display(p));
+    let source = Source::new(display, path, format, open.text.as_str());
+    let document = checker.check(source)?.document;
+    Ok(Some((workspace, document)))
+}
+
+/// An issue as the editor shows it.
+fn diagnostic(issue: &Reported<'_>) -> Diagnostic {
+    Diagnostic {
+        range: range(issue),
+        severity: Some(severity(issue.level)),
+        code: Some(NumberOrString::String(issue.rule.id.clone())),
+        source: Some(SOURCE.into()),
+        message: issue.message.to_string(),
+        ..Diagnostic::default()
+    }
+}
+
+/// A hint is information: editors barely show what the protocol calls a
+/// hint.
+fn severity(level: Level) -> DiagnosticSeverity {
+    match level {
+        Level::Error => DiagnosticSeverity::ERROR,
+        Level::Warning => DiagnosticSeverity::WARNING,
+        _ => DiagnosticSeverity::INFORMATION,
+    }
+}
+
+/// Why a document wasn't checked, such as a mistake in config, where a
+/// writer sees it: on its first line.
+fn failure(e: &Error) -> Diagnostic {
+    Diagnostic {
+        severity: Some(DiagnosticSeverity::ERROR),
+        source: Some(SOURCE.into()),
+        message: format!("Not checked: {e}"),
+        ..Diagnostic::default()
+    }
+}
+
+/// What can be done about `issue`, in the document at `uri`: a replacement
+/// for each suggestion, best first, then ignoring it, unless the document
+/// has no file, which no ignore can name.
+fn actions(uri: &Uri, rules: &RuleSet, issue: &Reported<'_>) -> Vec<CodeActionOrCommand> {
+    let diagnostic = diagnostic(issue);
+    let action = |title: String| CodeAction {
+        title,
+        kind: Some(CodeActionKind::QUICKFIX),
+        diagnostics: Some(vec![diagnostic.clone()]),
+        ..CodeAction::default()
+    };
+    let replace = |(i, text): (usize, String)| {
+        let title = format!("Replace with “{text}”");
+        let edit = TextEdit::new(diagnostic.range, text);
+        CodeAction {
+            is_preferred: Some(i == 0),
+            edit: Some(WorkspaceEdit::new([(uri.clone(), vec![edit])].into())),
+            ..action(title)
+        }
+    };
+    let ignore = |path: &Path| {
+        let ignore = Ignore {
+            path: path.to_path_buf(),
+            rule: issue.rule.id.clone(),
+            matched: issue.matched.to_owned(),
+        };
+        let title = format!("Ignore “{}” in this file ({})", ignore.matched, ignore.rule);
+        let argument = serde_json::to_value(&ignore).unwrap_or_default();
+        CodeAction {
+            command: Some(Command::new(
+                title.clone(),
+                IGNORE.into(),
+                Some(vec![argument]),
+            )),
+            ..action(title)
+        }
+    };
+    fix::replacements(rules, issue.source, issue.issue)
+        .into_iter()
+        .enumerate()
+        .map(replace)
+        .chain(issue.path.map(ignore))
+        .map(CodeActionOrCommand::CodeAction)
+        .collect()
+}
+
+/// [`IGNORE`]'s argument: the issue to ignore, wherever its match is in its
+/// file.
+#[derive(Debug, Serialize, Deserialize)]
+struct Ignore {
+    path: PathBuf,
+    rule: String,
+    matched: String,
+}
+
+impl Ignore {
+    /// Writes it where `--ignore-issues` would.
+    fn write(self, ctx: &Ctx, config_file: Option<&Path>) -> Result<()> {
+        let project = ctx.project_for([self.path.as_path()])?;
+        let settings = Settings::load(ctx, project, config_file)?;
+        let scope = settings.target(ScopeChoice::Default, Writer::Issues)?;
+        let file = ignores::file_for(ctx, &scope, &self.path);
+        let entry = Entry::new(file, Some(self.rule), self.matched);
+        ignores::edit(ctx, &scope, |store| store.add_issues([entry]))?;
+        Ok(())
+    }
+}
+
+/// The file at `uri`, or `None` for a document that isn't one, such as one
+/// not saved yet.
+fn path_of(uri: &Uri) -> Option<PathBuf> {
+    let is_file = uri.scheme().is_some_and(|s| s.as_str() == "file");
+    if !is_file {
+        return None;
+    }
+    let path = uri.path().as_estr().decode().into_string().ok()?;
+    Some(PathBuf::from(path.into_owned()))
+}
+
+/// The URI of the file at `path`, or `None` when it isn't UTF-8.
+fn uri_of(path: &Path) -> Option<Uri> {
+    path.to_str()?;
+    fsutil::file_uri(path).parse().ok()
+}
+
+/// The format for what an editor calls a language, for a document whose
+/// name doesn't say.
+fn format_named(language: &str) -> Option<Format> {
+    let name = match language {
+        "plaintext" => "text",
+        "javascriptreact" => "javascript",
+        "typescriptreact" => "tsx",
+        name => name,
+    };
+    Format::named(name)
+}
+
+/// Where `issue` is, as the protocol counts: from 0, and in UTF-16 code
+/// units.
+fn range(issue: &Reported<'_>) -> Range {
+    let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let position = |line: usize, at: usize| {
+        let column = report::utf16_column(issue.source, at);
+        Position::new(number(line - 1), number(column - 1))
+    };
+    Range::new(
+        position(issue.line, issue.span.start),
+        position(issue.end_line, issue.span.end),
+    )
+}
+
+/// Whether two ranges share a position. A cursor is an empty range, which
+/// touches a word at either end.
+fn overlaps(a: Range, b: Range) -> bool {
+    a.start <= b.end && b.start <= a.end
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::thread;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// An editor's end of a server for the project at `root`.
+    struct Editor {
+        connection: Connection,
+        next: i32,
+    }
+
+    impl Editor {
+        /// Runs `session` against a server in a project with `config`.
+        fn with(config: &str, session: impl FnOnce(&mut Editor, &Path)) {
+            Editor::that_can(json!({}), config, session);
+        }
+
+        /// The same, in an editor with `capabilities`.
+        fn that_can(capabilities: Value, config: &str, session: impl FnOnce(&mut Editor, &Path)) {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("a project");
+            fs::create_dir_all(root.join(".proserunner")).unwrap();
+            fs::write(root.join(".proserunner/config.toml"), config).unwrap();
+            fs::create_dir_all(dir.path().join("home/.config/proserunner")).unwrap();
+            let ctx = Ctx::new(root.clone(), Some(dir.path().join("home")), None, true);
+            let (server, client) = Connection::memory();
+            thread::scope(|s| {
+                let serving = s.spawn(|| serve(&ctx, None, &server));
+                let mut editor = Editor {
+                    connection: client,
+                    next: 0,
+                };
+                editor.request("initialize", json!({"capabilities": capabilities}));
+                editor.notify("initialized", json!({}));
+                session(&mut editor, &root);
+                editor.request("shutdown", Value::Null);
+                editor.notify("exit", Value::Null);
+                serving.join().unwrap().unwrap();
+            });
+        }
+
+        /// The next message, which has to come soon.
+        fn receive(&self) -> Message {
+            self.connection
+                .receiver
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+        }
+
+        fn notify(&self, method: &str, params: Value) {
+            let message = Message::Notification(Notification::new(method.into(), params));
+            self.connection.sender.send(message).unwrap();
+        }
+
+        fn request(&mut self, method: &str, params: Value) -> Response {
+            self.next += 1;
+            let id = RequestId::from(self.next);
+            let request = Request::new(id.clone(), method.into(), params);
+            self.connection.sender.send(request.into()).unwrap();
+            loop {
+                if let Message::Response(response) = self.receive() {
+                    assert_eq!(response.id, id);
+                    return response;
+                }
+            }
+        }
+
+        fn open(&self, uri: &str, language: &str, text: &str) {
+            let document = json!({"uri": uri, "languageId": language, "version": 1, "text": text});
+            self.notify("textDocument/didOpen", json!({"textDocument": document}));
+        }
+
+        /// The params of the next notification for `method`.
+        fn hear(&self, method: &str) -> Value {
+            loop {
+                match self.receive() {
+                    Message::Notification(n) if n.method == method => return n.params,
+                    _ => {}
+                }
+            }
+        }
+
+        /// The next diagnostics, as "line:start-end code".
+        fn diagnostics(&self) -> Vec<String> {
+            let params = self.hear("textDocument/publishDiagnostics");
+            let list: Vec<Diagnostic> = read(params["diagnostics"].clone()).unwrap();
+            list.iter()
+                .map(|d| {
+                    let code = match &d.code {
+                        Some(NumberOrString::String(code)) => code,
+                        _ => &d.message,
+                    };
+                    let (start, end) = (d.range.start, d.range.end);
+                    format!(
+                        "{}:{}-{} {code}",
+                        start.line, start.character, end.character
+                    )
+                })
+                .collect()
+        }
+    }
+
+    /// The URI of `name` in `root`, whose path has a space.
+    fn uri(root: &Path, name: &str) -> String {
+        format!("file://{}/{name}", root.display()).replace(' ', "%20")
+    }
+
+    #[test]
+    fn issues_follow_the_text() {
+        Editor::with("schema = 1\n", |editor, root| {
+            let uri = uri(root, "a.md");
+            editor.open(&uri, "markdown", "Ok.\n\n\u{1F600} We utilize it.\n");
+            assert_eq!(editor.diagnostics(), ["2:6-13 default/needless-variants"]);
+            editor.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": {"uri": uri, "version": 2},
+                    "contentChanges": [{"text": "We use it.\n"}],
+                }),
+            );
+            assert!(editor.diagnostics().is_empty());
+            editor.notify(
+                "textDocument/didClose",
+                json!({"textDocument": {"uri": uri}}),
+            );
+            assert!(editor.diagnostics().is_empty());
+        });
+    }
+
+    #[test]
+    fn fixes_and_ignores() {
+        Editor::with("schema = 1\n", |editor, root| {
+            let uri = uri(root, "a.md");
+            editor.open(&uri, "markdown", "Utilize it, then utilize that.\n");
+            assert_eq!(editor.diagnostics().len(), 2);
+            let cursor = json!({"line": 0, "character": 3});
+            let response = editor.request(
+                "textDocument/codeAction",
+                json!({
+                    "textDocument": {"uri": uri},
+                    "range": {"start": cursor, "end": cursor},
+                    "context": {"diagnostics": []},
+                }),
+            );
+            let actions = response.response_result.unwrap();
+            let titles: Vec<&str> = actions
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["title"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                titles,
+                [
+                    "Replace with “Use”",
+                    "Ignore “Utilize” in this file (default/needless-variants)"
+                ]
+            );
+            assert_eq!(actions[0]["edit"]["changes"][&uri][0]["newText"], "Use");
+
+            let command = &actions[1]["command"];
+            let response = editor.request("workspace/executeCommand", command.clone());
+            assert_eq!(response.response_result.unwrap(), Value::Null);
+            assert!(editor.diagnostics().is_empty());
+            let written = fs::read_to_string(root.join(".proserunner/ignores.toml")).unwrap();
+            assert!(written.contains("file = \"a.md\""), "{written}");
+        });
+    }
+
+    #[test]
+    fn config_applies_and_is_never_out_of_date() {
+        let config = "schema = 1\n[check]\nexclude = [\"drafts/\"]\n";
+        Editor::with(config, |editor, root| {
+            editor.open(&uri(root, "drafts/a.md"), "markdown", "We utilize it.\n");
+            assert!(editor.diagnostics().is_empty());
+            editor.open(&uri(root, "a.rs"), "rust", "// We utilize it.\n");
+            assert_eq!(editor.diagnostics(), ["0:6-13 default/needless-variants"]);
+            editor.open(&uri(root, "a.toml"), "toml", "# We utilize it.\n");
+            assert!(editor.diagnostics().is_empty());
+
+            fs::write(root.join(".proserunner/config.toml"), "schema = 2\n").unwrap();
+            editor.notify("workspace/didChangeWatchedFiles", json!({"changes": []}));
+            let shown = editor.diagnostics();
+            assert!(shown[0].contains("Not checked: "), "{shown:?}");
+        });
+    }
+
+    #[test]
+    fn asks_an_editor_that_can_to_watch_settings() {
+        let can = |relative: bool| {
+            json!({"workspace": {"didChangeWatchedFiles": {
+                "dynamicRegistration": true,
+                "relativePatternSupport": relative,
+            }}})
+        };
+        let watched = |editor: &Editor| {
+            let Message::Request(request) = editor.receive() else {
+                panic!("no request");
+            };
+            assert_eq!(request.method, "client/registerCapability");
+            let registration = &request.params["registrations"][0];
+            assert_eq!(registration["method"], "workspace/didChangeWatchedFiles");
+            let response = Response::new_ok(request.id, Value::Null);
+            editor.connection.sender.send(response.into()).unwrap();
+            registration["registerOptions"]["watchers"].clone()
+        };
+        let project = [
+            json!({"globPattern": "**/.proserunner/**"}),
+            json!({"globPattern": "**/.proserunnerignore"}),
+        ];
+        Editor::that_can(can(false), "schema = 1\n", |editor, _| {
+            assert_eq!(watched(editor), json!(project));
+        });
+        Editor::that_can(can(true), "schema = 1\n", |editor, root| {
+            let user = root.with_file_name("home").join(".config/proserunner");
+            let base = uri(&user, "");
+            let user = json!({"globPattern": {
+                "baseUri": base.trim_end_matches('/'),
+                "pattern": "**",
+            }});
+            let [settings, ignores] = project.clone();
+            assert_eq!(watched(editor), json!([settings, ignores, user]));
+        });
+    }
+
+    #[test]
+    fn a_document_with_no_file() {
+        Editor::with("schema = 1\n", |editor, _| {
+            editor.open("untitled:Untitled-1", "plaintext", "We utilize it.\n");
+            assert_eq!(editor.diagnostics(), ["0:3-10 default/needless-variants"]);
+        });
+    }
+
+    #[test]
+    fn what_it_doesnt_know_is_an_error_response() {
+        Editor::with("schema = 1\n", |editor, _| {
+            let response = editor.request("textDocument/hover", json!({}));
+            assert_eq!(
+                response.response_result.unwrap_err().code,
+                ErrorCode::MethodNotFound as i32
+            );
+            let response = editor.request(
+                "workspace/executeCommand",
+                json!({"command": "other", "arguments": []}),
+            );
+            assert!(
+                response
+                    .response_result
+                    .unwrap_err()
+                    .message
+                    .contains("other")
+            );
+        });
+    }
+}

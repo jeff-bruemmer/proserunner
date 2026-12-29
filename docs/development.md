@@ -17,6 +17,7 @@ walk → read → [scan → lint → policy] → report → format
 | `rules` | Reads rule files and compiles them into one matcher for all of them |
 | `lint` | Matches every rule against each block in one pass |
 | `prose` | Words and sentences in a block's text |
+| `fix` | An issue's suggestions, as they read in the source |
 | `policy` | Applies inline control, levels, `accept`, overrides and ignores to each file's issues |
 | `report` | Orders and numbers the issues |
 | `format` | Writes them in each output format |
@@ -27,7 +28,8 @@ walk → read → [scan → lint → policy] → report → format
 
 `scan`, `lint`, `policy`, `check` and `report` do no I/O, so other tools
 can use them as a library. The binary's commands load with `workspace`
-and print what it returns; only `src/commands/console.rs` prints.
+and print what it returns; only `src/commands/console.rs` prints, except
+that `src/commands/lsp.rs` speaks to an editor on standard output.
 `scan` doesn't depend on `rules`: a block's `Scope` belongs to the
 scanner. Errors are one `Error` enum, and only `main`
 turns them into messages and exit statuses.
@@ -39,6 +41,16 @@ parser decodes text, `decoded::push` lines it up with the source. Each
 scanner builds its blocks with `ViewBuilder`, which collapses
 whitespace, turns non-prose into placeholders, and maps each byte back
 to the source, and returns a `Scanned`.
+
+**Source code** is scanned with `tree-sitter`. A language is a `Grammar` in
+`src/scan/code.rs`: a query says what its comments are, and the Markdown
+scanner reads their text. Its `Dialect` says what documentation holds
+besides Markdown, such as Javadoc's `{@code …}`. Block comments are `/* */` in every language that
+has them. The grammars are C, so a build needs a C compiler.
+
+**The language server** keeps the text of open documents and no other
+state. Each check loads the workspace again, which takes a few
+milliseconds, so there's nothing to invalidate when settings change.
 
 **Failures** stay in their document. `scan` catches a panic and reports
 the document as `Problem::Unread`, which `Checker` makes an error, and
@@ -196,6 +208,9 @@ numbers stay comparable.
   established parser with byte offsets, and a variant of `Format` with
   its arms in `src/scan/format.rs`. Add a sample to `resources/`, a fuzz
   seed, and the name to `--stdin-format`'s help in `src/cli.rs`.
+- **A programming language:** add its grammar crate, and in
+  `src/scan/code.rs`, a `Grammar`, a variant of `Language` and its entry in
+  `LANGUAGES`. Add it to the table in [File formats](formats.md#source-code).
 - **A format of your own**, without changing proserunner: build blocks
   with `scan::ViewBuilder`, and give them to `Checker::check_scanned`. Its
   docs have an example.

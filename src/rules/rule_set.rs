@@ -712,14 +712,7 @@ fn capture_slots<'a>(names: impl Iterator<Item = Option<&'a str>>) -> Vec<Slot<'
 /// An `except` item, compiled with the rule's case.
 fn exception(e: &Except, case: Case) -> Result<Exception, String> {
     match e {
-        Except::Text(t) => {
-            let t = prose::normalize(t);
-            Ok(Exception::Text(if case == Case::Insensitive {
-                t.to_lowercase()
-            } else {
-                t
-            }))
-        }
+        Except::Text(t) => Ok(Exception::Text(case.fold(&prose::normalize(t)))),
         Except::Pattern(p) => {
             // Parsed alone first, so `a)|(b` can't escape the anchors.
             regex_syntax::parse(p).map_err(|e| format!("invalid except pattern `{p}`: {e}"))?;
@@ -903,7 +896,7 @@ mod tests {
         let e = compile_one("schema = 1\nmessage = \"m\"").unwrap_err();
         assert!(e.contains("nothing to match"), "{e}");
         assert!(e.contains("`repeat`, `consistent`,"), "{e}");
-        assert!(e.ends_with("`acronyms`, `metric`)"), "{e}");
+        assert!(e.ends_with("`metric`, `link-text`)"), "{e}");
     }
 
     #[test]

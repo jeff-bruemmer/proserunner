@@ -9,14 +9,15 @@
 //! their markers, and the content of a function call such as
 //! `#emph[…]` or `#link("…")[…]` is prose. Inline raw text, math, links,
 //! references, and calls with no content, such as `#image("…")`, become
-//! placeholders. Shorthands keep what the author typed, except `~`, a
+//! placeholders. A call's `alt` is a paragraph of its own. Shorthands keep what the author typed, except `~`, a
 //! space.
 
 use std::mem;
 
-use typst_syntax::{LinkedNode, SyntaxKind as K, parse};
+use typst_syntax::{LinkedNode, SyntaxKind as K, ast, parse};
 
 use super::control::{self, Directive};
+use super::decoded::{self, Escapes};
 use super::view::ViewBuilder;
 use super::{Block, Options, Scanned, Scope};
 
@@ -28,6 +29,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         options,
         current: None,
         footnotes: Vec::new(),
+        alts: Vec::new(),
         blocks: Vec::new(),
         directives: Vec::new(),
     };
@@ -87,6 +89,8 @@ struct Scanner<'src, 'a> {
     current: Option<ViewBuilder>,
     /// The content of footnotes in it, each a paragraph after it.
     footnotes: Vec<LinkedNode<'a>>,
+    /// The alt text of images in it, each a paragraph after it.
+    alts: Vec<Block>,
     blocks: Vec<Block>,
     directives: Vec<Directive>,
 }
@@ -182,16 +186,26 @@ impl<'a> Scanner<'_, 'a> {
                         .flatten()
                 })
         };
+        if let Some(alt) = named("alt").filter(|a| a.kind() == K::Str) {
+            self.alt(&alt);
+        }
+        let is_link = path == "link";
         match call(path) {
             Call::Inline if content.is_empty() => {
                 self.view(kind, level).placeholder(node.offset());
             }
             Call::Inline => {
+                if is_link {
+                    self.view(kind, level).open_link();
+                }
                 for (i, c) in content.iter().enumerate() {
                     if i > 0 {
                         self.space(c.offset());
                     }
                     self.item(c, kind, level);
+                }
+                if is_link && let Some(view) = self.current.as_mut() {
+                    view.close_link();
                 }
             }
             Call::Block(block, heading) => {
@@ -240,6 +254,18 @@ impl<'a> Scanner<'_, 'a> {
                 }
                 self.resume(kind, level);
             }
+        }
+    }
+
+    /// The string `alt`, as a paragraph of its own.
+    fn alt(&mut self, alt: &LinkedNode<'a>) {
+        let written = alt.get().leaf_text();
+        let value = alt.cast::<ast::Str>().map(ast::Str::get);
+        let raw = written.strip_prefix('"').and_then(|t| t.strip_suffix('"'));
+        if let (Some(value), Some(raw)) = (value, raw) {
+            let mut view = ViewBuilder::new(Scope::Paragraph, None);
+            decoded::push(&mut view, &value, raw, alt.offset() + 1, Escapes::Backslash);
+            self.alts.extend(view.finish());
         }
     }
 
@@ -308,6 +334,7 @@ impl<'a> Scanner<'_, 'a> {
         if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
             self.blocks.push(block);
         }
+        self.blocks.append(&mut self.alts);
         for note in mem::take(&mut self.footnotes) {
             self.flow(&note, Scope::Paragraph, None);
         }
@@ -361,6 +388,18 @@ mod tests {
             .into_iter()
             .map(|b| (b.kind, b.text.replace('\u{1A}', "#")))
             .collect()
+    }
+
+    #[test]
+    fn alt_text_and_links() {
+        let src = "See #image(\"a.png\", alt: \"the \\\"new\\\" logo\") #link(\"b\")[here].\n\n#figure(image(\"c.png\", alt: \"A chart\"), caption: [Sales])\n";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(
+            texts(&blocks),
+            ["See \u{1A} here.", "the \"new\" logo", "A chart", "Sales"]
+        );
+        assert_eq!(super::super::tests::links(&blocks), ["here"]);
+        assert_eq!(&src[blocks[2].source_range(src, 0..7)], "A chart");
     }
 
     #[test]

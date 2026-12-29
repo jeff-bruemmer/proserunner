@@ -1,5 +1,5 @@
 //! Listing settings directories, and writing settings files safely: whole
-//! or not at all, and one writer at a time.
+//! or not at all, and one writer at a time. Also paths as URIs.
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -77,6 +77,37 @@ pub fn lock(path: &Path) -> Result<Lock> {
     Ok(Lock { _file: file })
 }
 
+/// A `file://` URI for an absolute path.
+pub fn file_uri(path: &Path) -> String {
+    let slashed = path.display().to_string().replace('\\', "/");
+    let rooted = if slashed.starts_with('/') {
+        slashed
+    } else {
+        format!("/{slashed}")
+    };
+    format!("file://{}", encode_path(&rooted, /*keep_colon=*/ true))
+}
+
+/// Percent-encodes everything but unreserved characters and `/`. A colon
+/// is kept only in absolute paths (Windows drives): in a relative one it
+/// would read as a URI scheme.
+pub fn encode_path(path: &str, keep_colon: bool) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        let keep = b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/')
+            || (keep_colon && b == b':');
+        if keep {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +148,18 @@ mod tests {
         let path = dir.path().join(".lock");
         drop(lock(&path).unwrap());
         let _again = lock(&path).unwrap();
+    }
+
+    #[test]
+    fn uris_are_encoded() {
+        assert_eq!(
+            encode_path("docs/a b#1.md", /*keep_colon=*/ false),
+            "docs/a%20b%231.md"
+        );
+        assert_eq!(encode_path("x:y.md", /*keep_colon=*/ false), "x%3Ay.md");
+        assert_eq!(
+            file_uri(Path::new("/home/me/naïve.md")),
+            "file:///home/me/na%C3%AFve.md"
+        );
     }
 }
