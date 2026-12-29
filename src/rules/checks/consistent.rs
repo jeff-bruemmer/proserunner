@@ -41,7 +41,7 @@ pub(super) fn compile(groups: &[Vec<String>], case: Case) -> Result<Option<Check
         if forms.len() < 2 {
             return Err(format!(
                 "each group needs two forms or more, not [{}]",
-                list(forms)
+                settings::quote_list(forms)
             ));
         }
         let expanded: Vec<Vec<String>> = forms
@@ -96,11 +96,6 @@ fn spellings_of(form: &str) -> Result<Vec<String>, String> {
             Ok(w)
         })
         .collect()
-}
-
-fn list(forms: &[String]) -> String {
-    let quoted: Vec<String> = forms.iter().map(|f| settings::quote(f)).collect();
-    quoted.join(", ")
 }
 
 impl Consistent {

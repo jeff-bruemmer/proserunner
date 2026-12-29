@@ -67,9 +67,8 @@ impl LinkText {
     }
 
     pub(super) fn describe(&self) -> Description {
-        let list: Vec<String> = self.written.iter().map(|t| settings::quote(t)).collect();
         Description {
-            written: format!("{} = [{}]", SPEC.key, list.join(", ")),
+            written: format!("{} = [{}]", SPEC.key, settings::quote_list(&self.written)),
             finds: "a link whose whole text is one of these".into(),
         }
     }

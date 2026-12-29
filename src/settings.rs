@@ -72,6 +72,12 @@ pub(crate) fn quote(s: &str) -> String {
     out
 }
 
+/// What's inside a TOML list of `items`, each quoted.
+pub(crate) fn quote_list(items: &[String]) -> String {
+    let quoted: Vec<String> = items.iter().map(|i| quote(i)).collect();
+    quoted.join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

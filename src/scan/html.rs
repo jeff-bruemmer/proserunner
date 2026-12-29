@@ -520,9 +520,7 @@ impl Scanner<'_> {
         if let Some(range) = attributes.alt.clone()
             && let Some(text) = self.source.get(range.clone())
         {
-            let mut view = ViewBuilder::new(Scope::Paragraph, None);
-            push_text(&mut view, text, range.start);
-            self.alts.extend(view.finish());
+            self.alts.extend(alt(text, range.start));
         }
     }
 
@@ -582,9 +580,17 @@ impl Scanner<'_> {
     }
 }
 
+/// The paragraph that an `alt` attribute's value makes: `text`, the source
+/// at `at`.
+pub(super) fn alt(text: &str, at: usize) -> Option<Block> {
+    let mut view = ViewBuilder::new(Scope::Paragraph, None);
+    push_text(&mut view, text, at);
+    view.finish()
+}
+
 /// Appends `text`, the source at `at`, with its character references
 /// decoded.
-pub(super) fn push_text(view: &mut ViewBuilder, text: &str, at: usize) {
+fn push_text(view: &mut ViewBuilder, text: &str, at: usize) {
     let mut done = 0;
     for (i, _) in text.match_indices('&') {
         if i < done {

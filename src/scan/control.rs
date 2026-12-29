@@ -76,6 +76,10 @@ pub struct ControlError {
 /// byte of `text` to its source offset; `end` is the source offset just
 /// past the comment.
 pub(super) fn parse(text: &str, end: usize, offset: impl Fn(usize) -> usize) -> Option<Directive> {
+    // Most comments aren't directives, and this runs on each line of them.
+    if !text.trim_start_matches(is_separator).starts_with(PREFIX) {
+        return None;
+    }
     let mut words = words(text).into_iter();
     let (at, first) = words.next()?;
     let action = first.strip_prefix(PREFIX)?;
@@ -124,13 +128,16 @@ pub(super) fn html(pieces: &[Piece<'_>], out: &mut Vec<Directive>) {
     }
 }
 
+fn is_separator(c: char) -> bool {
+    c.is_whitespace() || c == ','
+}
+
 /// Words split on whitespace and commas, with their byte offsets.
 fn words(text: &str) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
     let mut start = None;
     for (i, c) in text.char_indices() {
-        let separator = c.is_whitespace() || c == ',';
-        match (separator, start) {
+        match (is_separator(c), start) {
             (true, Some(s)) => {
                 out.push((s, &text[s..i]));
                 start = None;

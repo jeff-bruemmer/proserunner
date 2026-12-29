@@ -130,6 +130,11 @@ impl<'walk> Filters<'walk> {
             cwd,
         }
     }
+
+    /// Whether a pattern excludes the file at `path` (absolute).
+    fn excludes(&self, path: &Path) -> bool {
+        self.exclude.is_some_and(|e| e.is_match(path))
+    }
 }
 
 impl Debug for Filters<'_> {
@@ -152,11 +157,9 @@ pub fn inputs(paths: &[PathBuf], filters: Filters<'_>) -> Result<Walk> {
     for path in paths {
         if path.as_os_str() == STDIN {
             let excluded = match filters.stdin_name {
-                Some(name) if filters.force => named.excluded(
-                    &ctx::absolute(filters.cwd, name),
-                    filters.exclude,
-                    filters.cwd,
-                ),
+                Some(name) if filters.force => {
+                    named.excluded(&ctx::absolute(filters.cwd, name), filters)
+                }
                 _ => false,
             };
             if !excluded {
@@ -173,7 +176,7 @@ pub fn inputs(paths: &[PathBuf], filters: Filters<'_>) -> Result<Walk> {
             continue;
         }
         let absolute = ctx::absolute(filters.cwd, path);
-        if filters.force && named.excluded(&absolute, filters.exclude, filters.cwd) {
+        if filters.force && named.excluded(&absolute, filters) {
             continue;
         }
         let format = (filters.format)(&absolute).ok_or_else(|| Error::Unsupported(path.clone()))?;
@@ -202,10 +205,9 @@ struct Named {
 }
 
 impl Named {
-    /// Whether `exclude`, or a `.proserunnerignore` that a walk from `root`
-    /// would read, leaves out the file at `path` (absolute).
-    fn excluded(&mut self, path: &Path, exclude: Option<&Paths>, root: &Path) -> bool {
-        exclude.is_some_and(|e| e.is_match(path)) || self.skipped(path, root)
+    /// Whether the file at `path` (absolute) is left out.
+    fn excluded(&mut self, path: &Path, filters: Filters<'_>) -> bool {
+        filters.excludes(path) || self.skipped(path, filters.cwd)
     }
 
     /// Whether a `.proserunnerignore` keeps a walk from `root` out of the
@@ -238,7 +240,7 @@ impl Named {
 /// would read, leaves out the file at `path` (absolute).
 #[must_use]
 pub fn is_excluded(path: &Path, exclude: &Paths, root: &Path) -> bool {
-    Named::default().excluded(path, Some(exclude), root)
+    exclude.is_match(path) || Named::default().skipped(path, root)
 }
 
 /// A match as whether it ignores, or `None` for no opinion.
@@ -313,7 +315,7 @@ fn walk_dir(dir: &Path, filters: Filters<'_>, walk: &mut Walking) -> Result<()> 
             }
             continue;
         };
-        if filters.exclude.is_some_and(|e| e.is_match(&absolute)) {
+        if filters.excludes(&absolute) {
             continue;
         }
         found += 1;

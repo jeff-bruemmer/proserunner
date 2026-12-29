@@ -31,7 +31,7 @@ use lsp_types::{
     ExecuteCommandParams, FileSystemWatcher, GlobPattern, InitializeParams, MessageType,
     NumberOrString, OneOf, Position, PublishDiagnosticsParams, Range, Registration,
     RegistrationParams, RelativePattern, SaveOptions, ServerCapabilities, ShowMessageParams,
-    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentItem, TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
     TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit,
 };
 use proserunner::check::{Checked, Checker, RunSettings};
@@ -173,23 +173,14 @@ fn below(dir: &Path, pattern: String) -> Option<GlobPattern> {
     Some(GlobPattern::Relative(RelativePattern { base_uri, pattern }))
 }
 
-/// A document open in the editor.
-struct Open {
-    uri: Uri,
-    /// What the editor says it's written in.
-    language: String,
-    version: i32,
-    text: String,
-}
-
 struct Server<'run> {
     ctx: &'run Ctx,
     config_file: Option<&'run Path>,
     connection: &'run Connection,
     /// The directories open in the editor.
     folders: Vec<PathBuf>,
-    /// By URI.
-    open: BTreeMap<String, Open>,
+    /// Those open in the editor, by URI.
+    open: BTreeMap<String, TextDocumentItem>,
     /// Those to check once no message waits, by URI.
     unchecked: BTreeSet<String>,
     /// Warnings shown already, such as a rule file that doesn't load.
@@ -253,15 +244,9 @@ impl Server<'_> {
         let Notification { method, params } = notification;
         match method.as_str() {
             note::DidOpenTextDocument::METHOD => {
-                if let Ok(DidOpenTextDocumentParams { text_document: d }) = read(params) {
-                    let key = d.uri.to_string();
-                    let open = Open {
-                        uri: d.uri,
-                        language: d.language_id,
-                        version: d.version,
-                        text: d.text,
-                    };
-                    self.open.insert(key.clone(), open);
+                if let Ok(DidOpenTextDocumentParams { text_document }) = read(params) {
+                    let key = text_document.uri.to_string();
+                    self.open.insert(key.clone(), text_document);
                     self.unchecked.insert(key);
                 }
             }
@@ -307,17 +292,7 @@ impl Server<'_> {
                 continue;
             };
             let (diagnostics, warnings) =
-                match check(self.ctx, self.config_file, &self.folders, open) {
-                    Ok(Some((workspace, checked))) => {
-                        let documents = slice::from_ref(&checked.document);
-                        let report = report::build(&workspace.rules, documents);
-                        let issues = report.issues.iter().map(diagnostic);
-                        let diagnostics = caveats(&checked).into_iter().chain(issues).collect();
-                        (diagnostics, workspace.warnings)
-                    }
-                    Ok(None) => (Vec::new(), Vec::new()),
-                    Err(e) => (vec![failure(&e)], Vec::new()),
-                };
+                shown(check(self.ctx, self.config_file, &self.folders, open));
             let (uri, version) = (open.uri.clone(), open.version);
             self.publish(uri, diagnostics, Some(version))?;
             for warning in warnings {
@@ -421,24 +396,26 @@ fn check(
     ctx: &Ctx,
     config_file: Option<&Path>,
     folders: &[PathBuf],
-    open: &Open,
+    open: &TextDocumentItem,
 ) -> Result<Option<(Workspace, Checked)>> {
     let path = path_of(&open.uri);
     let project = ctx.project_for(path.as_deref())?;
-    let root = path
-        .as_deref()
-        .map(|p| outermost(p, project.as_deref(), folders, &ctx.cwd).to_path_buf());
     let workspace = Workspace::load(ctx, project, config_file, UseIgnores::Yes)?;
     let config = &workspace.settings.config;
     let format = path
         .as_deref()
         .and_then(|p| config.format_of(p))
-        .or_else(|| format_named(&open.language));
+        .or_else(|| format_named(&open.language_id));
     let Some(format) = format else {
         return Ok(None);
     };
-    if let (Some(path), Some(root)) = (&path, &root)
-        && walk::is_excluded(path, &config.exclude, root)
+    let project = workspace.settings.project.as_deref();
+    if let Some(path) = &path
+        && walk::is_excluded(
+            path,
+            &config.exclude,
+            outermost(path, project, folders, &ctx.cwd),
+        )
     {
         return Ok(None);
     }
@@ -451,6 +428,20 @@ fn check(
     let source = Source::new(display, path, format, open.text.as_str());
     let checked = checker.check(source)?;
     Ok(Some((workspace, checked)))
+}
+
+/// The diagnostics and the warnings that `result`, from [`check`], shows.
+fn shown(result: Result<Option<(Workspace, Checked)>>) -> (Vec<Diagnostic>, Vec<String>) {
+    match result {
+        Ok(Some((workspace, checked))) => {
+            let report = report::build(&workspace.rules, slice::from_ref(&checked.document));
+            let issues = report.issues.iter().map(diagnostic);
+            let diagnostics = caveats(&checked).into_iter().chain(issues).collect();
+            (diagnostics, workspace.warnings)
+        }
+        Ok(None) => (Vec::new(), Vec::new()),
+        Err(e) => (vec![failure(&e)], Vec::new()),
+    }
 }
 
 /// Where a walk that reaches `path` starts: the outermost of its `project`,

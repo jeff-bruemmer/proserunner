@@ -2,7 +2,6 @@
 //! its matching view back to the source.
 
 use std::fmt::{self, Display, Formatter};
-use std::mem;
 use std::ops::Range;
 
 use serde::Deserialize;
@@ -113,9 +112,10 @@ pub(super) fn drop_split_link(blocks: &mut [Block], span: &Range<usize>) {
         return;
     }
     for block in blocks {
-        let mut links = mem::take(&mut block.links);
-        links.retain(|shown| !span.contains(&block.source_offset(shown.start)));
-        block.links = links;
+        let map = &block.map;
+        block
+            .links
+            .retain(|shown| !map.get(shown.start).is_some_and(|at| span.contains(&at)));
     }
 }
 

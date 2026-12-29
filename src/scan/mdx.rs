@@ -268,9 +268,7 @@ impl Scanner<'_> {
             return;
         };
         if let Some((at, text)) = quoted_alt(raw) {
-            let mut view = ViewBuilder::new(Scope::Paragraph, None);
-            html::push_text(&mut view, text, start + at);
-            self.alts.extend(view.finish());
+            self.alts.extend(html::alt(text, start + at));
         }
     }
 

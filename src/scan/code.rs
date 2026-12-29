@@ -12,18 +12,20 @@
 //! Documentation has a [`Dialect`]: what it holds besides Markdown, such
 //! as `{@code …}` in Javadoc. [`Comment::text`] turns that into Markdown.
 //!
-//! [`Grammar`] is all there is to a language.
+//! [`Grammar`] is all there is to a language, except that [`docstring_in`]
+//! finds a Lisp's docstrings.
 
 use std::mem;
 use std::ops::Range;
 use std::sync::{LazyLock, OnceLock};
 
 use regex::{Captures, Regex};
-use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator as _};
+use tree_sitter::{Node, Parser, Query, QueryCursor, StreamingIterator as _};
 
 use super::control::{self, Directive};
 use super::decoded::{enclosed, whitespace};
 use super::offset_map::OffsetMap;
+use super::piece::Piece;
 use super::{Options, PLACEHOLDER, Scanned, html, markdown};
 
 /// A programming language whose comments are checked.
@@ -73,8 +75,11 @@ struct Grammar {
     doc: &'static [&'static str],
     dialect: Dialect,
     /// Captures `@comment`, each comment with its markers, and `@doc`, each
-    /// docstring with its quotes.
+    /// docstring with its quotes. A Lisp's captures `@form` instead, each
+    /// list with a `@definer` such as `defn` in it.
     query: &'static str,
+    /// `query`, compiled once a run.
+    compiled: OnceLock<Result<Query, String>>,
 }
 
 /// What starts documentation in languages with `//` and `/* */` comments.
@@ -93,34 +98,17 @@ static CLOJURE: Grammar = Grammar {
     line: ";",
     doc: &[],
     dialect: Dialect::Markdown,
-    // A string after the name a `def…` or `ns` form defines, or after the
-    // schema of what it returns, unless it's the last thing in the form:
-    // then it's the value. A `defmethod` has no docstring: its string is
-    // what it dispatches on. `default-to` and the like define nothing.
-    //
-    // To this grammar a comment or a discarded `#_ form` is a form like any
-    // other, so they're allowed between forms, and `@code` can't be one.
-    query: r##"
+    // Where in a form its docstring is, `docstring_in` says: a query that
+    // does takes longer to compile than most files take to check.
+    // `default-to` and the like define nothing, and a `defmethod` has no
+    // docstring: its string is what it dispatches on.
+    query: r#"
         (comment) @comment
-        (list_lit
-          . [(comment) (dis_expr)]* . (sym_lit) @form
-          . [(comment) (dis_expr)]* . (sym_lit)
-          . [(comment) (dis_expr)]* . (str_lit) @doc
-          . [(comment) (dis_expr)]* . (_) @code
-          (#match? @form "^(.*/)?(def.*|ns)$")
-          (#not-match? @form "^(.*/)?(defmethod|default.*)$")
-          (#not-match? @code "^(;|#!|#_)"))
-        (list_lit
-          . [(comment) (dis_expr)]* . (sym_lit) @form
-          . [(comment) (dis_expr)]* . (sym_lit)
-          . [(comment) (dis_expr)]* . (kwd_lit)
-          . [(comment) (dis_expr)]* . (_) @code
-          . [(comment) (dis_expr)]* . (str_lit) @doc
-          . [(comment) (dis_expr)]* . (_) @code
-          (#match? @form "^(.*/)?def.*$")
-          (#not-match? @form "^(.*/)?(defmethod|default.*)$")
-          (#not-match? @code "^(;|#!|#_)"))
-    "##,
+        (list_lit (sym_lit) @definer
+          (#match? @definer "^(.*/)?(def.*|ns)$")
+          (#not-match? @definer "^(.*/)?(defmethod|default.*)$")) @form
+    "#,
+    compiled: OnceLock::new(),
 };
 
 static GO: Grammar = Grammar {
@@ -131,6 +119,7 @@ static GO: Grammar = Grammar {
     doc: C_DOC,
     dialect: Dialect::Markdown,
     query: COMMENT,
+    compiled: OnceLock::new(),
 };
 
 static JAVA: Grammar = Grammar {
@@ -141,6 +130,7 @@ static JAVA: Grammar = Grammar {
     doc: C_DOC,
     dialect: Dialect::Tagged,
     query: LINE_AND_BLOCK,
+    compiled: OnceLock::new(),
 };
 
 static JAVASCRIPT: Grammar = Grammar {
@@ -151,6 +141,7 @@ static JAVASCRIPT: Grammar = Grammar {
     doc: C_DOC,
     dialect: Dialect::Tagged,
     query: COMMENT,
+    compiled: OnceLock::new(),
 };
 
 static PYTHON: Grammar = Grammar {
@@ -166,6 +157,7 @@ static PYTHON: Grammar = Grammar {
         (class_definition body: (block . (expression_statement . (string) @doc .)))
         (function_definition body: (block . (expression_statement . (string) @doc .)))
     ",
+    compiled: OnceLock::new(),
 };
 
 static RUST: Grammar = Grammar {
@@ -176,6 +168,7 @@ static RUST: Grammar = Grammar {
     doc: C_DOC,
     dialect: Dialect::Markdown,
     query: LINE_AND_BLOCK,
+    compiled: OnceLock::new(),
 };
 
 static TSX: Grammar = Grammar {
@@ -186,6 +179,7 @@ static TSX: Grammar = Grammar {
     doc: C_DOC,
     dialect: Dialect::Tagged,
     query: COMMENT,
+    compiled: OnceLock::new(),
 };
 
 static TYPESCRIPT: Grammar = Grammar {
@@ -196,6 +190,7 @@ static TYPESCRIPT: Grammar = Grammar {
     doc: C_DOC,
     dialect: Dialect::Tagged,
     query: COMMENT,
+    compiled: OnceLock::new(),
 };
 
 /// Every language, by name.
@@ -237,12 +232,10 @@ impl Language {
         }
     }
 
-    /// Its query, compiled once a run.
     fn query(self) -> Result<&'static Query, String> {
-        static QUERIES: [OnceLock<Result<Query, String>>; LANGUAGES.len()] =
-            [const { OnceLock::new() }; LANGUAGES.len()];
         let grammar = self.grammar();
-        QUERIES[self as usize]
+        grammar
+            .compiled
             .get_or_init(|| {
                 Query::new(&(grammar.language)(), grammar.query).map_err(|e| e.to_string())
             })
@@ -286,13 +279,13 @@ fn comments(language: Language, source: &str) -> Result<Vec<Comment<'_>>, String
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
     while let Some(m) = matches.next() {
-        for capture in m.captures() {
-            match query.capture_names().get(capture.index as usize) {
-                Some(&"comment") => found.push((capture.node.byte_range(), false)),
-                Some(&"doc") => found.push((capture.node.byte_range(), true)),
-                _ => {}
-            }
-        }
+        let captured = |name: &str| {
+            let index = query.capture_index_for_name(name)?;
+            m.nodes_for_capture_index(index).next()
+        };
+        let doc = captured("doc").or_else(|| docstring_in(captured("form")?, captured("definer")?));
+        found.extend(captured("comment").map(|node| (node.byte_range(), false)));
+        found.extend(doc.map(|node| (node.byte_range(), true)));
     }
     found.sort_by_key(|(range, _)| (range.start, range.end));
     found.dedup();
@@ -309,22 +302,26 @@ fn comments(language: Language, source: &str) -> Result<Vec<Comment<'_>>, String
         .collect())
 }
 
-/// A line of a comment's text, without its markers, and where it starts.
-#[derive(Debug, Clone, Copy)]
-struct Line<'src> {
-    at: usize,
-    text: &'src str,
+/// The docstring of the Lisp `form` that `definer` starts: a string after
+/// the name it defines, or after the schema of what it returns, unless it's
+/// the last thing in the form. Then it's the value.
+fn docstring_in<'tree>(form: Node<'tree>, definer: Node<'tree>) -> Option<Node<'tree>> {
+    // To the grammar a comment or a discarded `#_ form` is a form too.
+    let is_code = |n: &Node<'_>| !matches!(n.kind(), "comment" | "dis_expr");
+    let mut cursor = form.walk();
+    let mut parts = form.named_children(&mut cursor).filter(is_code);
+    if parts.next()? != definer || parts.next()?.kind() != "sym_lit" {
+        return None;
+    }
+    let mut doc = parts.next()?;
+    if doc.kind() == "kwd_lit" {
+        doc = parts.nth(1)?;
+    }
+    (doc.kind() == "str_lit" && parts.next().is_some()).then_some(doc)
 }
 
-impl<'src> Line<'src> {
-    /// The line without its first `n` bytes.
-    fn skip(self, n: usize) -> Line<'src> {
-        Line {
-            at: self.at + n,
-            text: &self.text[n..],
-        }
-    }
-
+/// A line of a comment's text, without its markers.
+impl<'src> Piece<'src> {
     fn is_blank(self) -> bool {
         self.text.trim().is_empty()
     }
@@ -358,8 +355,19 @@ impl<'src> Line<'src> {
         text.starts_with(fence) && text.chars().all(|c| fence.starts_with(c))
     }
 
+    fn is_doctest(self) -> bool {
+        self.text
+            .trim_start()
+            .strip_prefix(">>>")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    }
+
     fn indent(self) -> usize {
         indent(self.text)
+    }
+
+    fn unindented(self) -> Self {
+        self.skip(self.indent())
     }
 }
 
@@ -379,7 +387,7 @@ struct Comment<'src> {
     /// documentation, which is the only kind that holds directives: one in
     /// documentation is an example.
     dialect: Option<Dialect>,
-    lines: Vec<Line<'src>>,
+    lines: Vec<Piece<'src>>,
 }
 
 /// The comment `text` at `at`, in `grammar`'s language. `None` for a `#!`
@@ -439,13 +447,13 @@ fn docstring<'src>(text: &'src str, at: usize, grammar: &Grammar) -> Option<Comm
     })
 }
 
-fn lines(text: &str, at: usize) -> Vec<Line<'_>> {
+fn lines(text: &str, at: usize) -> Vec<Piece<'_>> {
     let mut start = at;
     text.split('\n')
         .map(|line| {
             let at = start;
             start += line.len() + 1;
-            Line {
+            Piece {
                 at,
                 text: line.trim_end(),
             }
@@ -455,8 +463,8 @@ fn lines(text: &str, at: usize) -> Vec<Line<'_>> {
 
 /// `lines` without the `*` down their side, when every line after the first
 /// has one. Otherwise a `*` starts a list item.
-fn without_stars(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
-    let starred = |l: &Line<'_>| l.is_blank() || l.text.trim_start().starts_with('*');
+fn without_stars(lines: Vec<Piece<'_>>) -> Vec<Piece<'_>> {
+    let starred = |l: &Piece<'_>| l.is_blank() || l.text.trim_start().starts_with('*');
     if !lines.iter().skip(1).all(starred) {
         return lines;
     }
@@ -476,7 +484,7 @@ fn without_stars(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
 /// `lines` without the indentation they share, so that what's left of it
 /// means what it does in Markdown. The first `opening` lines start after a
 /// marker, not at a line's start, and lose all of theirs.
-fn without_indent(lines: Vec<Line<'_>>, opening: usize) -> Vec<Line<'_>> {
+fn without_indent(lines: Vec<Piece<'_>>, opening: usize) -> Vec<Piece<'_>> {
     let shared = lines
         .iter()
         .skip(opening)
@@ -628,7 +636,7 @@ struct Text {
 }
 
 impl Text {
-    fn push(&mut self, line: Line<'_>) {
+    fn push(&mut self, line: Piece<'_>) {
         self.text.push_str(line.text);
         self.map.extend(line.at, line.text.len());
     }
@@ -640,7 +648,7 @@ impl Text {
     }
 
     /// Adds `line` and the line break after it.
-    fn push_line(&mut self, line: Line<'_>) {
+    fn push_line(&mut self, line: Piece<'_>) {
         self.push(line);
         self.insert("\n", line.end());
     }
@@ -662,56 +670,43 @@ enum Code<'src> {
     Doctest,
 }
 
-impl<'src> Line<'src> {
-    /// The name of the tag it starts with, and the line after that.
-    fn tag(self) -> Option<(&'src str, Line<'src>)> {
-        let name = TAG.as_ref()?.captures(self.text)?.get(1)?;
-        Some((name.as_str(), self.skip(name.end())))
-    }
-
-    fn is_doctest(self) -> bool {
-        self.text
-            .trim_start()
-            .strip_prefix(">>>")
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-    }
-
-    fn end(self) -> usize {
-        self.at + self.text.len()
-    }
-
-    /// The line's first `n` bytes.
-    fn until(self, n: usize) -> Line<'src> {
-        Line {
-            at: self.at,
-            text: &self.text[..n],
-        }
-    }
-
-    /// What's left of the line from source offset `at`, if that's in it.
-    fn from(self, at: usize) -> Line<'src> {
-        self.skip(at.saturating_sub(self.at).min(self.text.len()))
-    }
-
-    fn unindented(self) -> Line<'src> {
-        self.skip(self.indent())
-    }
-}
-
 impl<'src> Comment<'src> {
     /// The documentation tag that `line` starts with, and the line after
     /// it. In any other comment, an `@` is prose.
-    fn tag(&self, line: Line<'src>) -> Option<(&'src str, Line<'src>)> {
-        line.tag().filter(|_| self.dialect == Some(Dialect::Tagged))
+    fn tag(&self, line: Piece<'src>) -> Option<(&'src str, Piece<'src>)> {
+        if self.dialect != Some(Dialect::Tagged) {
+            return None;
+        }
+        let name = TAG.as_ref()?.captures(line.text)?.get(1)?;
+        Some((name.as_str(), line.skip(name.end())))
     }
 
     /// What's after the docstring field that `line` starts with.
-    fn field(&self, line: Line<'src>) -> Option<Line<'src>> {
+    fn field(&self, line: Piece<'src>) -> Option<Piece<'src>> {
         if self.dialect != Some(Dialect::Doctest) {
             return None;
         }
         let field = FIELD.as_ref()?.find(line.text)?;
         Some(line.skip(field.end()).unindented())
+    }
+
+    /// Whether `line` starts an example in a docstring.
+    fn starts_doctest(&self, line: Piece<'src>) -> bool {
+        self.dialect == Some(Dialect::Doctest) && line.is_doctest()
+    }
+
+    /// The directive that `line` is, unless this is documentation.
+    fn directive(&self, line: Piece<'src>) -> Option<Directive> {
+        if self.dialect.is_some() {
+            return None;
+        }
+        // A comment that's one line ends after its closing marker.
+        let past = if self.lines.len() == 1 {
+            self.span.end
+        } else {
+            line.end()
+        };
+        control::parse(line.text, past, |i| line.at + i)
     }
 
     /// Its text as Markdown. Lines that are directives go to `directives`
@@ -734,17 +729,9 @@ impl<'src> Comment<'src> {
                 }
                 continue;
             }
-            if self.dialect.is_none() {
-                // A comment that's one line ends after its closing marker.
-                let past = if self.lines.len() == 1 {
-                    self.span.end
-                } else {
-                    end
-                };
-                if let Some(d) = control::parse(line.text, past, |i| line.at + i) {
-                    directives.push(d);
-                    line = line.skip(line.text.len());
-                }
+            if let Some(directive) = self.directive(line) {
+                directives.push(directive);
+                line = line.skip(line.text.len());
             }
 
             let ended = match code {
@@ -762,8 +749,7 @@ impl<'src> Comment<'src> {
             if ended {
                 out.insert(FENCE, line.at);
                 code = None;
-            } else if code.is_none() && self.dialect == Some(Dialect::Doctest) && line.is_doctest()
-            {
+            } else if code.is_none() && self.starts_doctest(line) {
                 out.insert("\n", line.at);
                 out.insert(FENCE, line.at);
                 code = Some(Code::Doctest);
@@ -832,10 +818,11 @@ impl<'src> Comment<'src> {
     /// that starts or ends a block is a blank line, and code and references
     /// are placeholders. Returns where in the source the last of those ends,
     /// which can be lines on.
-    fn prose(&self, source: &str, mut line: Line<'_>, out: &mut Text) -> usize {
-        let pattern = MARKUP
-            .as_ref()
-            .filter(|_| self.dialect == Some(Dialect::Tagged));
+    fn prose(&self, source: &str, mut line: Piece<'_>, out: &mut Text) -> usize {
+        let pattern = match self.dialect {
+            Some(Dialect::Tagged) => MARKUP.as_ref(),
+            _ => None,
+        };
         while let Some(found) = pattern.and_then(|re| re.captures(line.text)) {
             let Some(all) = found.get(0) else { break };
             let start = all.start();
@@ -928,9 +915,8 @@ mod tests {
     }
 
     #[test]
-    fn languages_are_in_order_and_their_queries_compile() {
-        for (i, language) in Language::all().enumerate() {
-            assert_eq!(language as usize, i);
+    fn languages_are_by_name_and_their_queries_compile() {
+        for language in Language::all() {
             assert!(language.query().is_ok(), "{:?}", language.query().err());
         }
         assert!(Language::all().is_sorted_by_key(Language::name));
