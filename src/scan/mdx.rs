@@ -14,7 +14,9 @@
 
 use std::mem;
 
-use markdown::mdast::{AttributeContent, AttributeValue, Image, ImageReference, Node};
+use markdown::mdast::{
+    AttributeContent, AttributeValue, Image, ImageReference, Node, ReferenceKind,
+};
 use markdown::message::Message;
 use markdown::{Constructs, MdxSignal, ParseOptions, to_mdast};
 
@@ -203,10 +205,17 @@ impl Scanner<'_> {
                 Node::Text(text) => self.text(view, &text.value, start, end),
                 Node::Emphasis(_) | Node::Strong(_) | Node::Delete(_) => self.inlines(view, child),
                 Node::Link(_) | Node::LinkReference(_) => self.link(view, child),
-                Node::Image(Image { alt, .. })
-                | Node::ImageReference(ImageReference { alt, .. }) => {
+                Node::Image(Image { alt, .. }) => {
                     view.placeholder(start);
-                    self.alt(alt, start, end);
+                    self.alt(alt, None, start, end);
+                }
+                Node::ImageReference(ImageReference {
+                    alt,
+                    reference_kind,
+                    ..
+                }) => {
+                    view.placeholder(start);
+                    self.alt(alt, Some(*reference_kind), start, end);
                 }
                 Node::Break(_) => view.space(start),
                 Node::MdxJsxTextElement(element) => match element.name.as_deref() {
@@ -245,9 +254,25 @@ impl Scanner<'_> {
         view.close_link();
     }
 
-    /// The alt text of a Markdown image at `start..end`: `value`, which has
-    /// lost its markup.
-    fn alt(&mut self, value: &str, start: usize, end: usize) {
+    /// The alt text of a Markdown image at `start..end`, with the kind of
+    /// reference it is, if it's one. The parser's `value` for it has lost
+    /// its markup, so the Markdown scanner reads the image again. When it
+    /// can't, as when a block quote's `>` is between the lines of one,
+    /// `value` is the text.
+    fn alt(&mut self, value: &str, reference: Option<ReferenceKind>, start: usize, end: usize) {
+        let image = self.source.get(start..end).unwrap_or("");
+        // `![alt][]` is `![alt]`.
+        let image = image.strip_suffix("[]").unwrap_or(image);
+        let definition = reference
+            .and_then(|kind| label(image, kind))
+            .map_or(String::new(), |label| format!("\n\n{label}: #"));
+        let defined = format!("{image}{definition}");
+        if let Some(blocks) = commonmark::alt(&defined, image.len(), self.options) {
+            let mut scanned = Scanned::new(blocks, Vec::new());
+            scanned.shift(start);
+            self.alts.extend(scanned.blocks);
+            return;
+        }
         let at = start + "![".len();
         let mut view = ViewBuilder::new(Scope::Paragraph, None);
         self.text(&mut view, value, at, end.max(at));
@@ -298,6 +323,16 @@ impl Scanner<'_> {
             self.directives.push(d);
         }
     }
+}
+
+/// The label that `image`, a reference of `kind`, ends with, in its
+/// brackets. The parser's own has lost its markup or some of its spaces.
+fn label(image: &str, kind: ReferenceKind) -> Option<&str> {
+    let start = match kind {
+        ReferenceKind::Full => image.rfind('[')?,
+        ReferenceKind::Collapsed | ReferenceKind::Shortcut => "!".len(),
+    };
+    image.get(start..)
 }
 
 /// Whether a JSX name is an image: HTML's, or the component that Next.js
@@ -545,5 +580,41 @@ mod tests {
             .collect();
         assert_eq!(found, ["disable", "enable"]);
         assert_eq!(&src[scanned.directives[0].ids[0].at..][..3], "a/b");
+    }
+
+    #[test]
+    fn markup_in_alt_text_reads_as_in_markdown() {
+        for image in [
+            "![The *new* `utilize` logo we utilize](a.png)",
+            "![The *new* `utilize` logo we utilize][r]",
+            "![The *new* `utilize` logo we utilize][]",
+            "![The *new* `utilize` logo we utilize]",
+        ] {
+            let src = format!(
+                "- See {image}.\n\n[r]: a.png\n[The *new* `utilize` logo we utilize]: b.png\n"
+            );
+            let blocks = scan(&src, Options::default()).blocks;
+            assert_eq!(
+                texts(&blocks)[1..],
+                ["The new \u{1A} logo we utilize"],
+                "{image}"
+            );
+            let at = blocks[1].text.find("utilize").unwrap();
+            let found = blocks[1].source_range(&src, at..at + "utilize".len());
+            assert_eq!(found.start, src.find("we utilize").unwrap() + 3, "{image}");
+            assert_eq!(&src[found], "utilize");
+        }
+    }
+
+    #[test]
+    fn alt_text_makes_no_blocks() {
+        let blocks = scan("![1. Open it](a.png)\n", Options::default()).blocks;
+        assert_eq!(texts(&blocks), ["1. Open it"]);
+        assert_eq!(blocks[0].kind, Scope::Paragraph);
+    }
+
+    #[test]
+    fn alt_text_over_quoted_lines() {
+        assert_eq!(prose("> ![the new\n> logo](a.png)\n"), ["the new logo"]);
     }
 }

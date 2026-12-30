@@ -283,7 +283,8 @@ fn comments(language: Language, source: &str) -> Result<Vec<Comment<'_>>, String
             let index = query.capture_index_for_name(name)?;
             m.nodes_for_capture_index(index).next()
         };
-        let doc = captured("doc").or_else(|| docstring_in(captured("form")?, captured("definer")?));
+        let doc = captured("doc")
+            .or_else(|| docstring_in(captured("form")?, captured("definer")?, source));
         found.extend(captured("comment").map(|node| (node.byte_range(), false)));
         found.extend(doc.map(|node| (node.byte_range(), true)));
     }
@@ -302,10 +303,18 @@ fn comments(language: Language, source: &str) -> Result<Vec<Comment<'_>>, String
         .collect())
 }
 
+/// What defines a name but gives it no value, so that a string at the end
+/// of the form is a docstring.
+const VALUELESS_DEFINERS: &[&str] = &["ns", "defprotocol"];
+
 /// The docstring of the Lisp `form` that `definer` starts: a string after
-/// the name it defines, or after the schema of what it returns, unless it's
-/// the last thing in the form. Then it's the value.
-fn docstring_in<'tree>(form: Node<'tree>, definer: Node<'tree>) -> Option<Node<'tree>> {
+/// the name it defines, or after the schema of what it returns. When it's
+/// the last thing in the form it's the value, if the form has one.
+fn docstring_in<'tree>(
+    form: Node<'tree>,
+    definer: Node<'tree>,
+    source: &str,
+) -> Option<Node<'tree>> {
     // To the grammar a comment or a discarded `#_ form` is a form too.
     let is_code = |n: &Node<'_>| !matches!(n.kind(), "comment" | "dis_expr");
     let mut cursor = form.walk();
@@ -317,7 +326,10 @@ fn docstring_in<'tree>(form: Node<'tree>, definer: Node<'tree>) -> Option<Node<'
     if doc.kind() == "kwd_lit" {
         doc = parts.nth(1)?;
     }
-    (doc.kind() == "str_lit" && parts.next().is_some()).then_some(doc)
+    let name = source.get(definer.byte_range())?;
+    let name = name.rsplit_once('/').map_or(name, |(_, name)| name);
+    let is_doc = parts.next().is_some() || VALUELESS_DEFINERS.contains(&name);
+    (doc.kind() == "str_lit" && is_doc).then_some(doc)
 }
 
 /// A line of a comment's text, without its markers.
@@ -536,19 +548,75 @@ static TAG: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^ {0,3}@([A-
 static FIELD: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^ {0,3}:[a-z]+(?:\s[^:]+)?:(?:\s|$)").ok());
 
-/// The tags that name what they're about: `@param name Name of …` doesn't
-/// repeat a word.
-const NAMED_TAGS: &[&str] = &[
-    "param",
-    "arg",
-    "argument",
-    "property",
-    "prop",
-    "throws",
-    "exception",
-    "template",
-    "typeParam",
+/// What a documentation tag is about, before its description. Any tag can
+/// have a type in braces first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    /// A name: `@param {string} name Name of …` doesn't repeat a word.
+    Name,
+    /// The type, or a name when there's none in braces: `@throws {Foo} If …`
+    /// and `@throws Foo If …`.
+    Type,
+    /// A symbol or a URL, or else prose: `@see Foo#bar` and `@see The guide`.
+    Reference,
+}
+
+/// The tags that are about something. What follows any other is prose.
+const SUBJECTS: &[(Subject, &[&str])] = &[
+    (
+        Subject::Name,
+        &[
+            "alias",
+            "arg",
+            "argument",
+            "borrows",
+            "callback",
+            "class",
+            "const",
+            "constant",
+            "emits",
+            "event",
+            "external",
+            "fires",
+            "func",
+            "function",
+            "host",
+            "interface",
+            "lends",
+            "listens",
+            "member",
+            "memberOf",
+            "memberof",
+            "method",
+            "mixes",
+            "mixin",
+            "module",
+            "name",
+            "namespace",
+            "param",
+            "prop",
+            "property",
+            "requires",
+            "template",
+            "typeParam",
+            "typedef",
+            "var",
+        ],
+    ),
+    (
+        Subject::Type,
+        &["augments", "exception", "extends", "implements", "throws"],
+    ),
+    (Subject::Reference, &["see"]),
 ];
+
+/// What the tag `name` is about, if anything.
+fn subject(name: &str) -> Option<Subject> {
+    SUBJECTS
+        .iter()
+        .find(|(_, tags)| tags.contains(&name))
+        .map(|&(subject, _)| subject)
+}
 
 /// The tag that code follows.
 const EXAMPLE_TAG: &str = "example";
@@ -614,10 +682,13 @@ fn tag_subject(name: &str, text: &str) -> usize {
     let typed = group
         .filter(|_| !is_inline_tag)
         .map_or(0, |len| start + len);
-    if !NAMED_TAGS.contains(&name) {
-        return typed;
-    }
     let start = typed + indent(&text[typed..]);
+    match subject(name) {
+        None => return typed,
+        Some(Subject::Type) if typed > 0 => return typed,
+        Some(Subject::Reference) => return start + reference(&text[start..]),
+        Some(Subject::Type | Subject::Name) => {}
+    }
     let len = group.filter(|_| is_inline_tag).unwrap_or_else(|| {
         // A name in brackets can have a default value, with spaces in it.
         let optional = enclosed(&text[start..], b'[', b']').unwrap_or(0);
@@ -625,6 +696,26 @@ fn tag_subject(name: &str, text: &str) -> usize {
         optional + rest.find(char::is_whitespace).unwrap_or(rest.len())
     });
     start + len
+}
+
+/// The length of the symbol or URL that `text` starts with: a word with
+/// punctuation in it, such as `Foo#bar(int, String)`, or one alone on its
+/// line. 0 when it starts with prose, or with markup, which reads as what
+/// it is.
+fn reference(text: &str) -> usize {
+    if text.starts_with(['<', '"', '{', '[', '`']) {
+        return 0;
+    }
+    let word = &text[..text.find(char::is_whitespace).unwrap_or(text.len())];
+    let len = word
+        .find('(')
+        .and_then(|open| enclosed(&text[open..], b'(', b')').map(|len| open + len))
+        .unwrap_or(word.len());
+    let is_symbol = word
+        .trim_end_matches(['.', ',', ':', ';'])
+        .contains(['#', '.', ':', '(', '/', '_', '~']);
+    let is_alone = text[len..].lines().next().unwrap_or("").trim().is_empty();
+    if is_symbol || is_alone { len } else { 0 }
 }
 
 /// Markdown put together from a comment, and where each byte of it is in
@@ -695,13 +786,15 @@ impl<'src> Comment<'src> {
         self.dialect == Some(Dialect::Doctest) && line.is_doctest()
     }
 
-    /// The directive that `line` is, unless this is documentation.
-    fn directive(&self, line: Piece<'src>) -> Option<Directive> {
+    /// The directive that line `i` is, unless this is documentation.
+    fn directive(&self, i: usize) -> Option<Directive> {
         if self.dialect.is_some() {
             return None;
         }
-        // A comment that's one line ends after its closing marker.
-        let past = if self.lines.len() == 1 {
+        let line = self.lines[i];
+        // One that a block comment ends with ends after the closing marker.
+        let is_last = self.lines[i + 1..].iter().all(|l| l.is_blank());
+        let past = if self.marker.is_none() && is_last {
             self.span.end
         } else {
             line.end()
@@ -729,7 +822,7 @@ impl<'src> Comment<'src> {
                 }
                 continue;
             }
-            if let Some(directive) = self.directive(line) {
+            if let Some(directive) = self.directive(i) {
                 directives.push(directive);
                 line = line.skip(line.text.len());
             }
@@ -1261,5 +1354,74 @@ mod tests {
             ["One two", "Three"]
         );
         assert_eq!(prose(Language::Go, "/* never closed"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_type_is_all_that_throws_names() {
+        let src = "/**\n * @throws {TypeError} Utilize a string\n * @exception {A} - why\n * @throws IOException if not\n * @extends {Base} More of it\n */\n";
+        assert_eq!(
+            prose(Language::Javascript, src),
+            ["Utilize a string", "why", "if not", "More of it"]
+        );
+    }
+
+    #[test]
+    fn identifiers_after_tags_are_not_prose() {
+        for tag in [
+            "@callback utilize",
+            "@typedef {Object} utilize",
+            "@memberof utilize",
+            "@name utilize",
+            "@fires Foo#utilize",
+            "@see utilize",
+            "@see Foo#utilize",
+            "@see #utilize(int, String)",
+        ] {
+            let src = format!("/**\n * {tag}\n */\n");
+            assert_eq!(
+                prose(Language::Javascript, &src),
+                Vec::<String>::new(),
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_see_says_is_prose() {
+        let src = "/**\n * @see Foo#utilize(int, String) the method\n * @see Utilize the guide.\n * @see <a href=\"x.html\">The spec</a>\n * @see \"The book\"\n * @see {@link Foo} for more\n */\n";
+        assert_eq!(
+            prose(Language::Java, src),
+            [
+                "the method",
+                "Utilize the guide.",
+                "#The spec#",
+                "##########",
+                "# for more"
+            ]
+        );
+    }
+
+    #[test]
+    fn clojure_forms_with_no_value_can_end_with_a_docstring() {
+        let src = "(ns a.b \"The namespace.\")\n(defprotocol P \"The protocol.\")\n(clojure.core/ns c \"Another.\")\n(defonce x \"value\")\n";
+        assert_eq!(
+            prose(Language::Clojure, src),
+            ["The namespace.", "The protocol.", "Another."]
+        );
+    }
+
+    #[test]
+    fn a_directive_that_ends_a_block_comment_ends_with_it() {
+        let end = |src: &str| {
+            scan_as(Format::Code(Language::Javascript), src, Options::default()).directives[0].end
+        };
+        let src = "/*\n * Why.\n * proserunner-disable-next-line\n *\n */\n// Text\n";
+        assert_eq!(&src[end(src)..], "\n// Text\n");
+        // Text after it in the comment is what it's for.
+        let src = "/*\n * proserunner-disable-next-line\n * Text\n */\n";
+        assert_eq!(&src[end(src)..], "\n * Text\n */\n");
+        // A line comment's next line is the one below it.
+        let src = "// proserunner-disable-next-line\n//\n// Text\n";
+        assert_eq!(&src[end(src)..], "\n//\n// Text\n");
     }
 }

@@ -13,9 +13,11 @@
 //! space.
 
 use std::mem;
+use std::ops::Range;
 
 use typst_syntax::{LinkedNode, SyntaxKind as K, ast, parse};
 
+use super::block;
 use super::control::{self, Directive};
 use super::decoded::{self, Escapes};
 use super::view::ViewBuilder;
@@ -30,6 +32,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         current: None,
         footnotes: Vec::new(),
         alts: Vec::new(),
+        split_links: Vec::new(),
         blocks: Vec::new(),
         directives: Vec::new(),
     };
@@ -91,6 +94,9 @@ struct Scanner<'src, 'a> {
     footnotes: Vec<LinkedNode<'a>>,
     /// The alt text of images in it, each a paragraph after it.
     alts: Vec<Block>,
+    /// Links that a block ended in, by their source, each with the index of
+    /// that block. The last of their text is in the block being read.
+    split_links: Vec<(usize, Range<usize>)>,
     blocks: Vec<Block>,
     directives: Vec<Directive>,
 }
@@ -195,6 +201,7 @@ impl<'a> Scanner<'_, 'a> {
                 self.view(kind, level).placeholder(node.offset());
             }
             Call::Inline => {
+                let first = self.blocks.len();
                 if is_link {
                     self.view(kind, level).open_link();
                 }
@@ -206,6 +213,9 @@ impl<'a> Scanner<'_, 'a> {
                 }
                 if is_link && let Some(view) = self.current.as_mut() {
                     view.close_link();
+                }
+                if is_link && self.blocks.len() > first {
+                    self.split_links.push((first, node.range()));
                 }
             }
             Call::Block(block, heading) => {
@@ -333,6 +343,9 @@ impl<'a> Scanner<'_, 'a> {
     fn close(&mut self) {
         if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
             self.blocks.push(block);
+        }
+        for (first, link) in mem::take(&mut self.split_links) {
+            block::drop_split_link(&mut self.blocks[first..], &link);
         }
         self.blocks.append(&mut self.alts);
         for note in mem::take(&mut self.footnotes) {
@@ -579,5 +592,16 @@ mod tests {
         assert_eq!(found, ["disable", "enable", "disable-next-line"]);
         assert_eq!(&src[scanned.directives[0].ids[0].at..][..3], "a/b");
         assert_eq!(texts(&scanned.blocks)[0], "Text. more.");
+    }
+
+    #[test]
+    fn a_link_in_many_paragraphs_is_whole_in_none() {
+        let src = "See #link(\"a\")[Read more\n\nThe setup guide] or #link(\"b\")[here].\n\n#link(\"c\")[Learn more\n\n]\n";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(
+            texts(&blocks),
+            ["See Read more", "The setup guide or here.", "Learn more"]
+        );
+        assert_eq!(super::super::tests::links(&blocks), ["here", "Learn more"]);
     }
 }
