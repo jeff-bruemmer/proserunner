@@ -195,11 +195,14 @@ fn tokens(source: &str) -> Vec<Token> {
     // A start tag's name and `<`, until its `>`.
     let mut open: Option<(String, usize)> = None;
     let mut attributes = Attributes::default();
+    // The first of a tag's `alt` attributes counts, as in a browser.
+    let mut has_alt = false;
     let mut is_alt = false;
     let callback = move |event: CallbackEvent<'_>, span: Span<usize>| match event {
         CallbackEvent::OpenStartTag { name } => {
             open = Some((String::from_utf8_lossy(name).into_owned(), span.start));
             attributes = Attributes::default();
+            has_alt = false;
             None
         }
         CallbackEvent::CloseStartTag { self_closing } => {
@@ -212,7 +215,8 @@ fn tokens(source: &str) -> Vec<Token> {
             })
         }
         CallbackEvent::AttributeName { name } => {
-            is_alt = name == b"alt";
+            is_alt = name == b"alt" && !has_alt;
+            has_alt |= is_alt;
             attributes.href |= name == b"href";
             None
         }
@@ -855,5 +859,17 @@ mod tests {
         assert_eq!(found, ["disable", "enable"]);
         assert_eq!(&src[scanned.directives[0].ids[0].at..][..3], "a/b");
         assert_eq!(texts(&scanned.blocks), ["Text here."]);
+    }
+
+    #[test]
+    fn the_first_alt_counts() {
+        for (tag, expected) in [
+            ("<img alt=\"One\" src=x alt=\"Two\">", vec!["One"]),
+            ("<img alt=\"\" alt=\"Two\">", vec![]),
+            ("<img alt alt=\"Two\">", vec![]),
+        ] {
+            let blocks = scan(tag, Options::default()).blocks;
+            assert_eq!(texts(&blocks), expected, "{tag}");
+        }
     }
 }

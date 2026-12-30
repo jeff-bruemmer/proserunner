@@ -198,12 +198,17 @@ The comments in source code are prose, and nothing else in it is.
   `{@code …}` and `{@link …}`.
 - **Skipped:** the code, and code in comments, indented or fenced;
   comment markers; banners such as `=====`; `<pre>` and tags such as
-  `@param name` and `@see Foo#bar` in Javadoc and JSDoc, and fields such as `:param name:` in
-  Python's docstrings, but not what they say; and `#!` lines.
+  `@param name` and `@see Foo#bar` in Javadoc and JSDoc, and fields such
+  as `:param name:` in Python's docstrings, but not what they say; the
+  value after `@default`; and `#!` lines.
   Python's `>>>` examples are code up to the next blank line, and so is
   what follows `@example` in JSDoc, unless a fence in it says which part
   is. A line of `~~~` is a fence, and a
   longer one is a banner.
+- **Python's sections:** what's indented below `Args:`, `Note:` and the
+  like, `.. note::` or `:param name:` is prose. Code there is indented
+  further, after a blank line. Below `Example:` and any other line,
+  indented text after a blank line is code.
 - **`TODO` and `FIXME`** are errors in prose, but often mean to stay in
   code. To allow them there:
 

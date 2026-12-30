@@ -457,11 +457,15 @@ fn docstring<'src>(text: &'src str, at: usize, grammar: &Grammar) -> Option<Comm
     let start = open + quotes.len();
     let body = text.get(start..)?;
     let body = body.strip_suffix(quotes).unwrap_or(body);
+    let lines = without_indent(lines(body, at + start), 1);
     Some(Comment {
         span: at..at + text.len(),
         marker: None,
         dialect: Some(grammar.dialect),
-        lines: without_indent(lines(body, at + start), 1),
+        lines: match grammar.dialect {
+            Dialect::Doctest => without_body_indent(lines),
+            _ => lines,
+        },
     })
 }
 
@@ -554,12 +558,156 @@ fn joined<'src>(source: &'src str, comments: Vec<Comment<'src>>) -> Vec<Comment<
 }
 
 /// A documentation tag at the start of a line, such as `@returns`. One
-/// indented by four spaces is in an example, such as a decorator.
-static TAG: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^ {0,3}@([A-Za-z]\w*)").ok());
+/// indented by four spaces is in an example, such as a decorator. A scoped
+/// package, such as `@babel/core`, matches without a name.
+static TAG: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^ {0,3}@(?:[\w.-]+/|([A-Za-z]\w*))").ok());
 
 /// A field at the start of a line of a docstring: `:param name:`.
 static FIELD: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^ {0,3}:[a-z]+(?:\s[^:]+)?:(?:\s|$)").ok());
+
+/// A directive at the start of a line of a docstring: `.. note::`.
+static RST_DIRECTIVE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^\.\. ([a-z]+)::(?:\s|$)").ok());
+
+/// What an item of a docstring's section describes: `name (type): `.
+static ITEM: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^\*{0,2}[\w.]+(?:\s*\(.*\))?:(?:\s|$)").ok());
+
+/// What the indented lines below a line of a docstring hold, when they're
+/// prose that belongs to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    Prose,
+    /// Items, such as `name: What it is`, each with a body of its own.
+    Items,
+}
+
+/// The sections of Google's docstrings with prose in them, in any case.
+/// `Example:` isn't one: what's indented there after a blank line is code.
+const SECTIONS: &[(Body, &[&str])] = &[
+    (
+        Body::Prose,
+        &[
+            "attention",
+            "caution",
+            "danger",
+            "error",
+            "hint",
+            "important",
+            "note",
+            "notes",
+            "references",
+            "see also",
+            "tip",
+            "todo",
+            "warning",
+            "warnings",
+        ],
+    ),
+    (
+        Body::Items,
+        &[
+            "args",
+            "arguments",
+            "attributes",
+            "keyword args",
+            "keyword arguments",
+            "methods",
+            "other parameters",
+            "parameters",
+            "params",
+            "raises",
+            "receives",
+            "return",
+            "returns",
+            "warns",
+            "yield",
+            "yields",
+        ],
+    ),
+];
+
+/// The reStructuredText directives with prose in them. Others, such as
+/// `.. code-block::`, hold code or data.
+const PROSE_DIRECTIVES: &[&str] = &[
+    "admonition",
+    "attention",
+    "caution",
+    "danger",
+    "deprecated",
+    "error",
+    "hint",
+    "important",
+    "note",
+    "seealso",
+    "sidebar",
+    "tip",
+    "todo",
+    "topic",
+    "versionadded",
+    "versionchanged",
+    "versionremoved",
+    "warning",
+];
+
+/// What the indented lines below `line` hold, if they're prose. `in_items`
+/// says whether `line` is where a section has its items.
+fn body(line: &str, in_items: bool) -> Option<Body> {
+    if let Some(name) = line.trim_end().strip_suffix(':')
+        && let Some(&(body, _)) = SECTIONS
+            .iter()
+            .find(|(_, names)| names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+    {
+        return Some(body);
+    }
+    let directive = RST_DIRECTIVE
+        .as_ref()
+        .and_then(|re| re.captures(line))
+        .filter(|found| PROSE_DIRECTIVES.contains(&&found[1]))
+        .and_then(|found| found.get(0));
+    let field = || FIELD.as_ref()?.find(line);
+    let item = || ITEM.as_ref()?.find(line).filter(|_| in_items);
+    let start = directive.or_else(field).or_else(item)?;
+    // A description that ends with a colon introduces code.
+    let description = line[start.end()..].trim_end();
+    (!description.ends_with(':')).then_some(Body::Prose)
+}
+
+/// The lines of a docstring without the indentation that says which section,
+/// directive or field they belong to, since it would make code of them in
+/// Markdown. What's indented more than that keeps the rest.
+fn without_body_indent(lines: Vec<Piece<'_>>) -> Vec<Piece<'_>> {
+    let mut out = Vec::with_capacity(lines.len());
+    // The bodies that the line is in, each with its indentation.
+    let mut bodies: Vec<(usize, Body)> = Vec::new();
+    for (i, &whole) in lines.iter().enumerate() {
+        if whole.is_blank() {
+            out.push(whole);
+            continue;
+        }
+        while bodies
+            .pop_if(|(indent, _)| whole.indent() < *indent)
+            .is_some()
+        {}
+        let (outer, kind) = bodies.last().copied().unwrap_or((0, Body::Prose));
+        let line = whole.skip(outer);
+        if line.indent() == 0
+            && let Some(body) = body(line.text, kind == Body::Items)
+        {
+            let indent = lines[i + 1..]
+                .iter()
+                .filter(|l| !l.is_blank())
+                .map(|l| l.indent())
+                .take_while(|&indent| indent > outer)
+                .min();
+            bodies.extend(indent.map(|indent| (indent, body)));
+        }
+        out.push(line);
+    }
+    out
+}
 
 /// What a documentation tag is about, before its description. Any tag can
 /// have a type in braces first.
@@ -572,6 +720,8 @@ enum Subject {
     Type,
     /// A symbol or a URL, or else prose: `@see Foo#bar` and `@see The guide`.
     Reference,
+    /// A value, which is the rest of the line: `@default "some text"`.
+    Value,
 }
 
 /// The tags that are about something. What follows any other is prose.
@@ -621,6 +771,7 @@ const SUBJECTS: &[(Subject, &[&str])] = &[
         &["augments", "exception", "extends", "implements", "throws"],
     ),
     (Subject::Reference, &["see"]),
+    (Subject::Value, &["default", "defaultValue", "defaultvalue"]),
 ];
 
 /// What the tag `name` is about, if anything.
@@ -702,6 +853,7 @@ fn tag_subject(name: &str, text: &str) -> usize {
         None => return typed,
         Some(Subject::Type) if typed > 0 => return typed,
         Some(Subject::Reference) => return start + reference(&text[start..]),
+        Some(Subject::Value) => return start + value(&text[start..]),
         Some(Subject::Type | Subject::Name) => {}
     }
     let len = group.filter(|_| is_inline_tag).unwrap_or_else(|| {
@@ -711,6 +863,14 @@ fn tag_subject(name: &str, text: &str) -> usize {
         optional + rest.find(char::is_whitespace).unwrap_or(rest.len())
     });
     start + len
+}
+
+/// The length of the value that `text` starts with: its line, and all of a
+/// list that goes on for more.
+fn value(text: &str) -> usize {
+    let list = enclosed(text, b'[', b']').unwrap_or(0);
+    let rest = &text[list..];
+    list + rest.find('\n').unwrap_or(rest.len())
 }
 
 /// The length of the symbol or URL that `text` starts with: a word with
@@ -1025,6 +1185,8 @@ fn code_span(text: &str, ticks: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
+
     use super::super::tests::texts;
     use super::super::{Format, Scope, scan as scan_as};
     use super::*;
@@ -1570,5 +1732,79 @@ mod tests {
         // A line comment's next line is the one below it.
         let src = "// proserunner-disable-next-line\n//\n// Text\n";
         assert_eq!(&src[end(src)..], "\n//\n// Text\n");
+    }
+
+    #[test]
+    fn indented_docstring_sections_are_prose() {
+        let docstring = |body: &str| format!("def f():\n    \"\"\"Adds.\n\n{body}\n    \"\"\"\n");
+        for (body, expected) in [
+            (
+                "    Note:\n        One.\n\n        Two.\n\n            code()\n\n    Three.",
+                vec!["Note: One.", "Two.", "Three."],
+            ),
+            (
+                "    .. note::\n\n        One.\n\n        .. code-block:: python\n\n            code()\n\n    Two.",
+                vec![".. note::", "One.", ".. code-block:: python", "Two."],
+            ),
+            (
+                "    Args:\n        a: One.\n\n            Two.\n\n        **b (dict[str, int], optional): Three.",
+                vec![
+                    "Args: a: One.",
+                    "Two.",
+                    "**b (dict[str, int], optional): Three.",
+                ],
+            ),
+            (
+                "    Args:\n        a: Such as:\n\n            code()\n\n        b: Two.",
+                vec!["Args: a: Such as:", "b: Two."],
+            ),
+            (
+                "    :param a: One.\n\n        Two.\n    :return: Three.",
+                vec!["One.", "Two.", "Three."],
+            ),
+            ("    Usage:\n\n        code()", vec!["Usage:"]),
+        ] {
+            let expected: Vec<&str> = iter::once("Adds.").chain(expected).collect();
+            assert_eq!(
+                prose(Language::Python, &docstring(body)),
+                expected,
+                "{body}"
+            );
+        }
+        // Only a docstring has them.
+        assert_eq!(
+            prose(Language::Python, "# Note:\n#\n#     code()\n"),
+            ["Note:"]
+        );
+    }
+
+    #[test]
+    fn a_scoped_package_is_not_a_tag() {
+        for package in ["@babel/core", "@example/pkg", "@my-org/pkg"] {
+            let src = format!("/**\n * This needs\n * {package} in order to run.\n */\n");
+            let expected = format!("This needs {package} in order to run.");
+            assert_eq!(prose(Language::Javascript, &src), [expected]);
+        }
+        let src = "/**\n * Adds.\n * @returns: a/b\n * @throws{Foo} why\n */\n";
+        assert_eq!(prose(Language::Javascript, src), ["Adds.", ": a/b", "why"]);
+    }
+
+    #[test]
+    fn a_documented_default_is_not_prose() {
+        for tag in [
+            "@default utilize",
+            "@default \"utilize this\"",
+            "@defaultValue `a` utilize",
+            "@defaultvalue {a: 1} utilize",
+            "@default [\n *   utilize,\n * ]",
+            "@default {\n *   a: utilize,\n * }",
+        ] {
+            let src = format!("/**\n * One.\n * {tag}\n * Two.\n */\n");
+            assert_eq!(prose(Language::Typescript, &src), ["One.", "Two."], "{tag}");
+        }
+        assert_eq!(
+            prose(Language::Typescript, "/** @default utilize */\n"),
+            Vec::<String>::new()
+        );
     }
 }

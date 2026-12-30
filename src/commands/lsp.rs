@@ -13,7 +13,7 @@
 //! [`check`] and the functions below it don't know about the connection.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error;
 use std::iter;
 use std::mem;
@@ -28,12 +28,13 @@ use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOptions, CodeActionOrCommand, CodeActionParams,
     CodeActionProviderCapability, Command, Diagnostic, DiagnosticSeverity,
     DidChangeTextDocumentParams, DidChangeWatchedFilesRegistrationOptions,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, ExecuteCommandOptions,
-    ExecuteCommandParams, FileSystemWatcher, GlobPattern, InitializeParams, MessageType,
-    NumberOrString, OneOf, Position, PublishDiagnosticsParams, Range, Registration,
-    RegistrationParams, RelativePattern, SaveOptions, ServerCapabilities, ShowMessageParams,
-    TextDocumentItem, TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
-    TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit,
+    DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    ExecuteCommandOptions, ExecuteCommandParams, FileSystemWatcher, GlobPattern, InitializeParams,
+    LogMessageParams, MessageType, NumberOrString, OneOf, Position, PublishDiagnosticsParams,
+    Range, Registration, RegistrationParams, RelativePattern, SaveOptions, ServerCapabilities,
+    ShowMessageParams, TextDocumentItem, TextDocumentSyncCapability, TextDocumentSyncKind,
+    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit,
+    WorkspaceFolder, WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
 use proserunner::check::{Checked, Checker, RunSettings};
 use proserunner::ctx::{self, Ctx};
@@ -85,22 +86,21 @@ fn broken(e: impl error::Error) -> Error {
 fn serve(ctx: &Ctx, config_file: Option<&Path>, connection: &Connection) -> Result<()> {
     let capabilities = serde_json::to_value(capabilities()).map_err(broken)?;
     let params = connection.initialize(capabilities).map_err(broken)?;
-    let (client, folders) = read::<InitializeParams>(params)
-        .map(|p| (p.capabilities, p.workspace_folders))
-        .unwrap_or_default();
-    let watching = client
+    let params: InitializeParams = read(params).unwrap_or_default();
+    let folders = folders(&params);
+    let watching = params
+        .capabilities
         .workspace
         .and_then(|w| w.did_change_watched_files)
         .unwrap_or_default();
-    let folders = folders.unwrap_or_default();
     let mut server = Server {
         ctx,
         config_file,
         connection,
-        folders: folders.iter().filter_map(|f| path_of(&f.uri)).collect(),
+        folders,
         open: BTreeMap::new(),
         unchecked: BTreeSet::new(),
-        told: HashSet::new(),
+        told: HashMap::new(),
     };
     if watching.dynamic_registration == Some(true) {
         let relative = watching.relative_pattern_support == Some(true);
@@ -116,6 +116,21 @@ fn serve(ctx: &Ctx, config_file: Option<&Path>, connection: &Connection) -> Resu
         server.check_changed()?;
     }
     Ok(())
+}
+
+/// The directories open in an editor that starts with `params`. One that
+/// doesn't know of workspace folders has a root instead.
+fn folders(params: &InitializeParams) -> Vec<PathBuf> {
+    #[expect(deprecated, reason = "all that some editors send")]
+    let root = params.root_uri.as_ref();
+    match params.workspace_folders.as_deref() {
+        Some(folders) if !folders.is_empty() => paths_of(folders).collect(),
+        _ => root.and_then(path_of).into_iter().collect(),
+    }
+}
+
+fn paths_of(folders: &[WorkspaceFolder]) -> impl Iterator<Item = PathBuf> {
+    folders.iter().filter_map(|f| path_of(&f.uri))
 }
 
 fn capabilities() -> ServerCapabilities {
@@ -137,6 +152,13 @@ fn capabilities() -> ServerCapabilities {
         execute_command_provider: Some(ExecuteCommandOptions {
             commands: vec![IGNORE.into()],
             ..ExecuteCommandOptions::default()
+        }),
+        workspace: Some(WorkspaceServerCapabilities {
+            workspace_folders: Some(WorkspaceFoldersServerCapabilities {
+                supported: Some(true),
+                change_notifications: Some(OneOf::Left(true)),
+            }),
+            ..WorkspaceServerCapabilities::default()
         }),
         ..ServerCapabilities::default()
     }
@@ -178,6 +200,14 @@ fn below(dir: &Path, pattern: String) -> Option<GlobPattern> {
     Some(GlobPattern::Relative(RelativePattern { base_uri, pattern }))
 }
 
+/// A document open in the editor.
+struct Open {
+    document: TextDocumentItem,
+    /// Its URI as the editor writes it, which may not be a valid one. The
+    /// editor may know the document by no other spelling.
+    spelled: String,
+}
+
 struct Server<'run> {
     ctx: &'run Ctx,
     config_file: Option<&'run Path>,
@@ -185,11 +215,12 @@ struct Server<'run> {
     /// The directories open in the editor.
     folders: Vec<PathBuf>,
     /// Those open in the editor, by URI.
-    open: BTreeMap<String, TextDocumentItem>,
+    open: BTreeMap<String, Open>,
     /// Those to check once no message waits, by URI.
     unchecked: BTreeSet<String>,
-    /// Warnings shown already, such as a rule file that doesn't load.
-    told: HashSet<String>,
+    /// The warnings of each project's last check, such as a rule file that
+    /// doesn't load, which have been shown.
+    told: HashMap<Option<PathBuf>, Vec<String>>,
 }
 
 impl Server<'_> {
@@ -232,7 +263,14 @@ impl Server<'_> {
         let Request { id, method, params } = request;
         match method.as_str() {
             request::CodeActionRequest::METHOD => {
-                respond(id, params, |p: CodeActionParams| Ok(self.actions(&p)))
+                let spelled = spelled(&params);
+                respond(id, params, |p: CodeActionParams| {
+                    let actions = serde_json::to_value(self.actions(&p));
+                    let uri = p.text_document.uri.as_str();
+                    actions
+                        .map(|actions| respelled(actions, uri, &spelled))
+                        .map_err(|e| e.to_string())
+                })
             }
             request::ExecuteCommand::METHOD => {
                 respond(id, params, |p: ExecuteCommandParams| self.execute(p))
@@ -247,33 +285,44 @@ impl Server<'_> {
 
     fn hear(&mut self, notification: Notification) -> Result<()> {
         let Notification { method, params } = notification;
+        let spelled = spelled(&params);
         match method.as_str() {
             note::DidOpenTextDocument::METHOD => {
-                if let Ok(DidOpenTextDocumentParams { text_document }) = read(params) {
-                    let key = text_document.uri.to_string();
-                    self.open.insert(key.clone(), text_document);
+                if let Some(p) = self.understand::<DidOpenTextDocumentParams>(&method, params)? {
+                    let document = p.text_document;
+                    let key = document.uri.to_string();
+                    self.open.insert(key.clone(), Open { document, spelled });
                     self.unchecked.insert(key);
                 }
             }
             note::DidChangeTextDocument::METHOD => {
-                if let Ok(p) = read::<DidChangeTextDocumentParams>(params) {
+                if let Some(p) = self.understand::<DidChangeTextDocumentParams>(&method, params)? {
                     let key = p.text_document.uri.to_string();
                     // Each change is the whole text, so the last is all.
                     if let Some(open) = self.open.get_mut(&key)
                         && let Some(change) = p.content_changes.into_iter().next_back()
                     {
-                        open.text = change.text;
-                        open.version = p.text_document.version;
+                        open.document.text = change.text;
+                        open.document.version = p.text_document.version;
                         self.unchecked.insert(key);
                     }
                 }
             }
             note::DidCloseTextDocument::METHOD => {
-                if let Ok(p) = read::<DidCloseTextDocumentParams>(params) {
-                    let key = p.text_document.uri.to_string();
-                    if self.open.remove(&key).is_some() {
-                        self.publish(p.text_document.uri, Vec::new(), None)?;
-                    }
+                if let Some(p) = self.understand::<DidCloseTextDocumentParams>(&method, params)?
+                    && let Some(open) = self.open.remove(p.text_document.uri.as_str())
+                {
+                    self.publish(&open.spelled, p.text_document.uri, Vec::new(), None)?;
+                }
+            }
+            note::DidChangeWorkspaceFolders::METHOD => {
+                if let Some(p) =
+                    self.understand::<DidChangeWorkspaceFoldersParams>(&method, params)?
+                {
+                    let removed: Vec<PathBuf> = paths_of(&p.event.removed).collect();
+                    self.folders.retain(|folder| !removed.contains(folder));
+                    self.folders.extend(paths_of(&p.event.added));
+                    self.recheck_all();
                 }
             }
             // What was saved can be config, a rule or an ignore list.
@@ -283,6 +332,25 @@ impl Server<'_> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// The `params` of a notification for `method`. Those that can't be read
+    /// are logged, since a notification has no response to say so.
+    fn understand<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<Option<T>> {
+        match read(params) {
+            Ok(params) => Ok(Some(params)),
+            Err(e) => {
+                self.notify::<note::LogMessage>(LogMessageParams {
+                    typ: MessageType::ERROR,
+                    message: format!("{SOURCE}: can't read {method}: {e}"),
+                })?;
+                Ok(None)
+            }
+        }
     }
 
     fn recheck_all(&mut self) {
@@ -296,12 +364,12 @@ impl Server<'_> {
             let Some(open) = self.open.get(&key) else {
                 continue;
             };
-            let (diagnostics, warnings) =
-                shown(check(self.ctx, self.config_file, &self.folders, open));
-            let (uri, version) = (open.uri.clone(), open.version);
-            self.publish(uri, diagnostics, Some(version))?;
-            for warning in warnings {
-                self.tell(warning)?;
+            let document = &open.document;
+            let result = check(self.ctx, self.config_file, &self.folders, document);
+            let (uri, version) = (document.uri.clone(), document.version);
+            self.publish(&open.spelled, uri, diagnostics(&result), Some(version))?;
+            if let Ok(Some((workspace, _))) = result {
+                self.tell(workspace.settings.project, workspace.warnings)?;
             }
         }
         Ok(())
@@ -319,7 +387,8 @@ impl Server<'_> {
         let Some(open) = self.open.get(uri.as_str()).filter(|_| wants_fixes) else {
             return Vec::new();
         };
-        let Ok(Some((workspace, checked))) = check(self.ctx, self.config_file, &self.folders, open)
+        let Ok(Some((workspace, checked))) =
+            check(self.ctx, self.config_file, &self.folders, &open.document)
         else {
             return Vec::new();
         };
@@ -344,23 +413,39 @@ impl Server<'_> {
         Ok(())
     }
 
-    fn publish(&self, uri: Uri, diagnostics: Vec<Diagnostic>, version: Option<i32>) -> Result<()> {
-        self.notify::<note::PublishDiagnostics>(PublishDiagnosticsParams {
+    /// Shows `diagnostics` in the document at `uri`, which the editor writes
+    /// as `spelled`.
+    fn publish(
+        &self,
+        spelled: &str,
+        uri: Uri,
+        diagnostics: Vec<Diagnostic>,
+        version: Option<i32>,
+    ) -> Result<()> {
+        let valid = uri.to_string();
+        let params = serde_json::to_value(PublishDiagnosticsParams {
             uri,
             diagnostics,
             version,
         })
+        .map_err(broken)?;
+        self.send(Message::Notification(Notification {
+            method: note::PublishDiagnostics::METHOD.into(),
+            params: respelled(params, &valid, spelled),
+        }))
     }
 
-    /// Shows a warning, once.
-    fn tell(&mut self, message: String) -> Result<()> {
-        if !self.told.insert(message.clone()) {
-            return Ok(());
+    /// Shows those of `project`'s `warnings` that its last check didn't have.
+    fn tell(&mut self, project: Option<PathBuf>, warnings: Vec<String>) -> Result<()> {
+        let told = self.told.get(&project).map_or(&[][..], Vec::as_slice);
+        for warning in warnings.iter().filter(|w| !told.contains(w)) {
+            self.notify::<note::ShowMessage>(ShowMessageParams {
+                typ: MessageType::WARNING,
+                message: format!("{SOURCE}: {warning}"),
+            })?;
         }
-        self.notify::<note::ShowMessage>(ShowMessageParams {
-            typ: MessageType::WARNING,
-            message: format!("{SOURCE}: {message}"),
-        })
+        self.told.insert(project, warnings);
+        Ok(())
     }
 
     fn notify<N: note::Notification>(&self, params: N::Params) -> Result<()> {
@@ -375,8 +460,83 @@ impl Server<'_> {
     }
 }
 
+/// Reads a message's `params`. Some editors leave characters such as `[` in
+/// a URI, which isn't valid, so they're encoded first.
 fn read<T: DeserializeOwned>(params: serde_json::Value) -> serde_json::Result<T> {
-    serde_json::from_value(params)
+    serde_json::from_value(with_valid_uris(params))
+}
+
+/// The members of a message that hold a URI.
+const URI_KEYS: &[&str] = &["uri", "rootUri"];
+
+fn with_valid_uris(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+
+    match value {
+        Value::Object(members) => members
+            .into_iter()
+            .map(|(key, value)| {
+                let value = match value {
+                    Value::String(uri) if URI_KEYS.contains(&key.as_str()) => {
+                        Value::String(valid_uri(uri))
+                    }
+                    value => with_valid_uris(value),
+                };
+                (key, value)
+            })
+            .collect(),
+        Value::Array(items) => items.into_iter().map(with_valid_uris).collect(),
+        value => value,
+    }
+}
+
+/// `uri` with what can't be in one percent-encoded, if it isn't valid.
+fn valid_uri(uri: String) -> String {
+    if uri.parse::<Uri>().is_ok() {
+        return uri;
+    }
+    uri.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-._~%:/?#@!$&'()*+,;=".contains(c) {
+                c.to_string()
+            } else {
+                fsutil::encode_path(c.encode_utf8(&mut [0; 4]), /*keep_colon=*/ true)
+            }
+        })
+        .collect()
+}
+
+/// The URI of the document that `params` are about, as the editor wrote it.
+fn spelled(params: &serde_json::Value) -> String {
+    params["textDocument"]["uri"]
+        .as_str()
+        .unwrap_or_default()
+        .into()
+}
+
+/// `value` with the URI `valid` as the editor spells it, both where it's
+/// a `uri` and where it's the key of an edit's `changes`.
+fn respelled(value: serde_json::Value, valid: &str, spelled: &str) -> serde_json::Value {
+    use serde_json::Value;
+
+    if valid == spelled {
+        return value;
+    }
+    match value {
+        Value::Object(members) => members
+            .into_iter()
+            .map(|(key, value)| match value {
+                Value::String(uri) if key == "uri" && uri == valid => (key, spelled.into()),
+                value if key == valid => (spelled.into(), value),
+                value => (key, respelled(value, valid, spelled)),
+            })
+            .collect(),
+        Value::Array(items) => items
+            .into_iter()
+            .map(|item| respelled(item, valid, spelled))
+            .collect(),
+        value => value,
+    }
 }
 
 /// The response to request `id`: what `answer` makes of its `params`.
@@ -435,17 +595,16 @@ fn check(
     Ok(Some((workspace, checked)))
 }
 
-/// The diagnostics and the warnings that `result`, from [`check`], shows.
-fn shown(result: Result<Option<(Workspace, Checked)>>) -> (Vec<Diagnostic>, Vec<String>) {
+/// The diagnostics that `result`, from [`check`], shows.
+fn diagnostics(result: &Result<Option<(Workspace, Checked)>>) -> Vec<Diagnostic> {
     match result {
         Ok(Some((workspace, checked))) => {
             let report = report::build(&workspace.rules, slice::from_ref(&checked.document));
             let issues = report.issues.iter().map(diagnostic);
-            let diagnostics = caveats(&checked).into_iter().chain(issues).collect();
-            (diagnostics, workspace.warnings)
+            caveats(checked).into_iter().chain(issues).collect()
         }
-        Ok(None) => (Vec::new(), Vec::new()),
-        Err(e) => (vec![failure(&e)], Vec::new()),
+        Ok(None) => Vec::new(),
+        Err(e) => vec![failure(e)],
     }
 }
 
@@ -1065,6 +1224,128 @@ mod tests {
                     .message
                     .contains("other")
             );
+        });
+    }
+
+    #[test]
+    fn a_uri_that_isnt_valid_is_read_and_sent_back_as_written() {
+        Editor::with("schema = 1\n", |editor, root| {
+            let valid = uri(root, "pages/[slug]|{a}.md");
+            let raw = ["[", "]", "|", "{", "}"].iter().fold(valid, |uri, c| {
+                uri.replace(&fsutil::encode_path(c, false), c)
+            });
+            let document = json!({"uri": raw});
+            editor.open(&raw, "markdown", "We utilize it.\n");
+            let shown = editor.hear("textDocument/publishDiagnostics");
+            assert_eq!(shown["uri"], raw);
+            assert_eq!(shown["diagnostics"].as_array().unwrap().len(), 1);
+
+            let cursor = json!({"line": 0, "character": 4});
+            let response = editor.request(
+                "textDocument/codeAction",
+                json!({
+                    "textDocument": document,
+                    "range": {"start": cursor, "end": cursor},
+                    "context": {"diagnostics": []},
+                }),
+            );
+            let actions = response.response_result.unwrap();
+            assert_eq!(actions[0]["edit"]["changes"][&raw][0]["newText"], "use");
+            editor.request("workspace/executeCommand", actions[1]["command"].clone());
+            assert!(editor.diagnostics().is_empty());
+            let written = fs::read_to_string(root.join(".proserunner/ignores.toml")).unwrap();
+            assert!(written.contains("pages/[slug]|{a}.md"), "{written}");
+
+            editor.notify("textDocument/didClose", json!({"textDocument": document}));
+            let shown = editor.hear("textDocument/publishDiagnostics");
+            assert_eq!(shown["uri"], raw);
+        });
+    }
+
+    #[test]
+    fn a_notification_it_cant_read_is_logged() {
+        Editor::with("schema = 1\n", |editor, _| {
+            editor.notify("textDocument/didOpen", json!({}));
+            let logged = editor.hear("window/logMessage");
+            let message = logged["message"].as_str().unwrap();
+            assert!(message.contains("textDocument/didOpen"), "{message}");
+        });
+    }
+
+    #[test]
+    fn folders_can_come_as_a_root_or_later() {
+        let bare = |root: &Path| {
+            fs::remove_dir_all(root.join(ctx::PROJECT_DIR)).unwrap();
+            fs::write(root.join(walk::IGNORE_FILE), "drafts/\n").unwrap();
+        };
+        let start = |root: &Path| {
+            bare(root);
+            json!({"capabilities": {}, "rootUri": uri(root, "")})
+        };
+        Editor::started_in("drafts", start, "schema = 1\n", |editor, root| {
+            editor.open(&uri(root, "drafts/a.md"), "markdown", "We utilize it.\n");
+            assert!(editor.diagnostics().is_empty());
+        });
+
+        let start = |root: &Path| {
+            bare(root);
+            json!({"capabilities": {}})
+        };
+        Editor::started_in("drafts", start, "schema = 1\n", |editor, root| {
+            editor.open(&uri(root, "drafts/a.md"), "markdown", "We utilize it.\n");
+            assert_eq!(editor.diagnostics().len(), 1);
+            let folder = json!([{"uri": uri(root, ""), "name": "a folder"}]);
+            let changed = |added: &Value, removed: &Value| {
+                let event = json!({"added": added, "removed": removed});
+                editor.notify(
+                    "workspace/didChangeWorkspaceFolders",
+                    json!({"event": event}),
+                );
+                editor.diagnostics().len()
+            };
+            assert_eq!(changed(&folder, &json!([])), 0);
+            assert_eq!(changed(&json!([]), &folder), 1);
+        });
+    }
+
+    #[test]
+    fn a_warning_that_comes_back_is_shown_again() {
+        let config = "schema = 1\nrules = [\"default\", { path = \".proserunner/rules\", prefix = \"mine\" }]\n";
+        Editor::with(config, |editor, root| {
+            let rules = root.join(".proserunner/rules");
+            fs::create_dir_all(&rules).unwrap();
+            let write = |rule: &str| fs::write(rules.join("x.toml"), rule).unwrap();
+            // The warnings in what comes until the response to a request.
+            let warnings = |editor: &mut Editor| {
+                editor.notify("workspace/didChangeWatchedFiles", json!({"changes": []}));
+                editor.diagnostics();
+                editor.next += 1;
+                let id = RequestId::from(editor.next);
+                let request = Request::new(id, "none".into(), Value::Null);
+                editor.connection.sender.send(request.into()).unwrap();
+                iter::from_fn(|| match editor.receive() {
+                    Message::Response(_) => None,
+                    message => Some(message),
+                })
+                .filter(
+                    |m| matches!(m, Message::Notification(n) if n.method == "window/showMessage"),
+                )
+                .count()
+            };
+            let (good, bad) = (
+                "schema = 1\nmessage = \"No.\"\nwords = [\"foo\"]\n",
+                "schema = 1\nwords = 1\n",
+            );
+            write(good);
+            editor.open(&uri(root, "a.md"), "markdown", "Ok.\n");
+            editor.diagnostics();
+            write(bad);
+            assert_eq!(warnings(editor), 1);
+            assert_eq!(warnings(editor), 0);
+            write(good);
+            assert_eq!(warnings(editor), 0);
+            write(bad);
+            assert_eq!(warnings(editor), 1);
         });
     }
 }

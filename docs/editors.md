@@ -18,6 +18,9 @@ Your editor starts it and shows each issue where it is.
 
 Hints show as information, since most editors barely show a hint.
 
+The language server doesn't support Windows yet: it can't match a file to
+its project there, so the project's settings don't apply.
+
 ## Neovim
 
 With Neovim 0.11 or later:
