@@ -13,11 +13,10 @@
 //! space.
 
 use std::mem;
-use std::ops::Range;
 
 use typst_syntax::{LinkedNode, SyntaxKind as K, ast, parse};
 
-use super::block;
+use super::block::{self, EndedLink};
 use super::control::{self, Directive};
 use super::decoded::{self, Escapes};
 use super::view::ViewBuilder;
@@ -94,9 +93,8 @@ struct Scanner<'src, 'a> {
     footnotes: Vec<LinkedNode<'a>>,
     /// The alt text of images in it, each a paragraph after it.
     alts: Vec<Block>,
-    /// Links that ended since the last block did: the first block that can
-    /// have text of each, and its source span.
-    ended_links: Vec<(usize, Range<usize>)>,
+    /// Links that ended since the last block did.
+    ended_links: Vec<EndedLink>,
     blocks: Vec<Block>,
     directives: Vec<Directive>,
 }
@@ -215,7 +213,10 @@ impl<'a> Scanner<'_, 'a> {
                     if let Some(view) = self.current.as_mut() {
                         view.close_link();
                     }
-                    self.ended_links.push((first, node.range()));
+                    self.ended_links.push(EndedLink {
+                        first_block: first,
+                        span: node.range(),
+                    });
                 }
             }
             Call::Block(block, heading) => {
@@ -344,9 +345,7 @@ impl<'a> Scanner<'_, 'a> {
         if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
             self.blocks.push(block);
         }
-        for (first, link) in mem::take(&mut self.ended_links) {
-            block::drop_split_link(&mut self.blocks[first..], &link);
-        }
+        block::drop_split_links(&mut self.blocks, mem::take(&mut self.ended_links));
         self.blocks.append(&mut self.alts);
         for note in mem::take(&mut self.footnotes) {
             self.flow(&note, Scope::Paragraph, None);

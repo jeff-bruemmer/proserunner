@@ -3,7 +3,7 @@
 
 use super::{Check, Description, Found, Spec};
 use crate::prose;
-use crate::scan::{Block, is_line_marker};
+use crate::scan::Block;
 
 pub(super) const SPEC: Spec = Spec {
     key: "repeat",
@@ -25,7 +25,7 @@ pub(super) fn describe() -> Description {
 
 /// A word followed by the same word, ignoring case. The words must be
 /// separated only by whitespace in the source, or by markers that show
-/// nothing: see [`is_unseen`].
+/// nothing: see [`Block::reads_on`].
 pub(super) fn block(block: &Block, source: &str, out: &mut Vec<Found>) {
     let mut words = prose::words(&block.text);
     let Some(mut a) = words.next() else {
@@ -36,11 +36,7 @@ pub(super) fn block(block: &Block, source: &str, out: &mut Vec<Found>) {
         let found = gap.chars().all(char::is_whitespace)
             && !gap.is_empty()
             && same_word(&block.text[a.clone()], &block.text[b.clone()])
-            && is_unseen(
-                source
-                    .get(block.source_offset(a.end - 1) + 1..block.source_offset(b.start))
-                    .unwrap_or(""),
-            );
+            && block.reads_on(source, a.end - 1, b.start);
         if found {
             out.push(Found {
                 range: a.start..b.end,
@@ -49,21 +45,6 @@ pub(super) fn block(block: &Block, source: &str, out: &mut Vec<Found>) {
         }
         a = b;
     }
-}
-
-/// Whether `gap`, the source between two words, is whitespace, emphasis
-/// and quote markers, and the markers that start a line of a comment, such
-/// as `//` and `;;`.
-fn is_unseen(gap: &str) -> bool {
-    gap.split('\n').enumerate().all(|(i, line)| {
-        let line = if i == 0 {
-            line
-        } else {
-            line.trim_start().trim_start_matches(is_line_marker)
-        };
-        line.chars()
-            .all(|c| c.is_whitespace() || matches!(c, '*' | '_' | '~' | '>'))
-    })
 }
 
 /// Whether two words are the same, ignoring case. Stops at the first

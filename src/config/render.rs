@@ -98,15 +98,10 @@ impl Config {
             &comments.value.to_string(),
             &comments.origin,
         );
-        let keys: Vec<String> = front_matter
-            .value
-            .iter()
-            .map(|k| settings::quote(k))
-            .collect();
         line(
             &mut out,
             "front-matter",
-            &format!("[{}]", keys.join(", ")),
+            &format!("[{}]", settings::quote_list(&front_matter.value)),
             &front_matter.origin,
         );
         line(

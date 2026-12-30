@@ -14,9 +14,7 @@
 
 use std::mem;
 
-use markdown::mdast::{
-    AttributeContent, AttributeValue, Image, ImageReference, Node, ReferenceKind,
-};
+use markdown::mdast::{AttributeContent, AttributeValue, Image, ImageReference, Node};
 use markdown::message::Message;
 use markdown::{Constructs, MdxSignal, ParseOptions, to_mdast};
 
@@ -204,17 +202,10 @@ impl Scanner<'_> {
                 Node::Text(text) => self.text(view, &text.value, start, end),
                 Node::Emphasis(_) | Node::Strong(_) | Node::Delete(_) => self.inlines(view, child),
                 Node::Link(_) | Node::LinkReference(_) => self.link(view, child),
-                Node::Image(Image { alt, .. }) => {
+                Node::Image(Image { alt, .. })
+                | Node::ImageReference(ImageReference { alt, .. }) => {
                     view.placeholder(start);
-                    self.alt(alt, None, start, end);
-                }
-                Node::ImageReference(ImageReference {
-                    alt,
-                    reference_kind,
-                    ..
-                }) => {
-                    view.placeholder(start);
-                    self.alt(alt, Some(*reference_kind), start, end);
+                    self.alt(alt, start, end);
                 }
                 Node::Break(_) => view.space(start),
                 Node::MdxJsxTextElement(element) => match element.name.as_deref() {
@@ -255,20 +246,15 @@ impl Scanner<'_> {
         view.close_link();
     }
 
-    /// The alt text of a Markdown image at `start..end`, with the kind of
-    /// reference it is, if it's one. The parser's `value` for it has lost
-    /// its markup, so the Markdown scanner reads the image again. When it
-    /// can't, as when a block quote's `>` is between the lines of one,
-    /// `value` is the text.
-    fn alt(&mut self, value: &str, reference: Option<ReferenceKind>, start: usize, end: usize) {
+    /// The alt text of a Markdown image at `start..end`. The parser's
+    /// `value` for it has lost its markup, so the Markdown scanner reads
+    /// the image again. When it can't, as when a block quote's `>` is
+    /// between the lines of one, `value` is the text.
+    fn alt(&mut self, value: &str, start: usize, end: usize) {
         let image = self.source.get(start..end).unwrap_or("");
         // `![alt][]` is `![alt]`.
         let image = image.strip_suffix("[]").unwrap_or(image);
-        let definition = reference
-            .and_then(|kind| label(image, kind))
-            .map_or(String::new(), |label| format!("\n\n{label}: #"));
-        let defined = format!("{image}{definition}");
-        if let Some(mut scanned) = commonmark::alt(&defined, image.len(), self.options) {
+        if let Some(mut scanned) = commonmark::alt(image, self.options) {
             scanned.shift(start);
             self.alts.extend(scanned.blocks);
             return;
@@ -317,16 +303,6 @@ impl Scanner<'_> {
             self.directives.push(d);
         }
     }
-}
-
-/// The label that `image`, a reference of `kind`, ends with, in its
-/// brackets. The parser's own has lost its markup or some of its spaces.
-fn label(image: &str, kind: ReferenceKind) -> Option<&str> {
-    let start = match kind {
-        ReferenceKind::Full => image.rfind('[')?,
-        ReferenceKind::Collapsed | ReferenceKind::Shortcut => "!".len(),
-    };
-    image.get(start..)
 }
 
 /// Whether a JSX name is an image: HTML's, or the component that Next.js

@@ -22,7 +22,7 @@ use std::ops::Range;
 use html5gum::emitters::callback::{CallbackEmitter, CallbackEvent};
 use html5gum::{Span, Tokenizer};
 
-use super::block;
+use super::block::{self, EndedLink};
 use super::control::{self, Directive};
 use super::piece::Piece;
 use super::view::ViewBuilder;
@@ -277,9 +277,8 @@ struct Scanner<'src> {
     /// The alt text of images in it, each a paragraph after it.
     alts: Vec<Block>,
     blocks: Vec<Block>,
-    /// Links that ended since the last block did: the first block that can
-    /// have text of each, and its source span.
-    ended_links: Vec<(usize, Range<usize>)>,
+    /// Links that ended since the last block did.
+    ended_links: Vec<EndedLink>,
     directives: Vec<Directive>,
 }
 
@@ -493,7 +492,10 @@ impl Scanner<'_> {
         if let Some(view) = self.current.as_mut() {
             view.close_link();
         }
-        self.ended_links.push((link.block, link.at..at));
+        self.ended_links.push(EndedLink {
+            first_block: link.block,
+            span: link.at..at,
+        });
     }
 
     /// The alt text of the `name` element with `attributes`, if it's an
@@ -564,9 +566,7 @@ impl Scanner<'_> {
         }
         // An image's alt text is text of the link that the image is in.
         self.blocks.append(&mut self.alts);
-        for (first, span) in mem::take(&mut self.ended_links) {
-            block::drop_split_link(&mut self.blocks[first..], &span);
-        }
+        block::drop_split_links(&mut self.blocks, mem::take(&mut self.ended_links));
     }
 }
 

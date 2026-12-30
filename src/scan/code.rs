@@ -25,8 +25,8 @@ use tree_sitter::{Node, Parser, Query, QueryCursor, StreamingIterator as _};
 use super::control::{self, Directive};
 use super::decoded::{enclosed, whitespace};
 use super::offset_map::OffsetMap;
-use super::piece::Piece;
-use super::{Options, PLACEHOLDER, Scanned, html, markdown};
+use super::piece::{Piece, Text};
+use super::{Options, PLACEHOLDER, Scanned, html, markdown, text};
 
 /// A programming language whose comments are checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -255,7 +255,7 @@ impl Language {
 
 /// Whether `c` is in what starts a line comment, `///` and `//!` included,
 /// in any language.
-pub(crate) fn is_line_marker(c: char) -> bool {
+pub(super) fn is_line_marker(c: char) -> bool {
     c == '!' || Language::all().any(|l| l.grammar().line.contains(c))
 }
 
@@ -362,12 +362,7 @@ impl<'src> Piece<'src> {
 
     /// The `` ``` `` or `~~~` that starts a code block here, if one does.
     fn fence(self) -> Option<&'src str> {
-        let text = self.text.trim_start();
-        let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-        let info = text.trim_start_matches(mark);
-        let fence = &text[..text.len() - info.len()];
-        // Inline code can start a line with three backticks too.
-        (fence.len() >= 3 && !(mark == '`' && info.contains(mark))).then_some(fence)
+        text::fence(self.text)
     }
 
     /// Whether it ends the code block that `fence` started.
@@ -736,26 +731,8 @@ fn reference(text: &str) -> usize {
     if is_symbol || is_alone { len } else { 0 }
 }
 
-/// Markdown put together from a comment, and where each byte of it is in
-/// the source.
-#[derive(Default)]
-struct Text {
-    text: String,
-    map: OffsetMap,
-}
-
+/// Markdown put together from a comment.
 impl Text {
-    fn push(&mut self, line: Piece<'_>) {
-        self.text.push_str(line.text);
-        self.map.extend(line.at, line.text.len());
-    }
-
-    /// Adds `text`, which stands for what's at `at`.
-    fn insert(&mut self, text: &str, at: usize) {
-        self.text.push_str(text);
-        self.map.repeat(at, text.len());
-    }
-
     /// Adds `line` and the line break after it.
     fn push_line(&mut self, line: Piece<'_>) {
         self.push(line);
@@ -799,9 +776,14 @@ impl<'src> Comment<'src> {
         Some(line.skip(field.end()).unindented())
     }
 
-    /// Whether `line` starts an example in a docstring.
-    fn starts_doctest(&self, line: Piece<'src>) -> bool {
-        self.dialect == Some(Dialect::Doctest) && line.is_doctest()
+    /// The code without a fence of its own that `line`, line `i`, starts,
+    /// and what of the line is in it.
+    fn opens(&self, line: Piece<'src>, i: usize) -> Option<(Code<'src>, Piece<'src>)> {
+        if self.dialect == Some(Dialect::Doctest) && line.is_doctest() {
+            return Some((Code::Doctest, line));
+        }
+        let (name, rest) = self.tag(line)?;
+        self.is_code_after(name, i).then_some((Code::Example, rest))
     }
 
     /// Whether `line` ends `code`.
@@ -865,11 +847,12 @@ impl<'src> Comment<'src> {
                     continue;
                 }
                 out.insert(FENCE, line.at);
-            } else if self.starts_doctest(line) {
+            }
+            if let Some((opened, first)) = self.opens(line, i) {
                 out.insert("\n", line.at);
                 out.insert(FENCE, line.at);
-                out.push_line(line);
-                code = Some(Code::Doctest);
+                out.push_line(first);
+                code = Some(opened);
                 continue;
             }
 
@@ -881,12 +864,6 @@ impl<'src> Comment<'src> {
             }
             if let Some((name, rest)) = self.tag(line) {
                 out.insert("\n", line.at);
-                if self.is_code_after(name, i) {
-                    out.insert(FENCE, line.at);
-                    code = Some(Code::Example);
-                    out.push_line(rest);
-                    continue;
-                }
                 let arguments = source
                     .get(rest.at..self.end())
                     .map_or(0, |text| tag_arguments(name, text));
@@ -896,10 +873,8 @@ impl<'src> Comment<'src> {
                 out.insert("\n", line.at);
                 line = rest;
             }
-            if let Some(fence) = line.fence() {
-                code = Some(Code::Fence(fence));
-                out.push(line);
-            } else if indented {
+            code = line.fence().map(Code::Fence);
+            if code.is_some() || indented {
                 out.push(line);
             } else {
                 // Without its tags, HTML's indentation would make code.

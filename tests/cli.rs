@@ -12,6 +12,7 @@ use std::process::Stdio;
 
 use common::{CLEAN, DIRTY, Env, Run, files, run};
 use lsp_server::{Message, Notification, Request};
+use proserunner::fsutil::file_uri;
 use proserunner::scan::Format;
 use serde_json::{Value, json};
 
@@ -1820,7 +1821,7 @@ fn show_suppressed_says_what_hid_each_issue() {
 fn lsp_checks_the_last_of_many_changes() {
     const CHANGES: i64 = 20;
     let env = Env::new();
-    let uri = format!("file://{}/a.md", env.root().display());
+    let uri = file_uri(&env.root().join("a.md"));
     let request = |id: i32, method: &str, params: Value| {
         Message::from(Request::new(id.into(), method.into(), params))
     };

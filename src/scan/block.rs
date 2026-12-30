@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use serde::Deserialize;
 
+use super::code::is_line_marker;
 use super::offset_map::OffsetMap;
 use super::{Directive, Format};
 
@@ -99,6 +100,27 @@ impl Block {
     pub fn source_offset(&self, i: usize) -> usize {
         self.map.get(i).unwrap_or(0)
     }
+
+    /// Whether nothing shows in `source` between view bytes `before` and
+    /// `after`: only whitespace, emphasis and quote markers, and what
+    /// starts a line of a comment, such as `//` and `;;`.
+    pub(crate) fn reads_on(&self, source: &str, before: usize, after: usize) -> bool {
+        let gap = self.source_offset(before) + 1..self.source_offset(after);
+        source
+            .get(gap)
+            .unwrap_or("")
+            .split('\n')
+            .enumerate()
+            .all(|(i, line)| {
+                let line = if i == 0 {
+                    line
+                } else {
+                    line.trim_start().trim_start_matches(is_line_marker)
+                };
+                line.chars()
+                    .all(|c| c.is_whitespace() || matches!(c, '*' | '_' | '~' | '>'))
+            })
+    }
 }
 
 /// Takes the link at source `span` out of `blocks` when more than one of
@@ -116,6 +138,23 @@ pub(super) fn drop_split_link(blocks: &mut [Block], span: &Range<usize>) {
         block
             .links
             .retain(|shown| !map.get(shown.start).is_some_and(|at| span.contains(&at)));
+    }
+}
+
+/// A link that ended in a block still being read.
+#[derive(Debug)]
+pub(super) struct EndedLink {
+    /// The index of the first block that can have text of it.
+    pub first_block: usize,
+    /// Its bytes in the source.
+    pub span: Range<usize>,
+}
+
+/// Takes the split links among `ended` out of `blocks`. Whether a link is
+/// split isn't known until the block it ended in is one of `blocks`.
+pub(super) fn drop_split_links(blocks: &mut [Block], ended: Vec<EndedLink>) {
+    for link in ended {
+        drop_split_link(&mut blocks[link.first_block..], &link.span);
     }
 }
 

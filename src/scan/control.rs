@@ -18,8 +18,7 @@
 use std::iter;
 use std::ops::Range;
 
-use super::offset_map::OffsetMap;
-use super::piece::Piece;
+use super::piece::{Piece, Text};
 use crate::typo;
 
 /// Every directive starts with this.
@@ -101,12 +100,11 @@ pub(super) fn parse(text: &str, end: usize, offset: impl Fn(usize) -> usize) -> 
 /// source text. A comment may span pieces, as the lines of an HTML block
 /// do.
 pub(super) fn html(pieces: &[Piece<'_>], out: &mut Vec<Directive>) {
-    let mut text = String::new();
-    let mut map = OffsetMap::default();
-    for piece in pieces {
-        map.extend(piece.at, piece.text.len());
-        text.push_str(piece.text);
+    let mut joined = Text::default();
+    for &piece in pieces {
+        joined.push(piece);
     }
+    let Text { text, map } = joined;
     let source = |i: usize| map.get(i).unwrap_or(0);
 
     let mut from = 0;

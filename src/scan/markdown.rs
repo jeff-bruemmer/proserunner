@@ -11,7 +11,7 @@ use std::mem;
 use std::ops::Range;
 
 use pulldown_cmark::{
-    Event, LinkType, MetadataBlockKind, Options as ParserOptions, Parser, Tag, TagEnd,
+    BrokenLink, Event, LinkType, MetadataBlockKind, Options as ParserOptions, Parser, Tag, TagEnd,
 };
 
 use super::control::{self, Directive};
@@ -130,14 +130,18 @@ pub(super) fn fragment(source: &str, options: Options<'_>) -> Scanned {
     read(source, options, events).unwrap_or_default()
 }
 
-/// The alt text of the image that the first `len` bytes of `source` are, or
-/// `None` when they aren't one. What follows can define its reference.
-pub(super) fn alt(source: &str, len: usize, options: Options<'_>) -> Option<Scanned> {
-    let inline = Parser::new_ext(source, extensions())
-        .into_offset_iter()
-        .nth(1)?;
-    matches!(inline, (Event::Start(Tag::Image { .. }), range) if range == (0..len))
-        .then(|| fragment(source, options))
+/// The alt text of the image that `source` is, or `None` when it isn't
+/// one. A reference needs no definition.
+pub(super) fn alt(source: &str, options: Options<'_>) -> Option<Scanned> {
+    let whole = 0..source.len();
+    // Only the image itself: brackets in its alt text are text.
+    let define = |link: BrokenLink<'_>| (link.span == whole).then(|| ("#".into(), "".into()));
+    let events = || {
+        Parser::new_with_broken_link_callback(source, extensions(), Some(define)).into_offset_iter()
+    };
+    let inline = events().nth(1)?;
+    matches!(inline, (Event::Start(Tag::Image { .. }), range) if range == whole)
+        .then(|| read(source, options, events()))?
 }
 
 /// The blocks and directives of `events`, or `None` at a metadata block,
