@@ -84,6 +84,11 @@ pub(super) fn splits_prose(name: &str) -> bool {
     matches!(role(name), Role::Block(_) | Role::Heading(_))
 }
 
+/// Whether an element is a link. An `<a>` with no `href` is an anchor.
+pub(super) fn is_link(name: &str, has_href: bool) -> bool {
+    name == "a" && has_href
+}
+
 /// Skipped elements that a start tag inside can't reach out of: `<li>` in
 /// an `<svg>` doesn't end the `<li>` around it.
 fn is_boundary(name: &str) -> bool {
@@ -401,7 +406,7 @@ impl Scanner<'_> {
         if skips {
             self.skip += 1;
         }
-        let link = (name == "a" && attributes.href).then_some(LinkStart {
+        let link = is_link(name, attributes.href).then_some(LinkStart {
             at,
             block: self.blocks.len(),
         });

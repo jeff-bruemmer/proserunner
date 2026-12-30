@@ -55,12 +55,21 @@ pub enum Language {
 enum Dialect {
     /// Nothing.
     Markdown,
-    /// What Javadoc and JSDoc have: HTML, inline tags such as `{@code …}`,
-    /// and code after `@example`.
-    Tagged,
+    /// HTML, inline tags such as `{@code …}`, and code after `@example`.
+    Javadoc,
+    /// What Javadoc has, except that a capitalized element, such as
+    /// `<Dialog>`, is a component and not HTML.
+    Jsdoc,
     /// What Python's docstrings have: fields such as `:param name:`, and
     /// examples, which start with `>>>`.
     Doctest,
+}
+
+impl Dialect {
+    /// Whether it has tags, such as `@returns`, and HTML.
+    fn is_tagged(self) -> bool {
+        matches!(self, Dialect::Javadoc | Dialect::Jsdoc)
+    }
 }
 
 /// What reading a language's comments takes.
@@ -128,7 +137,7 @@ static JAVA: Grammar = Grammar {
     language: || tree_sitter_java::LANGUAGE.into(),
     line: "//",
     doc: C_DOC,
-    dialect: Dialect::Tagged,
+    dialect: Dialect::Javadoc,
     query: LINE_AND_BLOCK,
     compiled: OnceLock::new(),
 };
@@ -139,7 +148,7 @@ static JAVASCRIPT: Grammar = Grammar {
     language: || tree_sitter_javascript::LANGUAGE.into(),
     line: "//",
     doc: C_DOC,
-    dialect: Dialect::Tagged,
+    dialect: Dialect::Jsdoc,
     query: COMMENT,
     compiled: OnceLock::new(),
 };
@@ -177,7 +186,7 @@ static TSX: Grammar = Grammar {
     language: || tree_sitter_typescript::LANGUAGE_TSX.into(),
     line: "//",
     doc: C_DOC,
-    dialect: Dialect::Tagged,
+    dialect: Dialect::Jsdoc,
     query: COMMENT,
     compiled: OnceLock::new(),
 };
@@ -188,7 +197,7 @@ static TYPESCRIPT: Grammar = Grammar {
     language: || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
     line: "//",
     doc: C_DOC,
-    dialect: Dialect::Tagged,
+    dialect: Dialect::Jsdoc,
     query: COMMENT,
     compiled: OnceLock::new(),
 };
@@ -765,7 +774,7 @@ impl<'src> Comment<'src> {
     /// The documentation tag that `line` starts with, and the line after
     /// it. In any other comment, an `@` is prose.
     fn tag(&self, line: Piece<'src>) -> Option<(&'src str, Piece<'src>)> {
-        if self.dialect != Some(Dialect::Tagged) {
+        if !self.dialect.is_some_and(Dialect::is_tagged) {
             return None;
         }
         let name = TAG.as_ref()?.captures(line.text)?.get(1)?;
@@ -882,7 +891,7 @@ impl<'src> Comment<'src> {
                 out.push(line);
             } else {
                 // Without its tags, HTML's indentation would make code.
-                if self.dialect == Some(Dialect::Tagged) && out.after_blank_line() {
+                if self.dialect.is_some_and(Dialect::is_tagged) && out.after_blank_line() {
                     line = line.unindented();
                 }
                 done = done.max(self.prose(source, line, &mut out));
@@ -912,16 +921,20 @@ impl<'src> Comment<'src> {
     /// are placeholders. Returns where in the source the last of those ends,
     /// which can be lines on.
     fn prose(&self, source: &str, mut line: Piece<'_>, out: &mut Text) -> usize {
-        let pattern = match self.dialect {
-            Some(Dialect::Tagged) => MARKUP.as_ref(),
-            _ => None,
+        let Some(dialect) = self.dialect.filter(|d| d.is_tagged()) else {
+            out.push(line);
+            return line.at;
         };
-        while let Some(found) = pattern.and_then(|re| re.captures(line.text)) {
+        while let Some(found) = MARKUP.as_ref().and_then(|re| re.captures(line.text)) {
             let Some(all) = found.get(0) else { break };
             let start = all.start();
             let at = line.at + start;
             let rest = source.get(at..self.end()).unwrap_or("");
-            let (markup, len) = markup(&found, &line.text[start..], rest);
+            let (markup, len) = if is_component(&found, dialect, &source[..at]) {
+                (Markup::Hidden, all.len())
+            } else {
+                markup(&found, &line.text[start..], rest)
+            };
             if markup == Markup::Written {
                 out.push(line.until(start + len));
                 line = line.skip(start + len);
@@ -950,10 +963,23 @@ impl<'src> Comment<'src> {
 enum Markup {
     /// As it's written.
     Written,
-    /// As something hidden: code, or a reference.
+    /// As something hidden: code, a reference, or a component's tag.
     Hidden,
     /// As the end of a paragraph.
     Break,
+}
+
+/// Whether what `found` matched, after `before`, is a component's tag or a
+/// type parameter, and not HTML: `<Dialog>`, or the `<P>` in `List<P>`.
+/// HTML in Javadoc can be in uppercase, so there only what's before a name
+/// tells.
+fn is_component(found: &Captures<'_>, dialect: Dialect, before: &str) -> bool {
+    let is_capitalized = found
+        .name("element")
+        .is_some_and(|name| name.as_str().starts_with(|c: char| c.is_ascii_uppercase()));
+    let is_parameter = found.name("end").is_none()
+        && before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
+    is_capitalized && (dialect == Dialect::Jsdoc || is_parameter)
 }
 
 /// How what `found` matched reads, and its length. `line` and `rest` both
@@ -1179,6 +1205,29 @@ mod tests {
             prose(Language::Java, "// A {@code b} c\n"),
             ["A {@code b} c"]
         );
+    }
+
+    #[test]
+    fn components_and_types_are_not_html() {
+        for language in [Language::Javascript, Language::Tsx, Language::Typescript] {
+            for (src, text) in [
+                ("Due to <Dialog> the fact.", "Due to # the fact."),
+                ("Due to\n * <Dialog> the fact.", "Due to # the fact."),
+                ("The <Form id=\"a\">big</Form> one.", "The #big# one."),
+                (
+                    "Wraps a Component<P> in order.",
+                    "Wraps a Component# in order.",
+                ),
+                ("Shows <Code>it</Code> here.", "Shows #it# here."),
+            ] {
+                let src = format!("/**\n * {src}\n */\n");
+                assert_eq!(prose(language, &src), [text], "{language:?}: {src}");
+            }
+            assert_eq!(prose(language, "/** One<p>Two</p> */\n"), ["One", "Two"]);
+        }
+        // Javadoc's HTML can be in uppercase, but not after an identifier.
+        let src = "/**\n * A List<P> of it.\n * <P>Two</P>\n * <PRE>utilize</PRE>\n */\n";
+        assert_eq!(prose(Language::Java, src), ["A List# of it.", "Two"]);
     }
 
     #[test]

@@ -213,7 +213,6 @@ impl Scanner<'_> {
     /// next `:key`.
     fn alt(&mut self, keyword: &SyntaxNode, origin: Origin) {
         const NAME: &str = "ATTR_HTML";
-        const KEY: &str = " :alt ";
         let Some((_, value)) =
             key_and_value(keyword).filter(|(key, _)| key.text().eq_ignore_ascii_case(NAME))
         else {
@@ -223,13 +222,11 @@ impl Scanner<'_> {
         let Some(line) = self.source.get(start..end) else {
             return;
         };
-        let Some(at) = line.find(KEY).map(|i| i + KEY.len()) else {
+        let Some((at, text)) = alt_value(line) else {
             return;
         };
-        let text = &line[at..];
-        let len = text.find(" :").unwrap_or(text.len());
         let mut view = ViewBuilder::new(Scope::Paragraph, None);
-        view.push_source(&text[..len], start + at);
+        view.push_source(text, start + at);
         self.blocks.extend(view.finish());
     }
 
@@ -419,6 +416,36 @@ fn child(node: &SyntaxNode, kind: K) -> Option<SyntaxNode> {
     node.children().find(|c| c.kind() == kind)
 }
 
+/// The value of `:alt` in `attributes`, such as `:width 10 :alt A logo`,
+/// and where it starts. It ends at the next key.
+fn alt_value(attributes: &str) -> Option<(usize, &str)> {
+    let mut end = 0;
+    let mut keys = attributes
+        .split([' ', '\t'])
+        .map(|word| {
+            let start = end;
+            end += word.len() + 1;
+            (start, word)
+        })
+        .filter(|(_, word)| is_key(word));
+    let (key, name) = keys.find(|&(_, word)| word == ":alt")?;
+    let next = keys.next().map_or(attributes.len(), |(start, _)| start);
+    let value = attributes[key + name.len()..next].trim_end();
+    let text = value.trim_start();
+    Some((key + name.len() + value.len() - text.len(), text))
+}
+
+/// Whether Org's exporter takes `word` for an attribute's key: `:width`,
+/// but not `:` or `:)`.
+fn is_key(word: &str) -> bool {
+    word.strip_prefix(':').is_some_and(|name| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{levels, texts};
@@ -461,6 +488,29 @@ mod tests {
             let alt = blocks.iter().find(|b| b.text == "We utilize it");
             let alt = alt.unwrap_or_else(|| panic!("{src}: {:?}", texts(&blocks)));
             assert_eq!(&src[alt.source_range(src, 0..13)], "We utilize it");
+        }
+    }
+
+    #[test]
+    fn alt_text_ends_at_the_next_key() {
+        for (attributes, alt) in [
+            (":alt Ratio : we utilize it", Some("Ratio : we utilize it")),
+            (":alt Smile :) please :class x", Some("Smile :) please")),
+            (":width 10\t:alt\tThe logo\t:class x", Some("The logo")),
+            (":alt :class leverage", None),
+            (":class leverage :alt", None),
+            (":alternative leverage", None),
+        ] {
+            let src = format!("#+ATTR_HTML: {attributes}\n[[./a.png]]\n");
+            let blocks = scan(&src, Options::default()).blocks;
+            let found: Vec<&str> = texts(&blocks)
+                .into_iter()
+                .filter(|t| *t != "\u{1A}")
+                .collect();
+            assert_eq!(found, Vec::from_iter(alt), "{attributes}");
+            if let Some(alt) = alt {
+                assert_eq!(&src[blocks[0].source_range(&src, 0..alt.len())], alt);
+            }
         }
     }
 

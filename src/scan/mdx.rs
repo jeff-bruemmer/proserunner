@@ -146,7 +146,7 @@ impl Scanner<'_> {
                     self.children(node, scope);
                 }
                 Some(name) if html::is_opaque(name) => {}
-                Some(name) if is_link(name) => {
+                Some(name) if is_link(name, &element.attributes) => {
                     let first = self.blocks.len();
                     let around = mem::replace(&mut self.in_link, true);
                     self.children(node, scope);
@@ -227,7 +227,9 @@ impl Scanner<'_> {
                         self.jsx_alt(child, &element.attributes);
                         self.inlines(view, child);
                     }
-                    Some(name) if is_link(name) && !element.children.is_empty() => {
+                    Some(name)
+                        if is_link(name, &element.attributes) && !element.children.is_empty() =>
+                    {
                         self.link(view, child);
                     }
                     Some(name)
@@ -341,10 +343,15 @@ fn is_image(name: &str) -> bool {
     matches!(name, "img" | "Image")
 }
 
-/// Whether a JSX name is a link: HTML's, or the component that Next.js and
-/// others have for one.
-fn is_link(name: &str) -> bool {
-    matches!(name, "a" | "Link")
+/// Whether a JSX element is a link: HTML's, or the component that Next.js
+/// and others have for one, which can name its target something else. A
+/// spread, `{...props}`, may hold an `href`.
+fn is_link(name: &str, attributes: &[AttributeContent]) -> bool {
+    let has_href = attributes.iter().any(|a| match a {
+        AttributeContent::Property(p) => p.name == "href",
+        AttributeContent::Expression(_) => true,
+    });
+    name == "Link" || html::is_link(name, has_href)
 }
 
 /// The string `alt` has in the source of a JSX tag, and where it starts.
@@ -444,6 +451,21 @@ mod tests {
             super::super::tests::links(&blocks),
             ["here", "this page", "that"]
         );
+    }
+
+    #[test]
+    fn an_anchor_with_no_href_is_not_a_link() {
+        for (src, links) in [
+            ("See <a id=\"more\">more</a> below.\n", vec![]),
+            ("<a id=\"more\">\n  More\n</a>\n", vec![]),
+            ("See <a href={url}>more</a> below.\n", vec!["more"]),
+            ("See <a {...props}>more</a> below.\n", vec!["more"]),
+            ("<a {...props}>\n  More\n</a>\n", vec!["More"]),
+            ("See <Link to=\"/x\">more</Link> below.\n", vec!["more"]),
+        ] {
+            let blocks = scan(src, Options::default()).blocks;
+            assert_eq!(super::super::tests::links(&blocks), links, "{src}");
+        }
     }
 
     #[test]
