@@ -11,7 +11,8 @@ Your editor starts it and shows each issue where it is.
   for language servers, a change to them shows at once; in others, and for
   a file outside the project that `extends` names, it shows when you next
   edit or save. A file that config or `.proserunnerignore` excludes shows
-  nothing.
+  nothing. An ignore file above both the project and the folder open in
+  the editor doesn't apply.
 - **Mistakes:** when a file can't be checked, such as after a typo in
   config, its first line says why.
 

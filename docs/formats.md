@@ -257,7 +257,9 @@ proserunner-disable-next-line [ids…]   rules off on the next line only
 - **Front matter** comes before any directive, so use `--ignore-issues`
   or `accept` there.
 - **Mistakes:** a file with a misspelled directive or rule id isn't
-  checked. The run checks the others, and exits 2.
+  checked. The run checks the others, and exits 2. In source code, a
+  comment line that goes on with a sentence from the line above is prose,
+  not a mistake, when it has words that can't be rule ids.
 
 ## JSON output
 

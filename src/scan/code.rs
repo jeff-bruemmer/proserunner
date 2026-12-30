@@ -27,6 +27,7 @@ use super::decoded::{enclosed, whitespace};
 use super::offset_map::OffsetMap;
 use super::piece::{Piece, Text};
 use super::{Options, PLACEHOLDER, Scanned, html, markdown, text};
+use crate::prose::ends_with_mark;
 
 /// A programming language whose comments are checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -795,7 +796,8 @@ impl<'src> Comment<'src> {
         }
     }
 
-    /// The directive that line `i` is, unless this is documentation.
+    /// The directive that line `i` is, unless this is documentation, or the
+    /// line goes on with a sentence that mentions one.
     fn directive(&self, i: usize) -> Option<Directive> {
         if self.dialect.is_some() {
             return None;
@@ -809,6 +811,21 @@ impl<'src> Comment<'src> {
             line.end()
         };
         control::parse(line.text, past, |i| line.at + i)
+            .filter(|d| d.has_only_ids() || !self.is_mid_sentence(i))
+    }
+
+    /// Whether the line before line `i` is prose that doesn't end a
+    /// sentence, or introduce what's next with a colon.
+    fn is_mid_sentence(&self, i: usize) -> bool {
+        let Some(&before) = i.checked_sub(1).and_then(|i| self.lines.get(i)) else {
+            return false;
+        };
+        let text = before.text.trim_end();
+        !before.is_blank()
+            && !before.is_banner()
+            && !text.ends_with(':')
+            && !ends_with_mark(text)
+            && control::parse(text, before.end(), |i| before.at + i).is_none()
     }
 
     /// Its text as Markdown. Lines that are directives go to `directives`
@@ -1416,6 +1433,33 @@ mod tests {
             texts(&scanned.blocks),
             ["Text", "more", "proserunner-disable", "proserunner-disable"]
         );
+    }
+
+    #[test]
+    fn a_sentence_that_wraps_before_a_directives_name_is_prose() {
+        let scan = |src: &str| scan_as(Format::Code(Language::Rust), src, Options::default());
+        let scanned = scan("// To turn a rule off, write\n// proserunner-disable to the end.\n");
+        assert!(scanned.directives.is_empty());
+        assert_eq!(
+            texts(&scanned.blocks),
+            ["To turn a rule off, write proserunner-disable to the end."]
+        );
+
+        // Where no sentence goes on, or every word could be an id, a
+        // mistake is still a directive, so that it's reported.
+        for src in [
+            "// proserunner-disable hedging\n",
+            "// Why.\n// proserunner-disable hedging\n",
+            "// Why:\n// proserunner-disable hedging\n",
+            "// Text\n//\n// proserunner-disable hedging\n",
+            "// =====\n// proserunner-disable hedging\n",
+            "// Text\n// proserunner-disable default/hedgin -- why\n",
+            "// Text\n// proserunner-disabel\n",
+        ] {
+            assert_eq!(scan(src).directives.len(), 1, "{src}");
+        }
+        let src = "// proserunner-disable a/b\n// proserunner-enable hedging\n";
+        assert_eq!(scan(src).directives.len(), 2);
     }
 
     #[test]

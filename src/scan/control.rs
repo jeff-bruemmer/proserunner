@@ -58,6 +58,12 @@ impl Directive {
     pub fn parse(text: &str, at: usize, end: usize) -> Option<Directive> {
         parse(text, end, |i| at + i)
     }
+
+    /// Whether each word after the action could be a rule id, which has a
+    /// source and a name. True with no words.
+    pub(super) fn has_only_ids(&self) -> bool {
+        self.ids.iter().all(|id| id.text.contains('/'))
+    }
 }
 
 /// A directive that doesn't parse or names a rule that doesn't exist.

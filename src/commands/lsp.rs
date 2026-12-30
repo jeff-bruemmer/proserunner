@@ -12,6 +12,7 @@
 //!
 //! [`check`] and the functions below it don't know about the connection.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::error;
 use std::iter;
@@ -56,6 +57,10 @@ const SOURCE: &str = "proserunner";
 
 /// The command that ignores an issue in its file.
 const IGNORE: &str = "proserunner.ignore";
+
+/// The most characters of a match that an action's title shows. A match can
+/// be a whole paragraph, and a menu has room for a few words.
+const MAX_EXCERPT: usize = 40;
 
 /// How long no message comes before a check. The connection holds one
 /// message at a time, so the next can be on its way when none waits.
@@ -444,10 +449,11 @@ fn shown(result: Result<Option<(Workspace, Checked)>>) -> (Vec<Diagnostic>, Vec<
     }
 }
 
-/// Where a walk that reaches `path` starts: the outermost of its `project`,
-/// the editor's `folders` and `cwd` that it's in, so that no directory an
-/// ignore file covers is passed over. An editor can start the server
-/// anywhere, so `cwd` alone doesn't say. It's `cwd` for a path in none.
+/// Where a walk that reaches `path` starts: the outermost of its `project`
+/// and the editor's `folders` that it's in, so that no directory an ignore
+/// file covers is passed over. It's `cwd` only for a path in none, since an
+/// editor can start the server anywhere, such as in the home directory,
+/// whose ignore file could cover the whole project.
 fn outermost<'a>(
     path: &Path,
     project: Option<&'a Path>,
@@ -457,7 +463,6 @@ fn outermost<'a>(
     project
         .into_iter()
         .chain(folders.iter().map(PathBuf::as_path))
-        .chain(iter::once(cwd))
         .filter(|root| path.starts_with(root))
         .min_by_key(|root| root.components().count())
         .unwrap_or(cwd)
@@ -545,9 +550,13 @@ fn actions(uri: &Uri, issue: &Reported<'_>) -> Vec<CodeActionOrCommand> {
         let ignore = Ignore {
             path: path.to_path_buf(),
             rule: issue.rule.id.clone(),
-            matched: issue.matched.to_owned(),
+            matched: issue.shown().into_owned(),
         };
-        let title = format!("Ignore “{}” in this file ({})", ignore.matched, ignore.rule);
+        let title = format!(
+            "Ignore “{}” in this file ({})",
+            excerpt(&ignore.matched),
+            ignore.rule
+        );
         let argument = serde_json::to_value(&ignore).unwrap_or_default();
         CodeAction {
             command: Some(Command::new(
@@ -566,6 +575,17 @@ fn actions(uri: &Uri, issue: &Reported<'_>) -> Vec<CodeActionOrCommand> {
         .chain(issue.path.map(ignore))
         .map(CodeActionOrCommand::CodeAction)
         .collect()
+}
+
+/// `text`, cut short with "…" past [`MAX_EXCERPT`] characters.
+fn excerpt(text: &str) -> Cow<'_, str> {
+    match text.char_indices().nth(MAX_EXCERPT) {
+        None => Cow::Borrowed(text),
+        Some(_) => {
+            let kept: String = text.chars().take(MAX_EXCERPT - 1).collect();
+            Cow::Owned(format!("{}…", kept.trim_end()))
+        }
+    }
 }
 
 /// [`IGNORE`]'s argument: the issue to ignore, wherever its match is in its
@@ -768,6 +788,12 @@ mod tests {
         fsutil::file_uri(&root.join(name))
     }
 
+    /// The `initialize` params of an editor with `folder` open.
+    fn opened(folder: &Path) -> Value {
+        let folder = json!({"uri": uri(folder, ""), "name": "a folder"});
+        json!({"capabilities": {}, "workspaceFolders": [folder]})
+    }
+
     #[test]
     fn issues_follow_the_text() {
         Editor::with("schema = 1\n", |editor, root| {
@@ -831,6 +857,40 @@ mod tests {
     }
 
     #[test]
+    fn an_ignore_action_shows_and_writes_what_a_report_shows() {
+        let config = "schema = 1\nrules = [{ path = \".proserunner/rules\", prefix = \"mine\" }]\n";
+        Editor::with(config, |editor, root| {
+            let rules = root.join(".proserunner/rules");
+            fs::create_dir_all(&rules).unwrap();
+            let long = "schema = 1\nlimit = { max = 5, unit = \"words\", per = \"sentence\" }\n";
+            fs::write(rules.join("long.toml"), long).unwrap();
+            let uri = uri(root, "a.md");
+            let text = "Run `foo` to start the server, then wait until it says it is ready.\n";
+            editor.open(&uri, "markdown", text);
+            assert_eq!(editor.diagnostics().len(), 1);
+            let cursor = json!({"line": 0, "character": 0});
+            let response = editor.request(
+                "textDocument/codeAction",
+                json!({
+                    "textDocument": {"uri": uri},
+                    "range": {"start": cursor, "end": cursor},
+                    "context": {"diagnostics": []},
+                }),
+            );
+            let action = response.response_result.unwrap()[0].clone();
+            assert_eq!(
+                action["title"],
+                "Ignore “Run … to start the server, then wait un…” in this file (mine/long)"
+            );
+            editor.request("workspace/executeCommand", action["command"].clone());
+            assert!(editor.diagnostics().is_empty());
+            let written = fs::read_to_string(root.join(".proserunner/ignores.toml")).unwrap();
+            let whole = "Run … to start the server, then wait until it says it is ready.";
+            assert!(written.contains(whole), "{written}");
+        });
+    }
+
+    #[test]
     fn config_applies_and_is_never_out_of_date() {
         let config = "schema = 1\n[check]\nexclude = [\"drafts/\"]\n";
         Editor::with(config, |editor, root| {
@@ -863,16 +923,39 @@ mod tests {
         // With no project, the editor's folder says where it starts.
         let folder = |root: &Path| {
             fs::remove_dir_all(root.join(ctx::PROJECT_DIR)).unwrap();
-            let folder = json!({"uri": uri(root, ""), "name": "a project"});
-            json!({"capabilities": {}, "workspaceFolders": [folder]})
+            opened(root)
         };
         Editor::started_in("drafts", folder, "schema = 1\n", excludes);
 
         // A project of its own in there doesn't bring it back.
-        Editor::with("schema = 1\n", |editor, root| {
+        Editor::started_in("", opened, "schema = 1\n", |editor, root| {
             fs::create_dir_all(root.join("drafts").join(ctx::PROJECT_DIR)).unwrap();
             excludes(editor, root);
         });
+    }
+
+    #[test]
+    fn an_ignore_file_above_the_project_and_folders_doesnt_apply() {
+        let above = |root: &Path| {
+            fs::create_dir_all(root.join("work").join(ctx::PROJECT_DIR)).unwrap();
+            fs::write(root.join(walk::IGNORE_FILE), "work/\n").unwrap();
+        };
+        let checks = |editor: &mut Editor, root: &Path| {
+            editor.open(&uri(root, "work/a.md"), "markdown", "We utilize it.\n");
+            assert_eq!(editor.diagnostics().len(), 1);
+        };
+        let project = |root: &Path| {
+            above(root);
+            json!({"capabilities": {}})
+        };
+        Editor::started_in("", project, "schema = 1\n", checks);
+        let folder = |root: &Path| {
+            above(root);
+            fs::remove_dir_all(root.join("work").join(ctx::PROJECT_DIR)).unwrap();
+            fs::remove_dir_all(root.join(ctx::PROJECT_DIR)).unwrap();
+            opened(&root.join("work"))
+        };
+        Editor::started_in("", folder, "schema = 1\n", checks);
     }
 
     #[test]
