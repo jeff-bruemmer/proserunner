@@ -503,16 +503,17 @@ fn without_stars(lines: Vec<Piece<'_>>) -> Vec<Piece<'_>> {
 }
 
 /// `lines` without the indentation they share, so that what's left of it
-/// means what it does in Markdown. The first `opening` lines start after a
+/// means what it does in Markdown. A tab isn't shared with a space: gofmt
+/// writes `// Text` and `//\tcode`. The first `opening` lines start after a
 /// marker, not at a line's start, and lose all of theirs.
 fn without_indent(lines: Vec<Piece<'_>>, opening: usize) -> Vec<Piece<'_>> {
     let shared = lines
         .iter()
         .skip(opening)
         .filter(|l| !l.is_blank())
-        .map(|l| l.indent())
-        .min()
-        .unwrap_or(0);
+        .map(|l| &l.text[..l.indent()])
+        .reduce(shared_start)
+        .map_or(0, str::len);
     lines
         .into_iter()
         .enumerate()
@@ -521,6 +522,12 @@ fn without_indent(lines: Vec<Piece<'_>>, opening: usize) -> Vec<Piece<'_>> {
             l.skip(indent.min(l.indent()))
         })
         .collect()
+}
+
+/// What two runs of spaces and tabs both start with.
+fn shared_start<'a>(a: &'a str, b: &str) -> &'a str {
+    let len = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+    &a[..len]
 }
 
 /// `comments` with line comments that read on from each other as one: on
@@ -650,8 +657,10 @@ const OPAQUE_TAGS: &[&str] = &[
 /// What isn't Markdown in Javadoc and JSDoc: an inline tag, or an HTML
 /// tag. Backticks are here because what's between them is as written.
 static MARKUP: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"`+|\{@(?<tag>[A-Za-z]+)|<(?<end>/)?(?<element>[A-Za-z][A-Za-z0-9]*)(?:\s[^<>]*)?>")
-        .ok()
+    Regex::new(
+        r"`+|\{@(?<tag>[A-Za-z]+)|<(?<end>/)?(?<element>[A-Za-z][A-Za-z0-9]*)(?:\s[^<>]*)?/?>",
+    )
+    .ok()
 });
 
 /// Goes around code that has no fence in the source. Longer than one that
@@ -1096,6 +1105,27 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_after_a_marker_is_code_next_to_spaces() {
+        for src in [
+            "// Usage:\n//\n//\tutilize(x)\n//\n// Text.\n",
+            "// Usage:\n//\n// \tutilize(x)\n//\n// Text.\n",
+            "/*\n Usage:\n\n\tutilize(x)\n\n Text.\n*/\n",
+        ] {
+            assert_eq!(prose(Language::Go, src), ["Usage:", "Text."], "{src}");
+        }
+        // Indentation that every line has is no sign of code.
+        assert_eq!(
+            prose(Language::Go, "//\tOne\n//\n//\tTwo\n"),
+            ["One", "Two"]
+        );
+        // What's at the start of a line is still found after a space.
+        let src = "// proserunner-disable\n// =====\n// Text\n//\n//\tutilize(x)\n";
+        let scanned = scan_as(Format::Code(Language::Go), src, Options::default());
+        assert_eq!(scanned.directives.len(), 1);
+        assert_eq!(texts(&scanned.blocks), ["Text"]);
+    }
+
+    #[test]
     fn block_comments() {
         let src = "/**\n * One\n * two.\n *\n *   Three\n */\n/* Four */\n/*\n  * a list\n  Five\n*/\n/***/\n/****** Six ******/\n";
         assert_eq!(
@@ -1208,6 +1238,20 @@ mod tests {
             prose(Language::Java, "// A {@code b} c\n"),
             ["A {@code b} c"]
         );
+    }
+
+    #[test]
+    fn self_closing_html_splits_paragraphs() {
+        for tag in ["<p>", "<p/>", "<p />", "<hr/>", "<P/>"] {
+            let src = format!("/**\n * Adds.\n * {tag}\n * We utilize it.\n */\n");
+            assert_eq!(
+                prose(Language::Java, &src),
+                ["Adds.", "We utilize it."],
+                "{tag}"
+            );
+        }
+        let src = "/**\n * <Dialog/>\n * We utilize it.\n */\n";
+        assert_eq!(prose(Language::Tsx, src), ["# We utilize it."]);
     }
 
     #[test]
