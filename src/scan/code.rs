@@ -111,12 +111,13 @@ static CLOJURE: Grammar = Grammar {
     // Where in a form its docstring is, `docstring_in` says: a query that
     // does takes longer to compile than most files take to check.
     // `default-to` and the like define nothing, and a `defmethod` has no
-    // docstring: its string is what it dispatches on.
+    // docstring: its string is what it dispatches on. Only the name after
+    // the namespace counts: `deferred/chain` defines nothing.
     query: r#"
         (comment) @comment
         (list_lit (sym_lit) @definer
-          (#match? @definer "^(.*/)?(def.*|ns)$")
-          (#not-match? @definer "^(.*/)?(defmethod|default.*)$")) @form
+          (#match? @definer "^([^/]*/)?(def[^/]*|ns)$")
+          (#not-match? @definer "^([^/]*/)?(defmethod|default[^/]*)$")) @form
     "#,
     compiled: OnceLock::new(),
 };
@@ -848,11 +849,6 @@ impl<'src> Comment<'src> {
                 }
                 continue;
             }
-            if let Some(directive) = self.directive(i) {
-                directives.push(directive);
-                line = line.skip(line.text.len());
-            }
-
             if let Some(open) = code {
                 let ended = self.ends(open, line);
                 if ended {
@@ -875,6 +871,11 @@ impl<'src> Comment<'src> {
 
             indented =
                 (line.indent() >= 4 || line.text.starts_with('\t')) && (after_blank || indented);
+            // One in a code block is an example.
+            if !indented && let Some(directive) = self.directive(i) {
+                directives.push(directive);
+                line = line.skip(line.text.len());
+            }
             after_blank = line.is_blank();
             if line.is_banner() {
                 line = line.skip(line.text.len());
@@ -1399,6 +1400,12 @@ mod tests {
     }
 
     #[test]
+    fn a_clojure_namespace_defines_nothing() {
+        let src = "(deferred/success! result \"utilize\" executor)\n(default-schema/defn f \"Doc f.\" [x])\n";
+        assert_eq!(prose(Language::Clojure, src), ["Doc f."]);
+    }
+
+    #[test]
     fn clojure_comments_between_forms() {
         // A comment or a discarded form after a value doesn't make it a
         // docstring.
@@ -1433,6 +1440,31 @@ mod tests {
             texts(&scanned.blocks),
             ["Text", "more", "proserunner-disable", "proserunner-disable"]
         );
+    }
+
+    #[test]
+    fn a_directive_in_a_code_block_is_an_example() {
+        let scan = |src: &str| scan_as(Format::Code(Language::Rust), src, Options::default());
+        for src in [
+            "// Write:\n// ```\n// proserunner-disable\n// ```\n// Text\n",
+            "// Write:\n// ~~~\n// proserunner-disable hedging\n// ~~~\n// Text\n",
+            "// Write:\n//\n//     proserunner-disable\n//     proserunner-enable\n//\n// Text\n",
+            "/*\n * Write:\n *\n *     proserunner-disable\n *\n * Text\n */\n",
+        ] {
+            let scanned = scan(src);
+            assert!(scanned.directives.is_empty(), "{src}");
+            assert_eq!(texts(&scanned.blocks), ["Write:", "Text"], "{src}");
+        }
+
+        // One after the code is a directive, and so is one whose comment is
+        // indented as a whole.
+        for src in [
+            "// ```\n// code\n// ```\n// proserunner-disable\n",
+            "// Text\n//\n//     code\n//\n// proserunner-disable\n",
+            "/*\n\n        proserunner-disable\n*/\n",
+        ] {
+            assert_eq!(scan(src).directives.len(), 1, "{src}");
+        }
     }
 
     #[test]

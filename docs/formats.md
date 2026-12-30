@@ -254,6 +254,8 @@ proserunner-disable-next-line [ids…]   rules off on the next line only
   before a `proserunner-disable` on the same line is still reported.
   `proserunner-disable-next-line` covers the line after the comment
   ends.
+- **Examples:** in source code, a directive in a comment's code block,
+  fenced or indented, does nothing.
 - **Front matter** comes before any directive, so use `--ignore-issues`
   or `accept` there.
 - **Mistakes:** a file with a misspelled directive or rule id isn't
