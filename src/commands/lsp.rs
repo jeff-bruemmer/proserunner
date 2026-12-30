@@ -765,7 +765,7 @@ mod tests {
 
     /// The URI of `name` in `root`, whose path has a space.
     fn uri(root: &Path, name: &str) -> String {
-        format!("file://{}/{name}", root.display()).replace(' ', "%20")
+        fsutil::file_uri(&root.join(name))
     }
 
     #[test]

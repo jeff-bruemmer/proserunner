@@ -161,8 +161,7 @@ impl Config {
                 .collect();
             let _ = writeln!(out, "paths = [{}]", written.join(", "));
             if !accept.is_empty() {
-                let accept: Vec<String> = accept.iter().map(|a| settings::quote(a)).collect();
-                let _ = writeln!(out, "accept = [{}]", accept.join(", "));
+                let _ = writeln!(out, "accept = [{}]", settings::quote_list(accept));
             }
             for (id, settings) in rule {
                 rule_settings(

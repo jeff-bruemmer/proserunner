@@ -795,6 +795,15 @@ impl<'src> Comment<'src> {
         self.dialect == Some(Dialect::Doctest) && line.is_doctest()
     }
 
+    /// Whether `line` ends `code`.
+    fn ends(&self, code: Code<'_>, line: Piece<'src>) -> bool {
+        match code {
+            Code::Fence(open) => line.closes(open),
+            Code::Example => self.tag(line).is_some(),
+            Code::Doctest => line.is_blank(),
+        }
+    }
+
     /// The directive that line `i` is, unless this is documentation.
     fn directive(&self, i: usize) -> Option<Directive> {
         if self.dialect.is_some() {
@@ -836,28 +845,22 @@ impl<'src> Comment<'src> {
                 line = line.skip(line.text.len());
             }
 
-            let ended = match code {
-                None => false,
-                Some(Code::Fence(open)) => {
-                    if line.closes(open) {
-                        code = None;
-                    }
+            if let Some(open) = code {
+                let ended = self.ends(open, line);
+                if ended {
+                    code = None;
+                }
+                // The source's own closing fence is part of the code.
+                if !ended || matches!(open, Code::Fence(_)) {
                     out.push_line(line);
                     continue;
                 }
-                Some(Code::Example) => self.tag(line).is_some(),
-                Some(Code::Doctest) => line.is_blank(),
-            };
-            if ended {
                 out.insert(FENCE, line.at);
-                code = None;
-            } else if code.is_none() && self.starts_doctest(line) {
+            } else if self.starts_doctest(line) {
                 out.insert("\n", line.at);
                 out.insert(FENCE, line.at);
-                code = Some(Code::Doctest);
-            }
-            if code.is_some() {
                 out.push_line(line);
+                code = Some(Code::Doctest);
                 continue;
             }
 

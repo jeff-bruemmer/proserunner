@@ -506,8 +506,7 @@ fn render_config(from: &str, s: &Settings) -> String {
 fn render_ignores(from: &str, accept: &[String], issues: &[Entry]) -> String {
     let mut out = format!("# Migrated from proserunner 0.8's {from}.\nschema = 1\n");
     if !accept.is_empty() {
-        let quoted: Vec<String> = accept.iter().map(|a| settings::quote(a)).collect();
-        let _ = writeln!(out, "accept = [{}]", quoted.join(", "));
+        let _ = writeln!(out, "accept = [{}]", settings::quote_list(accept));
     }
     for e in issues {
         let _ = writeln!(out, "\n[[issue]]\nfile = {}", settings::quote(&e.file));

@@ -278,8 +278,7 @@ impl Rule {
         }
         if !bad.is_empty() {
             out.push_str("\n[examples]\n");
-            let list: Vec<String> = bad.iter().map(|b| settings::quote(b)).collect();
-            let _ = writeln!(out, "bad = [{}]", list.join(", "));
+            let _ = writeln!(out, "bad = [{}]", settings::quote_list(&bad));
             if !fix.is_empty() {
                 let pairs: Vec<String> = fix
                     .iter()

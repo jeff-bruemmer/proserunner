@@ -12,6 +12,8 @@
 //! entities and export snippets become placeholders. Subscripts and
 //! superscripts keep their source, so `snake_case` stays one word.
 
+use std::ops::Range;
+
 use orgize::ast::Headline;
 use orgize::rowan::ast::AstNode;
 use orgize::{
@@ -21,6 +23,7 @@ use orgize::{
 use super::control::{self, Directive};
 use super::view::ViewBuilder;
 use super::{Block, Options, Scanned, Scope, nesting};
+use crate::prose;
 
 /// Read before text that the parser leaves unparsed, such as a title, so
 /// that parsing it on its own finds a paragraph and not a list item.
@@ -197,7 +200,7 @@ impl Scanner<'_> {
             .children()
             .filter(|c| c.kind() == K::AFFILIATED_KEYWORD);
         for keyword in affiliated {
-            self.alt(&keyword, origin);
+            self.blocks.extend(self.alt(&keyword, origin));
         }
         let rest = TextRange::new(keywords.text_range().end(), node.text_range().end());
         let (start, end) = origin.range(rest);
@@ -211,23 +214,15 @@ impl Scanner<'_> {
 
     /// The alt text in `keyword`, if it's `#+ATTR_HTML: :alt …`, up to the
     /// next `:key`.
-    fn alt(&mut self, keyword: &SyntaxNode, origin: Origin) {
-        const NAME: &str = "ATTR_HTML";
-        let Some((_, value)) =
-            key_and_value(keyword).filter(|(key, _)| key.text().eq_ignore_ascii_case(NAME))
-        else {
-            return;
-        };
+    fn alt(&self, keyword: &SyntaxNode, origin: Origin) -> Option<Block> {
+        let (_, value) = key_and_value(keyword)
+            .filter(|(key, _)| key.text().eq_ignore_ascii_case("ATTR_HTML"))?;
         let (start, end) = origin.range(value.text_range());
-        let Some(line) = self.source.get(start..end) else {
-            return;
-        };
-        let Some((at, text)) = alt_value(line) else {
-            return;
-        };
+        let line = self.source.get(start..end)?;
+        let alt = alt_value(line)?;
         let mut view = ViewBuilder::new(Scope::Paragraph, None);
-        view.push_source(text, start + at);
-        self.blocks.extend(view.finish());
+        view.push_source(&line[alt.clone()], start + alt.start);
+        view.finish()
     }
 
     fn headline(&mut self, node: &SyntaxNode, origin: Origin) {
@@ -259,7 +254,7 @@ impl Scanner<'_> {
     /// `#+attr_html`, which the parser ties to what's below it only in
     /// uppercase. Other keywords are skipped.
     fn keyword(&mut self, node: &SyntaxNode, origin: Origin) {
-        self.alt(node, origin);
+        self.blocks.extend(self.alt(node, origin));
         let Some((key, value)) = key_and_value(node) else {
             return;
         };
@@ -416,9 +411,9 @@ fn child(node: &SyntaxNode, kind: K) -> Option<SyntaxNode> {
     node.children().find(|c| c.kind() == kind)
 }
 
-/// The value of `:alt` in `attributes`, such as `:width 10 :alt A logo`,
-/// and where it starts. It ends at the next key.
-fn alt_value(attributes: &str) -> Option<(usize, &str)> {
+/// Where the value of `:alt` is in `attributes`, such as `:width 10 :alt A
+/// logo`. It ends at the next key.
+fn alt_value(attributes: &str) -> Option<Range<usize>> {
     let mut end = 0;
     let mut keys = attributes
         .split([' ', '\t'])
@@ -430,9 +425,7 @@ fn alt_value(attributes: &str) -> Option<(usize, &str)> {
         .filter(|(_, word)| is_key(word));
     let (key, name) = keys.find(|&(_, word)| word == ":alt")?;
     let next = keys.next().map_or(attributes.len(), |(start, _)| start);
-    let value = attributes[key + name.len()..next].trim_end();
-    let text = value.trim_start();
-    Some((key + name.len() + value.len() - text.len(), text))
+    Some(prose::trimmed(attributes, key + name.len()..next))
 }
 
 /// Whether Org's exporter takes `word` for an attribute's key: `:width`,

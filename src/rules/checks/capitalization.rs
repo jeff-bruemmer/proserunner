@@ -187,8 +187,8 @@ impl Capitalization {
         let style = self.style;
         let mut finds = format!("words not in {style} case");
         if !self.except.is_empty() {
-            let kept: Vec<String> = self.except.iter().map(|e| settings::quote(e)).collect();
-            let _ = write!(finds, ", leaving {} as written", kept.join(", "));
+            let kept = settings::quote_list(&self.except);
+            let _ = write!(finds, ", leaving {kept} as written");
         }
         Description {
             written: format!("capitalization = {{ style = \"{style}\" }}"),

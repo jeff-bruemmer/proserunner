@@ -32,7 +32,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         current: None,
         footnotes: Vec::new(),
         alts: Vec::new(),
-        split_links: Vec::new(),
+        ended_links: Vec::new(),
         blocks: Vec::new(),
         directives: Vec::new(),
     };
@@ -94,9 +94,9 @@ struct Scanner<'src, 'a> {
     footnotes: Vec<LinkedNode<'a>>,
     /// The alt text of images in it, each a paragraph after it.
     alts: Vec<Block>,
-    /// Links that a block ended in, by their source, each with the index of
-    /// that block. The last of their text is in the block being read.
-    split_links: Vec<(usize, Range<usize>)>,
+    /// Links that ended since the last block did: the first block that can
+    /// have text of each, and its source span.
+    ended_links: Vec<(usize, Range<usize>)>,
     blocks: Vec<Block>,
     directives: Vec<Directive>,
 }
@@ -211,11 +211,11 @@ impl<'a> Scanner<'_, 'a> {
                     }
                     self.item(c, kind, level);
                 }
-                if is_link && let Some(view) = self.current.as_mut() {
-                    view.close_link();
-                }
-                if is_link && self.blocks.len() > first {
-                    self.split_links.push((first, node.range()));
+                if is_link {
+                    if let Some(view) = self.current.as_mut() {
+                        view.close_link();
+                    }
+                    self.ended_links.push((first, node.range()));
                 }
             }
             Call::Block(block, heading) => {
@@ -344,7 +344,7 @@ impl<'a> Scanner<'_, 'a> {
         if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
             self.blocks.push(block);
         }
-        for (first, link) in mem::take(&mut self.split_links) {
+        for (first, link) in mem::take(&mut self.ended_links) {
             block::drop_split_link(&mut self.blocks[first..], &link);
         }
         self.blocks.append(&mut self.alts);

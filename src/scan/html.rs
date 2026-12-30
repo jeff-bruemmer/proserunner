@@ -265,13 +265,6 @@ struct LinkStart {
     block: usize,
 }
 
-/// A link that was open when a block ended, so its text can be in many.
-struct LongLink {
-    span: Range<usize>,
-    /// The blocks that can have text of it.
-    blocks: Range<usize>,
-}
-
 struct Scanner<'src> {
     source: &'src str,
     options: Options<'src>,
@@ -284,7 +277,9 @@ struct Scanner<'src> {
     /// The alt text of images in it, each a paragraph after it.
     alts: Vec<Block>,
     blocks: Vec<Block>,
-    long_links: Vec<LongLink>,
+    /// Links that ended since the last block did: the first block that can
+    /// have text of each, and its source span.
+    ended_links: Vec<(usize, Range<usize>)>,
     directives: Vec<Directive>,
 }
 
@@ -298,7 +293,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         current: None,
         alts: Vec::new(),
         blocks: Vec::new(),
-        long_links: Vec::new(),
+        ended_links: Vec::new(),
         directives: Vec::new(),
     };
     let tokens = tokens(source);
@@ -334,12 +329,6 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         s.end_link(link, source.len());
     }
     s.finish();
-    for link in s.long_links {
-        let end = link.blocks.end.min(s.blocks.len());
-        if let Some(blocks) = s.blocks.get_mut(link.blocks.start..end) {
-            block::drop_split_link(blocks, &link.span);
-        }
-    }
     Scanned::new(s.blocks, s.directives)
 }
 
@@ -504,15 +493,7 @@ impl Scanner<'_> {
         if let Some(view) = self.current.as_mut() {
             view.close_link();
         }
-        // The open block and its images' alt text come after the others.
-        let open = usize::from(self.current.is_some()) + self.alts.len();
-        let end = self.blocks.len() + open;
-        if end > link.block + 1 {
-            self.long_links.push(LongLink {
-                span: link.at..at,
-                blocks: link.block..end,
-            });
-        }
+        self.ended_links.push((link.block, link.at..at));
     }
 
     /// The alt text of the `name` element with `attributes`, if it's an
@@ -581,7 +562,11 @@ impl Scanner<'_> {
         if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
             self.blocks.push(block);
         }
+        // An image's alt text is text of the link that the image is in.
         self.blocks.append(&mut self.alts);
+        for (first, span) in mem::take(&mut self.ended_links) {
+            block::drop_split_link(&mut self.blocks[first..], &span);
+        }
     }
 }
 

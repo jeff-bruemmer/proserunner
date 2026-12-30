@@ -141,8 +141,7 @@ impl Scanner<'_> {
             Node::Toml(toml) => self.front_matter(node, &toml.value, Syntax::Toml),
             Node::MdxJsxFlowElement(element) => match element.name.as_deref() {
                 Some(name) if is_image(name) => {
-                    self.jsx_alt(node, &element.attributes);
-                    self.blocks.append(&mut self.alts);
+                    self.blocks.extend(self.jsx_alt(node, &element.attributes));
                     self.children(node, scope);
                 }
                 Some(name) if html::is_opaque(name) => {}
@@ -224,7 +223,7 @@ impl Scanner<'_> {
                         if element.children.is_empty() {
                             view.placeholder(start);
                         }
-                        self.jsx_alt(child, &element.attributes);
+                        self.alts.extend(self.jsx_alt(child, &element.attributes));
                         self.inlines(view, child);
                     }
                     Some(name)
@@ -269,8 +268,7 @@ impl Scanner<'_> {
             .and_then(|kind| label(image, kind))
             .map_or(String::new(), |label| format!("\n\n{label}: #"));
         let defined = format!("{image}{definition}");
-        if let Some(blocks) = commonmark::alt(&defined, image.len(), self.options) {
-            let mut scanned = Scanned::new(blocks, Vec::new());
+        if let Some(mut scanned) = commonmark::alt(&defined, image.len(), self.options) {
             scanned.shift(start);
             self.alts.extend(scanned.blocks);
             return;
@@ -283,20 +281,14 @@ impl Scanner<'_> {
 
     /// The `alt` in `attributes`, those of the JSX element `node`, when
     /// it's a string and not an expression.
-    fn jsx_alt(&mut self, node: &Node, attributes: &[AttributeContent]) {
+    fn jsx_alt(&self, node: &Node, attributes: &[AttributeContent]) -> Option<Block> {
         let has_alt = attributes.iter().any(|a| {
             matches!(a, AttributeContent::Property(p)
                 if p.name == "alt" && matches!(p.value, Some(AttributeValue::Literal(_))))
         });
-        let Some((start, end)) = range(node).filter(|_| has_alt) else {
-            return;
-        };
-        let Some(raw) = self.source.get(start..end) else {
-            return;
-        };
-        if let Some((at, text)) = quoted_alt(raw) {
-            self.alts.extend(html::alt(text, start + at));
-        }
+        let (start, end) = range(node).filter(|_| has_alt)?;
+        let (at, text) = quoted_alt(self.source.get(start..end)?)?;
+        html::alt(text, start + at)
     }
 
     /// `value`, text that markdown-rs read from source `start..end`, with

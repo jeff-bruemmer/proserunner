@@ -132,12 +132,12 @@ pub(super) fn fragment(source: &str, options: Options<'_>) -> Scanned {
 
 /// The alt text of the image that the first `len` bytes of `source` are, or
 /// `None` when they aren't one. What follows can define its reference.
-pub(super) fn alt(source: &str, len: usize, options: Options<'_>) -> Option<Vec<Block>> {
+pub(super) fn alt(source: &str, len: usize, options: Options<'_>) -> Option<Scanned> {
     let inline = Parser::new_ext(source, extensions())
         .into_offset_iter()
         .nth(1)?;
     matches!(inline, (Event::Start(Tag::Image { .. }), range) if range == (0..len))
-        .then(|| fragment(source, options).blocks)
+        .then(|| fragment(source, options))
 }
 
 /// The blocks and directives of `events`, or `None` at a metadata block,
