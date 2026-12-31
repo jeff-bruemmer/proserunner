@@ -7,7 +7,9 @@
 //! markers, such as `//` and the `*` down the side of a block, aren't part
 //! of it, and line comments on lines next to each other are one comment.
 //! Inline control directives are comments, or lines of one, but not of
-//! documentation, where one is an example.
+//! documentation, where one is an example. Instructions to other tools,
+//! such as `//go:generate`, aren't prose, and each grammar's query leaves
+//! them out.
 //!
 //! Documentation has a [`Dialect`]: what it holds besides Markdown, such
 //! as `{@code …}` in Javadoc. [`Comment::text`] turns that into Markdown.
@@ -15,6 +17,7 @@
 //! [`Grammar`] is all there is to a language, except that [`docstring_in`]
 //! finds a Lisp's docstrings.
 
+use std::collections::HashSet;
 use std::mem;
 use std::ops::Range;
 use std::sync::{LazyLock, OnceLock};
@@ -88,7 +91,8 @@ struct Grammar {
     dialect: Dialect,
     /// Captures `@comment`, each comment with its markers, and `@doc`, each
     /// docstring with its quotes. A Lisp's captures `@form` instead, each
-    /// list with a `@definer` such as `defn` in it.
+    /// list with a `@definer` such as `defn` in it. `@code_above` is what
+    /// the comment right above is code for.
     query: &'static str,
     /// `query`, compiled once a run.
     compiled: OnceLock<Result<Query, String>>,
@@ -100,11 +104,19 @@ const C_DOC: &[&str] = &["///", "//!", "/**", "/*!"];
 /// What starts an ordinary comment in most of them, such as a banner.
 const C_NOT_DOC: &[&str] = &["////", "/***"];
 
-/// In languages whose grammars have one node for both kinds of comment.
-const COMMENT: &str = "(comment) @comment";
-
-/// In languages whose grammars tell the two apart.
-const LINE_AND_BLOCK: &str = "[(line_comment) (block_comment)] @comment";
+/// The comments of JavaScript and TypeScript, without those for linters,
+/// formatters, compilers and bundlers.
+const SCRIPT_COMMENT: &str = r##"
+    ((comment) @comment
+      (#not-match? @comment "^/[/*][*]*\\s*((eslint|oxlint|stylelint)-(disable|enable|env)\\b)")
+      (#not-match? @comment "^/[/*][*]*\\s*(eslint\\s+[\"'@/a-z0-9-]+\\s*:)")
+      (#not-match? @comment "^/[/*][*]*\\s*((prettier|oxfmt|biome|deno-lint|deno-fmt)-ignore)")
+      (#not-match? @comment "^/[/*][*]*\\s*(tslint:|noinspection\\s|webpack[A-Z][A-Za-z]*:)")
+      (#not-match? @comment "^/[/*][*]*\\s*((istanbul|c8|v8)\\s+ignore\\s)")
+      (#not-match? @comment "^/[/*][*]*\\s*(@ts-(check|nocheck|ignore|expect-error)\\b)")
+      (#not-match? @comment "^/[/*][*]*\\s*(@vite-ignore\\b|[$]Flow[A-Z])")
+      (#not-match? @comment "^/[/*][*]*\\s*([#@]\\s*source(Mapping)?URL=|[#@]__[A-Z_]+__)"))
+"##;
 
 static CLOJURE: Grammar = Grammar {
     name: "clojure",
@@ -118,12 +130,13 @@ static CLOJURE: Grammar = Grammar {
     // does takes longer to compile than most files take to check.
     // `default-to` and the like define nothing, and a `defmethod` has no
     // docstring: its string is what it dispatches on. Only the name after
-    // the namespace counts: `deferred/chain` defines nothing.
+    // the namespace counts: `deferred/chain` defines nothing. Any macro can
+    // be a definer, so words that aren't one are what's listed.
     query: r#"
         (comment) @comment
         (list_lit (sym_lit) @definer
           (#match? @definer "^([^/]*/)?(def[^/]*|ns)$")
-          (#not-match? @definer "^([^/]*/)?(defmethod|default[^/]*)$")) @form
+          (#not-match? @definer "^([^/]*/)?(defmethod|default[^/]*|(defer|deferred|deflate|defeat|defend|defuse)([^a-z/][^/]*)?)$")) @form
     "#,
     compiled: OnceLock::new(),
 };
@@ -136,7 +149,20 @@ static GO: Grammar = Grammar {
     doc: &[],
     not_doc: &[],
     dialect: Dialect::Markdown,
-    query: COMMENT,
+    // The first two patterns are what `go doc` takes for directives, which
+    // have no space after `//`. The comment above `import "C"` is C.
+    query: r##"
+        ((comment) @comment
+          (#not-match? @comment "^//[a-z0-9]+:[a-z0-9]")
+          (#not-match? @comment "^//(line|extern|export) ")
+          (#not-match? @comment "^//\\s*([+][a-z]|#nosec\\b)")
+          (#not-match? @comment "^//\\s*nolint(:|\\s*(//|$))")
+          (#not-match? @comment "^//\\s*(lint:(file-)?ignore|noinspection)\\s"))
+        ((import_declaration (import_spec path: (_) @path)) @code_above
+          (#eq? @path "\"C\""))
+        ((import_spec_list (import_spec path: (_) @path) @code_above)
+          (#eq? @path "\"C\""))
+    "##,
     compiled: OnceLock::new(),
 };
 
@@ -149,7 +175,11 @@ static JAVA: Grammar = Grammar {
     // To Javadoc, `/***` starts documentation too.
     not_doc: &["////"],
     dialect: Dialect::Javadoc,
-    query: LINE_AND_BLOCK,
+    query: r##"
+        ([(line_comment) (block_comment)] @comment
+          (#not-match? @comment "^/[/*]\\s*((NOSONAR|NOPMD)\\b|noinspection\\s)")
+          (#not-match? @comment "^/[/*]\\s*(CHECKSTYLE[.:]|checkstyle:|@formatter:|spotless:|[$]NON-NLS-)"))
+    "##,
     compiled: OnceLock::new(),
 };
 
@@ -161,7 +191,7 @@ static JAVASCRIPT: Grammar = Grammar {
     doc: C_DOC,
     not_doc: C_NOT_DOC,
     dialect: Dialect::Jsdoc,
-    query: COMMENT,
+    query: SCRIPT_COMMENT,
     compiled: OnceLock::new(),
 };
 
@@ -173,12 +203,15 @@ static PYTHON: Grammar = Grammar {
     doc: &[],
     not_doc: &[],
     dialect: Dialect::Doctest,
-    query: "
-        (comment) @comment
+    query: r##"
+        ((comment) @comment
+          (#not-match? @comment "^#+\\s*(type:\\s*ignore\\b|(noqa|NOQA|nosec)\\b)")
+          (#not-match? @comment "^#+\\s*((pylint|pragma|mypy|pyright|ruff|flake8|isort|yapf):)")
+          (#not-match? @comment "^#+\\s*(fmt:\\s*(off|on|skip)\\b|noinspection\\s|-[*]-)"))
         (module . (comment)* . (expression_statement . (string) @doc .))
         (class_definition body: (block . (expression_statement . (string) @doc .)))
         (function_definition body: (block . (expression_statement . (string) @doc .)))
-    ",
+    "##,
     compiled: OnceLock::new(),
 };
 
@@ -190,7 +223,7 @@ static RUST: Grammar = Grammar {
     doc: C_DOC,
     not_doc: C_NOT_DOC,
     dialect: Dialect::Markdown,
-    query: LINE_AND_BLOCK,
+    query: "[(line_comment) (block_comment)] @comment",
     compiled: OnceLock::new(),
 };
 
@@ -202,7 +235,7 @@ static TSX: Grammar = Grammar {
     doc: C_DOC,
     not_doc: C_NOT_DOC,
     dialect: Dialect::Jsdoc,
-    query: COMMENT,
+    query: SCRIPT_COMMENT,
     compiled: OnceLock::new(),
 };
 
@@ -214,7 +247,7 @@ static TYPESCRIPT: Grammar = Grammar {
     doc: C_DOC,
     not_doc: C_NOT_DOC,
     dialect: Dialect::Jsdoc,
-    query: COMMENT,
+    query: SCRIPT_COMMENT,
     compiled: OnceLock::new(),
 };
 
@@ -301,6 +334,7 @@ fn comments(language: Language, source: &str) -> Result<Vec<Comment<'_>>, String
     let tree = parser.parse(source, None).ok_or("its parser gave up")?;
 
     let mut found: Vec<(Range<usize>, bool)> = Vec::new();
+    let mut code = HashSet::new();
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
     while let Some(m) = matches.next() {
@@ -312,9 +346,12 @@ fn comments(language: Language, source: &str) -> Result<Vec<Comment<'_>>, String
             .or_else(|| docstring_in(captured("form")?, captured("definer")?, source));
         found.extend(captured("comment").map(|node| (node.byte_range(), false)));
         found.extend(doc.map(|node| (node.byte_range(), true)));
+        code.extend(captured("code_above").map(|node| node.start_byte()));
     }
     found.sort_by_key(|(range, _)| (range.start, range.end));
     found.dedup();
+    let code = with_comments_above(source, &found, code);
+    found.retain(|(range, _)| !code.contains(&range.start));
     Ok(found
         .into_iter()
         .filter_map(|(range, is_doc)| {
@@ -326,6 +363,26 @@ fn comments(language: Language, source: &str) -> Result<Vec<Comment<'_>>, String
             }
         })
         .collect())
+}
+
+/// `code`, where code starts, with where the comments right above it do. Of
+/// comments with no blank line between them, all are above it.
+fn with_comments_above(
+    source: &str,
+    comments: &[(Range<usize>, bool)],
+    mut code: HashSet<usize>,
+) -> HashSet<usize> {
+    if code.is_empty() {
+        return code;
+    }
+    for (range, _) in comments.iter().rev() {
+        let gap = source.get(range.end..).map_or(0, whitespace);
+        let next = range.end + gap;
+        if code.contains(&next) && source[range.end..next].matches('\n').count() <= 1 {
+            code.insert(range.start);
+        }
+    }
+    code
 }
 
 /// What defines a name but gives it no value, so that a string at the end
@@ -1612,6 +1669,144 @@ mod tests {
     fn a_clojure_namespace_defines_nothing() {
         let src = "(deferred/success! result \"utilize\" executor)\n(default-schema/defn f \"Doc f.\" [x])\n";
         assert_eq!(prose(Language::Clojure, src), ["Doc f."]);
+    }
+
+    #[test]
+    fn clojure_words_that_start_with_def_define_nothing() {
+        for name in [
+            "defer",
+            "deferred",
+            "d/deferred",
+            "defer-to",
+            "deflate",
+            "default-to",
+        ] {
+            let src = format!("({name} result \"utilize\" executor)\n");
+            assert_eq!(prose(Language::Clojure, &src), [""; 0], "{name}");
+        }
+        for name in [
+            "defendpoint",
+            "deferror",
+            "def*",
+            "defn-spec",
+            "defprotocol+",
+        ] {
+            let src = format!("({name} f \"Doc f.\" [x])\n");
+            assert_eq!(prose(Language::Clojure, &src), ["Doc f."], "{name}");
+        }
+    }
+
+    #[test]
+    fn instructions_to_tools_are_not_prose() {
+        for (language, instructions) in [
+            (
+                Language::Go,
+                &[
+                    "//go:generate stringer -type=Pill",
+                    "//go:linkname now now",
+                    "//line foo.go:10",
+                    "//export Sum",
+                    "//nolint",
+                    "//nolint:errcheck // why",
+                    "// +build linux",
+                    "// +kubebuilder:object:root=true",
+                    "// #nosec G101",
+                    "//lint:ignore SA1000 why",
+                ][..],
+            ),
+            (
+                Language::Java,
+                &[
+                    "//noinspection unchecked",
+                    "// NOSONAR",
+                    "// CHECKSTYLE:OFF",
+                    "// @formatter:off",
+                    "//$NON-NLS-1$",
+                ],
+            ),
+            (
+                Language::Javascript,
+                &[
+                    "// eslint-disable-next-line no-console -- why",
+                    "/* eslint-disable */",
+                    "/* eslint no-console: \"error\" */",
+                    "// prettier-ignore",
+                    "/* istanbul ignore next */",
+                    "/* webpackChunkName: \"a\" */",
+                    "//# sourceMappingURL=a.js.map",
+                    "/* @__PURE__ */",
+                ],
+            ),
+            (Language::Tsx, &["// @ts-expect-error why", "// @ts-ignore"]),
+            (Language::Typescript, &["// @ts-nocheck"]),
+            (
+                Language::Python,
+                &[
+                    "# type: ignore[attr-defined]",
+                    "# noqa: E501",
+                    "# NOQA",
+                    "# pylint: disable=invalid-name",
+                    "# pragma: no cover",
+                    "# fmt: off",
+                    "# -*- coding: utf-8 -*-",
+                ],
+            ),
+        ] {
+            for instruction in instructions {
+                assert_eq!(prose(language, instruction), [""; 0], "{instruction}");
+            }
+        }
+    }
+
+    #[test]
+    fn prose_that_resembles_an_instruction_is_checked() {
+        for (language, src, text) in [
+            (Language::Go, "// note:this is prose", "note:this is prose"),
+            (Language::Go, "// line by line", "line by line"),
+            (
+                Language::Go,
+                "// nolint is a comment",
+                "nolint is a comment",
+            ),
+            (Language::Javascript, "// eslint is slow", "eslint is slow"),
+            (
+                Language::Javascript,
+                "// eslint-disabled code",
+                "eslint-disabled code",
+            ),
+            (Language::Python, "# type: the kind", "type: the kind"),
+            (Language::Python, "# format: a string", "format: a string"),
+        ] {
+            assert_eq!(prose(language, src), [text]);
+        }
+    }
+
+    #[test]
+    fn an_instruction_does_not_join_the_comment_above() {
+        let src = "// Now is the time.\n//go:linkname now now\nfunc now()\n";
+        assert_eq!(prose(Language::Go, src), ["Now is the time."]);
+    }
+
+    #[test]
+    fn a_cgo_preamble_is_code() {
+        for (src, expected) in [
+            (
+                "// Text\n\n// #include <a.h>\n// int utilize;\nimport \"C\"\n",
+                vec!["Text"],
+            ),
+            ("/*\nint utilize;\n*/\nimport \"C\" // Why\n", vec!["Why"]),
+            ("// int a;\n/* int b; */\nimport \"C\"\n", vec![]),
+            (
+                "import (\n\t// Text\n\t\"fmt\"\n\t// int utilize;\n\t\"C\"\n)\n",
+                vec!["Text"],
+            ),
+            // A blank line ends a preamble, and other imports have none.
+            ("// Text\n\nimport \"C\"\n", vec!["Text"]),
+            ("// Text\nimport \"fmt\"\n", vec!["Text"]),
+        ] {
+            let src = format!("package a\n\n{src}");
+            assert_eq!(prose(Language::Go, &src), expected, "{src}");
+        }
     }
 
     #[test]

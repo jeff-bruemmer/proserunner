@@ -398,10 +398,12 @@ impl Scanner<'_> {
         if skips {
             self.skip += 1;
         }
-        if name == "a" {
+        // A link in skipped content has no text, and ends none around it.
+        let shown = self.skip == 0;
+        if name == "a" && shown {
             self.end_open_link(at);
         }
-        let link = is_link(name, attributes.href).then_some(LinkStart {
+        let link = (shown && is_link(name, attributes.href)).then_some(LinkStart {
             at,
             block: self.blocks.len(),
         });
@@ -691,6 +693,18 @@ mod tests {
         let src = "<p>Read <a href=x> <b>here</b> </a>, <a id=y>not</a>.</p><a href=z><p>One</p></a><p>Two</p>";
         let blocks = scan(src, Options::default()).blocks;
         assert_eq!(super::super::tests::links(&blocks), ["here", "One"]);
+    }
+
+    #[test]
+    fn a_link_in_skipped_content_leaves_the_one_around_it_whole() {
+        for name in ["template", "noscript", "svg"] {
+            let src =
+                format!("<p><a href=x>here<{name}><a href=y>z</a></{name}> is the guide</a></p>");
+            let blocks = scan(&src, Options::default()).blocks;
+            let links = super::super::tests::links(&blocks);
+            assert_eq!(links.len(), 1, "{src}");
+            assert!(links[0].ends_with("is the guide"), "{src}: {links:?}");
+        }
     }
 
     #[test]

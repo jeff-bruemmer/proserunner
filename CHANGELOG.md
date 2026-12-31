@@ -50,8 +50,8 @@ A rewrite in Rust. See [Upgrading from 0.8](docs/upgrading.md).
   was a repeated word, and other formats didn't check it.
 - `link-text` is a new built-in rule, for links that only say "here",
   "this page", "learn more" and the like.
-- A file of source code that's named is checked: its comments are prose.
-  It was an error.
+- A file of source code that's named is checked: its comments are prose,
+  except instructions to tools, such as `//go:generate`. It was an error.
 
 - A file that can't be checked, such as one with a misspelled directive,
   no longer hides the other files' issues. The run still exits 2, and

@@ -200,7 +200,10 @@ The comments in source code are prose, and nothing else in it is.
   comment markers; banners such as `=====`; `<pre>` and tags such as
   `@param name` and `@see Foo#bar` in Javadoc and JSDoc, and fields such
   as `:param name:` in Python's docstrings, but not what they say; the
-  value after `@default`; and `#!` lines.
+  value after `@default`; `#!` lines; the C above Go's `import "C"`; and
+  instructions to common tools, with any reason they give, such as
+  `//go:generate`, `//nolint`, `// eslint-disable-line`, `// @ts-ignore`
+  and `# noqa`.
   Python's `>>>` examples are code up to the next blank line, and so is
   what follows `@example` in JSDoc, unless a fence in it says which part
   is. A line of `~~~` is a fence, and a
