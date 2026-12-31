@@ -191,6 +191,7 @@ The comments in source code are prose, and nothing else in it is.
 
 - **Prose:** comments, and docstrings in Python and Clojure, read as
   Markdown. Line comments on lines next to each other are one comment.
+  In Clojure, the methods of a `defprotocol` have docstrings too.
   In Javadoc and JSDoc, HTML such as `<p>` and `<li>` separates
   paragraphs.
 - **Placeholders:** what Markdown has, and in Javadoc and JSDoc,
@@ -209,8 +210,9 @@ The comments in source code are prose, and nothing else in it is.
   is. A line of `~~~` is a fence, and a
   longer one is a banner.
 - **Python's sections:** what's indented below `Args:`, `Note:` and the
-  like, `.. note::` or `:param name:` is prose. Code there is indented
-  further, after a blank line. Below `Example:` and any other line,
+  like, `.. note::` or `:param name:` is prose, and each `name: …` below
+  `Args:` is a paragraph. Code there is indented further, after a blank
+  line. Below `Example:` and any other line,
   indented text after a blank line is code.
 - **`TODO` and `FIXME`** are errors in prose, but often mean to stay in
   code. To allow them there:

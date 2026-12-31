@@ -22,7 +22,7 @@ use std::mem;
 use std::ops::Range;
 use std::sync::{LazyLock, OnceLock};
 
-use regex::{Captures, Regex};
+use regex::{Captures, Match, Regex};
 use tree_sitter::{Parser, Query, QueryCursor};
 
 use super::control::{self, Directive};
@@ -429,6 +429,14 @@ impl<'src> Piece<'src> {
         text::fence(self.text)
     }
 
+    /// The fence that starts a code block after the markers of a list item,
+    /// and how far the item's text is indented.
+    fn item_fence(self) -> Option<(&'src str, usize)> {
+        let markers = LIST_MARKERS.as_ref()?.find(self.text)?;
+        let fence = text::fence(&self.text[markers.end()..])?;
+        Some((fence, markers.end()))
+    }
+
     /// Whether it ends the code block that `fence` started.
     fn closes(self, fence: &str) -> bool {
         let text = self.text.trim();
@@ -635,6 +643,11 @@ static TAG: LazyLock<Option<Regex>> =
 static FIELD: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^ {0,3}:[a-z]+(?:\s[^:]+)?:(?:\s|$)").ok());
 
+/// The markers of the list items that start on a line: `- `, or `1. - `.
+/// After more than four spaces, an item's text is code.
+static LIST_MARKERS: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^\s*(?:(?:[-*+]|[0-9]{1,9}[.)]) {1,4})+").ok());
+
 /// A directive at the start of a line of a docstring: `.. note::`.
 static RST_DIRECTIVE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^\.\. ([a-z]+)::(?:\s|$)").ok());
@@ -720,6 +733,11 @@ const PROSE_DIRECTIVES: &[&str] = &[
     "warning",
 ];
 
+/// The name and type that `line` starts with, if it's an item of a section.
+fn item(line: &str) -> Option<Match<'_>> {
+    ITEM.as_ref()?.find(line)
+}
+
 /// What the indented lines below `line` hold, if they're prose. `in_items`
 /// says whether `line` is where a section has its items.
 fn body(line: &str, in_items: bool) -> Option<Body> {
@@ -736,7 +754,7 @@ fn body(line: &str, in_items: bool) -> Option<Body> {
         .filter(|found| PROSE_DIRECTIVES.contains(&&found[1]))
         .and_then(|found| found.get(0));
     let field = || FIELD.as_ref()?.find(line);
-    let item = || ITEM.as_ref()?.find(line).filter(|_| in_items);
+    let item = || item(line).filter(|_| in_items);
     let start = directive.or_else(field).or_else(item)?;
     // A description that ends with a colon introduces code.
     let description = line[start.end()..].trim_end();
@@ -745,7 +763,8 @@ fn body(line: &str, in_items: bool) -> Option<Body> {
 
 /// The lines of a docstring without the indentation that says which section,
 /// directive or field they belong to, since it would make code of them in
-/// Markdown. What's indented more than that keeps the rest.
+/// Markdown. What's indented more than that keeps the rest. Each item of a
+/// section is a paragraph of its own.
 fn without_body_indent(lines: Vec<Piece<'_>>) -> Vec<Piece<'_>> {
     let mut out = Vec::with_capacity(lines.len());
     // The bodies that the line is in, each with its indentation.
@@ -761,8 +780,12 @@ fn without_body_indent(lines: Vec<Piece<'_>>) -> Vec<Piece<'_>> {
         {}
         let (outer, kind) = bodies.last().copied().unwrap_or((0, Body::Prose));
         let line = whole.skip(outer);
+        let in_items = kind == Body::Items;
+        if in_items && item(line.text).is_some() {
+            out.push(line.until(0));
+        }
         if line.indent() == 0
-            && let Some(body) = body(line.text, kind == Body::Items)
+            && let Some(body) = body(line.text, in_items)
         {
             let indent = lines[i + 1..]
                 .iter()
@@ -983,6 +1006,9 @@ enum Code<'src> {
     /// In a fence that's indented as code is. It's a fence in a list item,
     /// or text in an example, and either ends with the indentation.
     IndentedFence(&'src str),
+    /// In a fence on the line that a list item starts on. It ends with the
+    /// item, whose text is indented this far.
+    ItemFence(&'src str, usize),
     /// After `@example`, up to the next tag.
     Example,
     /// After `>>>`, up to a blank line.
@@ -1019,10 +1045,23 @@ impl<'src> Comment<'src> {
         self.is_code_after(name, i).then_some((Code::Example, rest))
     }
 
+    /// Whether `line` is past the list item or the indentation that `code`
+    /// is in.
+    fn is_past(code: Code<'_>, line: Piece<'src>) -> bool {
+        let is_inside = match code {
+            Code::IndentedFence(_) => line.is_indented(),
+            Code::ItemFence(_, indent) => line.indent() >= indent || line.is_indented(),
+            Code::Fence(_) | Code::Example | Code::Doctest => true,
+        };
+        !line.is_blank() && !is_inside
+    }
+
     /// Whether `line` ends `code`.
     fn ends(&self, code: Code<'_>, line: Piece<'src>) -> bool {
         match code {
-            Code::Fence(open) | Code::IndentedFence(open) => line.closes(open),
+            Code::Fence(open) | Code::IndentedFence(open) | Code::ItemFence(open, _) => {
+                line.closes(open)
+            }
             Code::Example => self.tag(line).is_some(),
             Code::Doctest => line.is_blank(),
         }
@@ -1080,19 +1119,14 @@ impl<'src> Comment<'src> {
                 }
                 continue;
             }
-            if matches!(code, Some(Code::IndentedFence(_)))
-                && !line.is_blank()
-                && !line.is_indented()
-            {
-                code = None;
-            }
+            code = code.filter(|&code| !Self::is_past(code, line));
             if let Some(open) = code {
                 let ended = self.ends(open, line);
                 if ended {
                     code = None;
                 }
                 // The source's own closing fence is part of the code.
-                if !ended || matches!(open, Code::Fence(_) | Code::IndentedFence(_)) {
+                if !ended || !matches!(open, Code::Example | Code::Doctest) {
                     out.push_line(line);
                     continue;
                 }
@@ -1127,11 +1161,17 @@ impl<'src> Comment<'src> {
                 out.insert("\n", line.at);
                 line = rest;
             }
-            code = line.fence().map(if line.is_indented() {
-                Code::IndentedFence
-            } else {
-                Code::Fence
-            });
+            code = line
+                .fence()
+                .map(if line.is_indented() {
+                    Code::IndentedFence
+                } else {
+                    Code::Fence
+                })
+                .or_else(|| {
+                    let (fence, indent) = line.item_fence()?;
+                    Some(Code::ItemFence(fence, indent))
+                });
             if code.is_some() || indented {
                 out.push(line);
             } else {
@@ -1912,6 +1952,25 @@ mod tests {
     }
 
     #[test]
+    fn a_fence_on_a_list_items_line_ends() {
+        for open in ["- ```", "* ~~~", "1. ```rust", "- - ```"] {
+            let fence = if open.contains('~') { "~~~" } else { "```" };
+            let indent = " ".repeat(open.find(fence).unwrap());
+            // The fence can close, or end with its item.
+            for close in [format!("// {indent}{fence}\n"), String::new()] {
+                let src = format!(
+                    "// {open}\n// {indent}let utilize = 1;\n//\n// {indent}proserunner-disable\n{close}//\n// proserunner-disable a/b\n// Text\n"
+                );
+                let scanned = scan_as(Format::Code(Language::Rust), &src, Options::default());
+                assert_eq!(scanned.directives.len(), 1, "{src}");
+                assert_eq!(texts(&scanned.blocks), ["Text"], "{src}");
+            }
+        }
+        let src = "/**\n * - ```\n *   let x = 1;\n *   ```\n *\n * @param {string} name Name of it\n */\n";
+        assert_eq!(prose(Language::Javascript, src), ["Name of it"]);
+    }
+
+    #[test]
     fn a_sentence_that_wraps_before_a_directives_name_is_prose() {
         let scan = |src: &str| scan_as(Format::Code(Language::Rust), src, Options::default());
         let scanned = scan("// To turn a rule off, write\n// proserunner-disable to the end.\n");
@@ -2002,6 +2061,24 @@ mod tests {
     }
 
     #[test]
+    fn clojure_protocol_methods_have_docstrings() {
+        let src = "(defprotocol P\n \"The protocol.\"\n :extend-via-metadata true\n (a [this] [this b] \"Doc a.\")\n (^String b [this] \"Doc b.\" #_ 1)\n (c [this]))\n(clojure.core/defprotocol Q (d [this] \"Doc d.\"))\n(definterface R (e [this] \"utilize\"))\n";
+        assert_eq!(
+            prose(Language::Clojure, src),
+            ["The protocol.", "Doc a.", "Doc b.", "Doc d."]
+        );
+    }
+
+    #[test]
+    fn stacked_clojure_discards_each_discard_a_form() {
+        let src = "(def a \"utilize\" #_ #_ old 1)\n(defn b #_ #_ :old 1 \"Doc b.\" [x])\n(defn c #_ #_ 1 #_ 2 3 \"Doc c.\" [x])\n(defn d #_ #_ #_ 1 2 3 \"Doc d.\" [x])\n";
+        assert_eq!(
+            prose(Language::Clojure, src),
+            ["Doc b.", "Doc c.", "Doc d."]
+        );
+    }
+
+    #[test]
     fn a_directive_that_ends_a_block_comment_ends_with_it() {
         let end = |src: &str| {
             scan_as(Format::Code(Language::Javascript), src, Options::default()).directives[0].end
@@ -2031,14 +2108,23 @@ mod tests {
             (
                 "    Args:\n        a: One.\n\n            Two.\n\n        **b (dict[str, int], optional): Three.",
                 vec![
-                    "Args: a: One.",
+                    "Args:",
+                    "a: One.",
                     "Two.",
                     "**b (dict[str, int], optional): Three.",
                 ],
             ),
             (
                 "    Args:\n        a: Such as:\n\n            code()\n\n        b: Two.",
-                vec!["Args: a: Such as:", "b: Two."],
+                vec!["Args:", "a: Such as:", "b: Two."],
+            ),
+            (
+                "    Args:\n        src: Where to read, or\n            None for dst\n        dst: Where to write",
+                vec![
+                    "Args:",
+                    "src: Where to read, or None for dst",
+                    "dst: Where to write",
+                ],
             ),
             (
                 "    :param a: One.\n\n        Two.\n    :return: Three.",

@@ -24,7 +24,10 @@ static NOT_DEFINER: LazyLock<Option<Regex>> = LazyLock::new(|| {
 
 /// What defines a name but gives it no value, so that a string at the end
 /// of the form is a docstring.
-const VALUELESS_DEFINERS: &[&str] = &["ns", "defprotocol"];
+const VALUELESS_DEFINERS: &[&str] = &["ns", PROTOCOL];
+
+/// What defines methods, each of which can end with a docstring.
+const PROTOCOL: &str = "defprotocol";
 
 /// The most prefixes, such as `'` and `#_`, that a form can be inside. The
 /// reader calls itself for each, and limits only how deep lists nest.
@@ -49,7 +52,8 @@ pub(super) fn comments(source: &str) -> Result<Vec<(Range<usize>, bool)>, String
         .collect();
     let mut unread = lispexp::parse(source, &options).data;
     while let Some(form) = unread.pop() {
-        found.extend(docstring(&form).map(|range| (range, true)));
+        let docstrings = docstring(&form).into_iter().chain(method_docstrings(&form));
+        found.extend(docstrings.map(|range| (range, true)));
         unread.extend(parts(form));
     }
     Ok(found)
@@ -97,26 +101,68 @@ fn parts(form: Datum<'_>) -> Vec<Datum<'_>> {
 /// after the name, or after the schema of what it returns. When it's the
 /// last thing in the form it's the value, if the form has one.
 fn docstring(form: &Datum<'_>) -> Option<Range<usize>> {
-    let DatumKind::List {
-        delim: Delim::Round,
-        items,
-        ..
-    } = &form.kind
-    else {
-        return None;
-    };
-    let mut parts = items.iter().filter(|part| !is_discarded(part));
+    let mut parts = read_parts(form);
     let definer = parts.next()?.as_symbol().filter(|name| defines(name))?;
     without_metadata(parts.next()?).as_symbol()?;
     let mut doc = parts.next()?;
     if doc.as_keyword().is_some() {
         doc = parts.nth(1)?;
     }
-    let name = definer.rsplit_once('/').map_or(definer, |(_, name)| name);
-    let is_doc = parts.next().is_some() || VALUELESS_DEFINERS.contains(&name);
-    // A regex is a string to the reader.
-    let is_string = doc.as_str().is_some_and(|text| text.starts_with('"'));
-    (is_string && is_doc).then(|| doc.span.into())
+    let is_doc = parts.next().is_some() || VALUELESS_DEFINERS.contains(&unqualified(definer));
+    string(doc).filter(|_| is_doc)
+}
+
+/// Where the docstrings of the methods of `form` are, if it's a protocol.
+fn method_docstrings(form: &Datum<'_>) -> Vec<Range<usize>> {
+    let mut parts = read_parts(form);
+    let is_protocol = parts
+        .next()
+        .and_then(Datum::as_symbol)
+        .is_some_and(|name| unqualified(name) == PROTOCOL);
+    if !is_protocol {
+        return Vec::new();
+    }
+    parts.filter_map(method_docstring).collect()
+}
+
+/// Where the docstring of a protocol's `method` is: `(name [this] "…")`.
+fn method_docstring(method: &Datum<'_>) -> Option<Range<usize>> {
+    let mut parts = read_parts(method);
+    without_metadata(parts.next()?).as_symbol()?;
+    string(parts.last()?)
+}
+
+/// Where `form` is, if it's a string. A regex is one to the reader.
+fn string(form: &Datum<'_>) -> Option<Range<usize>> {
+    form.as_str()
+        .filter(|text| text.starts_with('"'))
+        .map(|_| form.span.into())
+}
+
+/// `name` without its namespace.
+fn unqualified(name: &str) -> &str {
+    name.rsplit_once('/').map_or(name, |(_, name)| name)
+}
+
+/// What Clojure reads in `form`, if it's a list in parentheses. In
+/// `#_ #_ a b`, the first `#_` discards `b`, which is beside it here.
+fn read_parts<'a, 'src>(form: &'a Datum<'src>) -> impl Iterator<Item = &'a Datum<'src>> {
+    let items = match &form.kind {
+        DatumKind::List {
+            delim: Delim::Round,
+            items,
+            ..
+        } => items.as_slice(),
+        _ => &[],
+    };
+    // How many forms are still to be discarded.
+    let mut owed = 0_usize;
+    items.iter().filter(move |item| {
+        let discards = discards(item);
+        let is_read = discards == 0 && owed == 0;
+        owed = (owed + discards).saturating_sub(1);
+        is_read
+    })
 }
 
 fn defines(name: &str) -> bool {
@@ -124,15 +170,19 @@ fn defines(name: &str) -> bool {
     matches(&DEFINER) && !matches(&NOT_DEFINER)
 }
 
-/// Whether it's `#_ form`, which Clojure doesn't read.
-fn is_discarded(form: &Datum<'_>) -> bool {
-    matches!(
-        form.kind,
-        DatumKind::Prefixed {
-            prefix: Prefix::Discard,
-            ..
-        }
-    )
+/// How many `#_` are right before `form`. Clojure doesn't read it if any are.
+fn discards(mut form: &Datum<'_>) -> usize {
+    let mut count = 0;
+    while let DatumKind::Prefixed {
+        prefix: Prefix::Discard,
+        inner,
+        ..
+    } = &form.kind
+    {
+        form = inner;
+        count += 1;
+    }
+    count
 }
 
 /// `name`, for `^:private name`.
