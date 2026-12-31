@@ -1,6 +1,7 @@
-//! Comments in source code, through `tree-sitter`: the grammar says what's
-//! a comment, so a `//` in a string isn't one. Docstrings are comments
-//! too, in the languages that have them.
+//! Comments in source code, through a parser for each language, so a `//`
+//! in a string isn't one: `mesquite`, which is `tree-sitter` in Rust, and
+//! for Clojure, [`clojure`]. Docstrings are comments too, in the languages
+//! that have them.
 //!
 //! A comment's text is Markdown, which most documentation tools read it as:
 //! `` `code` `` is a placeholder and an indented example is code. Its
@@ -14,8 +15,7 @@
 //! Documentation has a [`Dialect`]: what it holds besides Markdown, such
 //! as `{@code …}` in Javadoc. [`Comment::text`] turns that into Markdown.
 //!
-//! [`Grammar`] is all there is to a language, except that [`docstring_in`]
-//! finds a Lisp's docstrings.
+//! [`Grammar`] is all there is to a language, except Clojure's parser.
 
 use std::collections::HashSet;
 use std::mem;
@@ -23,13 +23,13 @@ use std::ops::Range;
 use std::sync::{LazyLock, OnceLock};
 
 use regex::{Captures, Regex};
-use tree_sitter::{Node, Parser, Query, QueryCursor, StreamingIterator as _};
+use tree_sitter::{Parser, Query, QueryCursor};
 
 use super::control::{self, Directive};
 use super::decoded::{enclosed, whitespace};
 use super::offset_map::OffsetMap;
 use super::piece::{Piece, Text};
-use super::{Options, PLACEHOLDER, Scanned, html, markdown, text};
+use super::{Options, PLACEHOLDER, Scanned, clojure, html, markdown, text};
 use crate::prose::ends_with_mark;
 
 /// A programming language whose comments are checked.
@@ -81,7 +81,7 @@ struct Grammar {
     name: &'static str,
     /// Lowercase, without the dot.
     extensions: &'static [&'static str],
-    language: fn() -> tree_sitter::Language,
+    syntax: Syntax,
     /// What starts a line comment.
     line: &'static str,
     /// What starts a comment that's documentation.
@@ -89,13 +89,32 @@ struct Grammar {
     /// What starts one that isn't, though it starts with one of `doc`.
     not_doc: &'static [&'static str],
     dialect: Dialect,
+}
+
+/// What finds a language's comments.
+enum Syntax {
+    Clojure,
+    TreeSitter(TreeSitter),
+}
+
+struct TreeSitter {
+    language: fn() -> tree_sitter::Language,
     /// Captures `@comment`, each comment with its markers, and `@doc`, each
-    /// docstring with its quotes. A Lisp's captures `@form` instead, each
-    /// list with a `@definer` such as `defn` in it. `@code_above` is what
-    /// the comment right above is code for.
+    /// docstring with its quotes. `@code_above` is what the comment right
+    /// above is code for.
     query: &'static str,
     /// `query`, compiled once a run.
     compiled: OnceLock<Result<Query, String>>,
+}
+
+impl Syntax {
+    const fn tree_sitter(language: fn() -> tree_sitter::Language, query: &'static str) -> Self {
+        Syntax::TreeSitter(TreeSitter {
+            language,
+            query,
+            compiled: OnceLock::new(),
+        })
+    }
 }
 
 /// What starts documentation in languages with `//` and `/* */` comments.
@@ -121,37 +140,25 @@ const SCRIPT_COMMENT: &str = r##"
 static CLOJURE: Grammar = Grammar {
     name: "clojure",
     extensions: &["clj", "cljs", "cljc", "bb"],
-    language: || tree_sitter_clojure_orchard::LANGUAGE.into(),
     line: ";",
     doc: &[],
     not_doc: &[],
     dialect: Dialect::Markdown,
-    // Where in a form its docstring is, `docstring_in` says: a query that
-    // does takes longer to compile than most files take to check.
-    // `default-to` and the like define nothing, and a `defmethod` has no
-    // docstring: its string is what it dispatches on. Only the name after
-    // the namespace counts: `deferred/chain` defines nothing. Any macro can
-    // be a definer, so words that aren't one are what's listed.
-    query: r#"
-        (comment) @comment
-        (list_lit (sym_lit) @definer
-          (#match? @definer "^([^/]*/)?(def[^/]*|ns)$")
-          (#not-match? @definer "^([^/]*/)?(defmethod|default[^/]*|(defer|deferred|deflate|defeat|defend|defuse)([^a-z/][^/]*)?)$")) @form
-    "#,
-    compiled: OnceLock::new(),
+    syntax: Syntax::Clojure,
 };
 
 static GO: Grammar = Grammar {
     name: "go",
     extensions: &["go"],
-    language: || tree_sitter_go::LANGUAGE.into(),
     line: "//",
     doc: &[],
     not_doc: &[],
     dialect: Dialect::Markdown,
     // The first two patterns are what `go doc` takes for directives, which
     // have no space after `//`. The comment above `import "C"` is C.
-    query: r##"
+    syntax: Syntax::tree_sitter(
+        || tree_sitter_go::LANGUAGE.into(),
+        r##"
         ((comment) @comment
           (#not-match? @comment "^//[a-z0-9]+:[a-z0-9]")
           (#not-match? @comment "^//(line|extern|export) ")
@@ -163,47 +170,47 @@ static GO: Grammar = Grammar {
         ((import_spec_list (import_spec path: (_) @path) @code_above)
           (#eq? @path "\"C\""))
     "##,
-    compiled: OnceLock::new(),
+    ),
 };
 
 static JAVA: Grammar = Grammar {
     name: "java",
     extensions: &["java"],
-    language: || tree_sitter_java::LANGUAGE.into(),
     line: "//",
     doc: C_DOC,
     // To Javadoc, `/***` starts documentation too.
     not_doc: &["////"],
     dialect: Dialect::Javadoc,
-    query: r##"
+    syntax: Syntax::tree_sitter(
+        || tree_sitter_java::LANGUAGE.into(),
+        r##"
         ([(line_comment) (block_comment)] @comment
           (#not-match? @comment "^/[/*]\\s*((NOSONAR|NOPMD)\\b|noinspection\\s)")
           (#not-match? @comment "^/[/*]\\s*(CHECKSTYLE[.:]|checkstyle:|@formatter:|spotless:|[$]NON-NLS-)"))
     "##,
-    compiled: OnceLock::new(),
+    ),
 };
 
 static JAVASCRIPT: Grammar = Grammar {
     name: "javascript",
     extensions: &["js", "jsx", "mjs", "cjs"],
-    language: || tree_sitter_javascript::LANGUAGE.into(),
     line: "//",
     doc: C_DOC,
     not_doc: C_NOT_DOC,
     dialect: Dialect::Jsdoc,
-    query: SCRIPT_COMMENT,
-    compiled: OnceLock::new(),
+    syntax: Syntax::tree_sitter(|| tree_sitter_javascript::LANGUAGE.into(), SCRIPT_COMMENT),
 };
 
 static PYTHON: Grammar = Grammar {
     name: "python",
     extensions: &["py", "pyi"],
-    language: || tree_sitter_python::LANGUAGE.into(),
     line: "#",
     doc: &[],
     not_doc: &[],
     dialect: Dialect::Doctest,
-    query: r##"
+    syntax: Syntax::tree_sitter(
+        || tree_sitter_python::LANGUAGE.into(),
+        r##"
         ((comment) @comment
           (#not-match? @comment "^#+\\s*(type:\\s*ignore\\b|(noqa|NOQA|nosec)\\b)")
           (#not-match? @comment "^#+\\s*((pylint|pragma|mypy|pyright|ruff|flake8|isort|yapf):)")
@@ -212,43 +219,43 @@ static PYTHON: Grammar = Grammar {
         (class_definition body: (block . (expression_statement . (string) @doc .)))
         (function_definition body: (block . (expression_statement . (string) @doc .)))
     "##,
-    compiled: OnceLock::new(),
+    ),
 };
 
 static RUST: Grammar = Grammar {
     name: "rust",
     extensions: &["rs"],
-    language: || tree_sitter_rust::LANGUAGE.into(),
     line: "//",
     doc: C_DOC,
     not_doc: C_NOT_DOC,
     dialect: Dialect::Markdown,
-    query: "[(line_comment) (block_comment)] @comment",
-    compiled: OnceLock::new(),
+    syntax: Syntax::tree_sitter(
+        || tree_sitter_rust::LANGUAGE.into(),
+        "[(line_comment) (block_comment)] @comment",
+    ),
 };
 
 static TSX: Grammar = Grammar {
     name: "tsx",
     extensions: &["tsx"],
-    language: || tree_sitter_typescript::LANGUAGE_TSX.into(),
     line: "//",
     doc: C_DOC,
     not_doc: C_NOT_DOC,
     dialect: Dialect::Jsdoc,
-    query: SCRIPT_COMMENT,
-    compiled: OnceLock::new(),
+    syntax: Syntax::tree_sitter(|| tree_sitter_tsx::LANGUAGE.into(), SCRIPT_COMMENT),
 };
 
 static TYPESCRIPT: Grammar = Grammar {
     name: "typescript",
     extensions: &["ts", "mts", "cts"],
-    language: || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
     line: "//",
     doc: C_DOC,
     not_doc: C_NOT_DOC,
     dialect: Dialect::Jsdoc,
-    query: SCRIPT_COMMENT,
-    compiled: OnceLock::new(),
+    syntax: Syntax::tree_sitter(
+        || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        SCRIPT_COMMENT,
+    ),
 };
 
 /// Every language, by name.
@@ -289,17 +296,6 @@ impl Language {
             Language::Typescript => &TYPESCRIPT,
         }
     }
-
-    fn query(self) -> Result<&'static Query, String> {
-        let grammar = self.grammar();
-        grammar
-            .compiled
-            .get_or_init(|| {
-                Query::new(&(grammar.language)(), grammar.query).map_err(|e| e.to_string())
-            })
-            .as_ref()
-            .map_err(Clone::clone)
-    }
 }
 
 /// Whether `c` is in what starts a line comment, `///` and `//!` included,
@@ -323,35 +319,17 @@ pub(super) fn scan(language: Language, source: &str, options: Options<'_>) -> Sc
     Scanned::new(blocks, directives)
 }
 
+/// What a parser finds: where each comment is, and each docstring, for
+/// which the flag is set, in order.
+type Found = Vec<(Range<usize>, bool)>;
+
 /// The comments and docstrings of `source`, in order.
 fn comments(language: Language, source: &str) -> Result<Vec<Comment<'_>>, String> {
     let grammar = language.grammar();
-    let query = language.query()?;
-    let mut parser = Parser::new();
-    parser
-        .set_language(&(grammar.language)())
-        .map_err(|e| e.to_string())?;
-    let tree = parser.parse(source, None).ok_or("its parser gave up")?;
-
-    let mut found: Vec<(Range<usize>, bool)> = Vec::new();
-    let mut code = HashSet::new();
-    let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
-    while let Some(m) = matches.next() {
-        let captured = |name: &str| {
-            let index = query.capture_index_for_name(name)?;
-            m.nodes_for_capture_index(index).next()
-        };
-        let doc = captured("doc")
-            .or_else(|| docstring_in(captured("form")?, captured("definer")?, source));
-        found.extend(captured("comment").map(|node| (node.byte_range(), false)));
-        found.extend(doc.map(|node| (node.byte_range(), true)));
-        code.extend(captured("code_above").map(|node| node.start_byte()));
-    }
-    found.sort_by_key(|(range, _)| (range.start, range.end));
-    found.dedup();
-    let code = with_comments_above(source, &found, code);
-    found.retain(|(range, _)| !code.contains(&range.start));
+    let found = match &grammar.syntax {
+        Syntax::Clojure => in_order(clojure::comments(source)?),
+        Syntax::TreeSitter(syntax) => syntax.comments(source)?,
+    };
     Ok(found
         .into_iter()
         .filter_map(|(range, is_doc)| {
@@ -363,6 +341,48 @@ fn comments(language: Language, source: &str) -> Result<Vec<Comment<'_>>, String
             }
         })
         .collect())
+}
+
+fn in_order(mut found: Found) -> Found {
+    found.sort_by_key(|(range, _)| (range.start, range.end));
+    found.dedup();
+    found
+}
+
+impl TreeSitter {
+    fn query(&self) -> Result<&Query, String> {
+        self.compiled
+            .get_or_init(|| Query::new(&(self.language)(), self.query).map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn comments(&self, source: &str) -> Result<Found, String> {
+        let query = self.query()?;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&(self.language)())
+            .map_err(|e| e.to_string())?;
+        let tree = parser.parse(source, None).ok_or("its parser gave up")?;
+
+        let mut found = Found::new();
+        let mut code = HashSet::new();
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
+        while let Some(m) = matches.next() {
+            let captured = |name: &str| {
+                let index = query.capture_index_for_name(name)?;
+                m.nodes_for_capture_index(index).next()
+            };
+            found.extend(captured("comment").map(|node| (node.byte_range(), false)));
+            found.extend(captured("doc").map(|node| (node.byte_range(), true)));
+            code.extend(captured("code_above").map(|node| node.start_byte()));
+        }
+        let mut found = in_order(found);
+        let code = with_comments_above(source, &found, code);
+        found.retain(|(range, _)| !code.contains(&range.start));
+        Ok(found)
+    }
 }
 
 /// `code`, where code starts, with where the comments right above it do. Of
@@ -383,35 +403,6 @@ fn with_comments_above(
         }
     }
     code
-}
-
-/// What defines a name but gives it no value, so that a string at the end
-/// of the form is a docstring.
-const VALUELESS_DEFINERS: &[&str] = &["ns", "defprotocol"];
-
-/// The docstring of the Lisp `form` that `definer` starts: a string after
-/// the name it defines, or after the schema of what it returns. When it's
-/// the last thing in the form it's the value, if the form has one.
-fn docstring_in<'tree>(
-    form: Node<'tree>,
-    definer: Node<'tree>,
-    source: &str,
-) -> Option<Node<'tree>> {
-    // To the grammar a comment or a discarded `#_ form` is a form too.
-    let is_code = |n: &Node<'_>| !matches!(n.kind(), "comment" | "dis_expr");
-    let mut cursor = form.walk();
-    let mut parts = form.named_children(&mut cursor).filter(is_code);
-    if parts.next()? != definer || parts.next()?.kind() != "sym_lit" {
-        return None;
-    }
-    let mut doc = parts.next()?;
-    if doc.kind() == "kwd_lit" {
-        doc = parts.nth(1)?;
-    }
-    let name = source.get(definer.byte_range())?;
-    let name = name.rsplit_once('/').map_or(name, |(_, name)| name);
-    let is_doc = parts.next().is_some() || VALUELESS_DEFINERS.contains(&name);
-    (doc.kind() == "str_lit" && is_doc).then_some(doc)
 }
 
 /// A line of a comment's text, without its markers.
@@ -1292,7 +1283,9 @@ mod tests {
     #[test]
     fn languages_are_by_name_and_their_queries_compile() {
         for language in Language::all() {
-            assert!(language.query().is_ok(), "{:?}", language.query().err());
+            if let Syntax::TreeSitter(syntax) = &language.grammar().syntax {
+                assert_eq!(syntax.query().err(), None);
+            }
         }
         assert!(Language::all().is_sorted_by_key(Language::name));
     }
@@ -1823,6 +1816,30 @@ mod tests {
                 "One", "two", "Doc e.", "Three", "Four", "Doc f.", "Doc g.", "Five"
             ]
         );
+    }
+
+    #[test]
+    fn a_clojure_regex_is_not_a_docstring_and_a_discarded_form_has_one() {
+        let src = "(def a #\"utilize\" 1)\n#_(defn b \"Doc b.\" [x])\n#?(:clj (defn c \"Doc c.\" [x]))\n(def d \\\" \\; 1) ; One\n";
+        assert_eq!(prose(Language::Clojure, src), ["Doc b.", "Doc c.", "One"]);
+    }
+
+    #[test]
+    fn clojure_that_does_not_close_keeps_its_comments() {
+        let src = "; One\n(defn f \"Doc f.\" [x]\n; Two\n";
+        assert_eq!(prose(Language::Clojure, src), ["One", "Doc f.", "Two"]);
+    }
+
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        for language in Language::all() {
+            for open in [
+                "(", "[", "{", "'", "#_", "^", "@", "!", "-", "<a>", "/*", "f(", "if x {",
+            ] {
+                let src = open.repeat(1_000);
+                scan(language, &src, Options::default());
+            }
+        }
     }
 
     #[test]

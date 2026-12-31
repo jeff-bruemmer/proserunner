@@ -42,11 +42,16 @@ scanner builds its blocks with `ViewBuilder`, which collapses
 whitespace, turns non-prose into placeholders, and maps each byte back
 to the source, and returns a `Scanned`.
 
-**Source code** is scanned with `tree-sitter`. A language is a `Grammar` in
-`src/scan/code.rs`: a query says what its comments are, and the Markdown
-scanner reads their text. Its `Dialect` says what documentation holds
-besides Markdown, such as Javadoc's `{@code …}`. Block comments are `/* */` in every language that
-has them. The grammars are C, so a build needs a C compiler.
+**Source code** is scanned with a parser for each language. A language is a
+`Grammar` in `src/scan/code.rs`. Its `Syntax` finds the comments, and the
+Markdown scanner reads their text. For most languages that's a query for
+`mesquite`, a port of tree-sitter and its grammars to Rust, whose library
+is named `tree_sitter`. Clojure has no such grammar, so
+`src/scan/clojure.rs` reads it with `lispexp`. A grammar's `Dialect` says
+what documentation holds besides Markdown, such as Javadoc's `{@code …}`.
+Block comments are `/* */` in every language that has them. Both parsers
+are young, so `Cargo.toml` pins them: before an update, compare the
+comments that each version finds in a large repository.
 
 **The language server** keeps the text of open documents and no other
 state. Each check loads the workspace again, which takes a few

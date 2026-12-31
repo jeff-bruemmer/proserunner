@@ -15,6 +15,7 @@ use crate::contain;
 
 mod asciidoc;
 mod block;
+mod clojure;
 mod code;
 mod control;
 mod decoded;

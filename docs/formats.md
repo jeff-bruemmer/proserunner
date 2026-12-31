@@ -28,7 +28,7 @@ prose (a paragraph, a heading, a list item, a table cell) as one line:
 | `.html`, `.htm`, `.xhtml` | HTML | `html` | [html5gum](https://crates.io/crates/html5gum) |
 | `.adoc`, `.asciidoc` | AsciiDoc | `asciidoc` | [asciidoc-parser](https://crates.io/crates/asciidoc-parser) |
 | `.typ` | Typst | `typst` | [typst-syntax](https://crates.io/crates/typst-syntax) |
-| `.rs`, `.py`, … | [Source code](#source-code) | `rust`, `python`, … | [tree-sitter](https://crates.io/crates/tree-sitter) |
+| `.rs`, `.py`, … | [Source code](#source-code) | `rust`, `python`, … | [mesquite](https://crates.io/crates/mesquite), and [lispexp](https://crates.io/crates/lispexp) for Clojure |
 
 The name is what `[formats]` in [config](config.md#formats) and
 `--stdin-format` take.
