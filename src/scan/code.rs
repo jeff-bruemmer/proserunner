@@ -18,12 +18,13 @@
 //! [`Grammar`] is all there is to a language, except Clojure's parser.
 
 use std::collections::HashSet;
+use std::iter;
 use std::mem;
 use std::ops::Range;
 use std::sync::{LazyLock, OnceLock};
 
 use regex::{Captures, Match, Regex};
-use tree_sitter::{Parser, Query, QueryCursor};
+use tree_sitter::{Node, Parser, Query, QueryCursor};
 
 use super::control::{self, Directive};
 use super::decoded::{enclosed, whitespace};
@@ -100,8 +101,8 @@ enum Syntax {
 struct TreeSitter {
     language: fn() -> tree_sitter::Language,
     /// Captures `@comment`, each comment with its markers, and `@doc`, each
-    /// docstring with its quotes. `@code_above` is what the comment right
-    /// above is code for.
+    /// string, with its quotes, that's a docstring if [`is_docstring`] says
+    /// so. `@code_above` is what the comment right above is code for.
     query: &'static str,
     /// `query`, compiled once a run.
     compiled: OnceLock<Result<Query, String>>,
@@ -136,6 +137,23 @@ const SCRIPT_COMMENT: &str = r##"
       (#not-match? @comment "^/[/*][*]*\\s*(@vite-ignore\\b|[$]Flow[A-Z])")
       (#not-match? @comment "^/[/*][*]*\\s*([#@]\\s*source(Mapping)?URL=|[#@]__[A-Z_]+__)"))
 "##;
+
+/// JavaScript, or a language that extends it, which has the same comments.
+const fn script(
+    name: &'static str,
+    extensions: &'static [&'static str],
+    language: fn() -> tree_sitter::Language,
+) -> Grammar {
+    Grammar {
+        name,
+        extensions,
+        line: "//",
+        doc: C_DOC,
+        not_doc: C_NOT_DOC,
+        dialect: Dialect::Jsdoc,
+        syntax: Syntax::tree_sitter(language, SCRIPT_COMMENT),
+    }
+}
 
 static CLOJURE: Grammar = Grammar {
     name: "clojure",
@@ -191,15 +209,9 @@ static JAVA: Grammar = Grammar {
     ),
 };
 
-static JAVASCRIPT: Grammar = Grammar {
-    name: "javascript",
-    extensions: &["js", "jsx", "mjs", "cjs"],
-    line: "//",
-    doc: C_DOC,
-    not_doc: C_NOT_DOC,
-    dialect: Dialect::Jsdoc,
-    syntax: Syntax::tree_sitter(|| tree_sitter_javascript::LANGUAGE.into(), SCRIPT_COMMENT),
-};
+static JAVASCRIPT: Grammar = script("javascript", &["js", "jsx", "mjs", "cjs"], || {
+    tree_sitter_javascript::LANGUAGE.into()
+});
 
 static PYTHON: Grammar = Grammar {
     name: "python",
@@ -215,9 +227,7 @@ static PYTHON: Grammar = Grammar {
           (#not-match? @comment "^#+\\s*(type:\\s*ignore\\b|(noqa|NOQA|nosec)\\b)")
           (#not-match? @comment "^#+\\s*((pylint|pragma|mypy|pyright|ruff|flake8|isort|yapf):)")
           (#not-match? @comment "^#+\\s*(fmt:\\s*(off|on|skip)\\b|noinspection\\s|-[*]-)"))
-        (module . (comment)* . (expression_statement . (string) @doc .))
-        (class_definition body: (block . (expression_statement . (string) @doc .)))
-        (function_definition body: (block . (expression_statement . (string) @doc .)))
+        (expression_statement . (string) @doc .)
     "##,
     ),
 };
@@ -235,28 +245,11 @@ static RUST: Grammar = Grammar {
     ),
 };
 
-static TSX: Grammar = Grammar {
-    name: "tsx",
-    extensions: &["tsx"],
-    line: "//",
-    doc: C_DOC,
-    not_doc: C_NOT_DOC,
-    dialect: Dialect::Jsdoc,
-    syntax: Syntax::tree_sitter(|| tree_sitter_tsx::LANGUAGE.into(), SCRIPT_COMMENT),
-};
+static TSX: Grammar = script("tsx", &["tsx"], || tree_sitter_tsx::LANGUAGE.into());
 
-static TYPESCRIPT: Grammar = Grammar {
-    name: "typescript",
-    extensions: &["ts", "mts", "cts"],
-    line: "//",
-    doc: C_DOC,
-    not_doc: C_NOT_DOC,
-    dialect: Dialect::Jsdoc,
-    syntax: Syntax::tree_sitter(
-        || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        SCRIPT_COMMENT,
-    ),
-};
+static TYPESCRIPT: Grammar = script("typescript", &["ts", "mts", "cts"], || {
+    tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
+});
 
 /// Every language, by name.
 const LANGUAGES: [Language; 8] = [
@@ -375,13 +368,43 @@ impl TreeSitter {
                 m.nodes_for_capture_index(index).next()
             };
             found.extend(captured("comment").map(|node| (node.byte_range(), false)));
-            found.extend(captured("doc").map(|node| (node.byte_range(), true)));
+            found.extend(
+                captured("doc")
+                    .filter(is_docstring)
+                    .map(|node| (node.byte_range(), true)),
+            );
             code.extend(captured("code_above").map(|node| node.start_byte()));
         }
         let mut found = in_order(found);
         let code = with_comments_above(source, &found, code);
         found.retain(|(range, _)| !code.contains(&range.start));
         Ok(found)
+    }
+}
+
+/// Whether `string`, a statement of its own, comes first in a Python module,
+/// class or function. A query can say so too, but takes milliseconds to
+/// compile, on every run.
+fn is_docstring(string: &Node<'_>) -> bool {
+    let Some(statement) = string.parent() else {
+        return false;
+    };
+    let Some(body) = statement.parent() else {
+        return false;
+    };
+    let mut before = iter::successors(statement.prev_named_sibling(), Node::prev_named_sibling);
+    match body.kind() {
+        "module" => before.all(|node| node.kind() == "comment"),
+        "block" => {
+            before.next().is_none()
+                && body.parent().is_some_and(|definition| {
+                    matches!(
+                        definition.kind(),
+                        "class_definition" | "function_definition"
+                    )
+                })
+        }
+        _ => false,
     }
 }
 
@@ -404,6 +427,9 @@ fn with_comments_above(
     }
     code
 }
+
+/// How far code is indented, in Markdown.
+const CODE_INDENT: usize = 4;
 
 /// A line of a comment's text, without its markers.
 impl<'src> Piece<'src> {
@@ -437,6 +463,15 @@ impl<'src> Piece<'src> {
         Some((fence, markers.end()))
     }
 
+    /// The code that a fence on this line starts, if one does.
+    fn opens_fence(self) -> Option<Code<'src>> {
+        let indent = if self.is_indented() { CODE_INDENT } else { 0 };
+        self.fence()
+            .map(|fence| (fence, indent))
+            .or_else(|| self.item_fence())
+            .map(|(fence, indent)| Code::Fence(fence, indent))
+    }
+
     /// Whether it ends the code block that `fence` started.
     fn closes(self, fence: &str) -> bool {
         let text = self.text.trim();
@@ -456,7 +491,7 @@ impl<'src> Piece<'src> {
 
     /// Whether it's indented enough to be code after a blank line.
     fn is_indented(self) -> bool {
-        self.indent() >= 4 || self.text.starts_with('\t')
+        self.indent() >= CODE_INDENT || self.text.starts_with('\t')
     }
 
     fn unindented(self) -> Self {
@@ -1001,14 +1036,10 @@ impl Text {
 /// Code in a comment, and what ends it.
 #[derive(Clone, Copy)]
 enum Code<'src> {
-    /// In the source's own fence.
-    Fence(&'src str),
-    /// In a fence that's indented as code is. It's a fence in a list item,
-    /// or text in an example, and either ends with the indentation.
-    IndentedFence(&'src str),
-    /// In a fence on the line that a list item starts on. It ends with the
-    /// item, whose text is indented this far.
-    ItemFence(&'src str, usize),
+    /// In the source's own fence. It can end early, at a line indented less
+    /// than this: a fence in a list item ends with the item, and one that's
+    /// indented as code is, with the indentation.
+    Fence(&'src str, usize),
     /// After `@example`, up to the next tag.
     Example,
     /// After `>>>`, up to a blank line.
@@ -1049,9 +1080,8 @@ impl<'src> Comment<'src> {
     /// is in.
     fn is_past(code: Code<'_>, line: Piece<'src>) -> bool {
         let is_inside = match code {
-            Code::IndentedFence(_) => line.is_indented(),
-            Code::ItemFence(_, indent) => line.indent() >= indent || line.is_indented(),
-            Code::Fence(_) | Code::Example | Code::Doctest => true,
+            Code::Fence(_, indent) => line.indent() >= indent || line.is_indented(),
+            Code::Example | Code::Doctest => true,
         };
         !line.is_blank() && !is_inside
     }
@@ -1059,9 +1089,7 @@ impl<'src> Comment<'src> {
     /// Whether `line` ends `code`.
     fn ends(&self, code: Code<'_>, line: Piece<'src>) -> bool {
         match code {
-            Code::Fence(open) | Code::IndentedFence(open) | Code::ItemFence(open, _) => {
-                line.closes(open)
-            }
+            Code::Fence(open, _) => line.closes(open),
             Code::Example => self.tag(line).is_some(),
             Code::Doctest => line.is_blank(),
         }
@@ -1126,7 +1154,7 @@ impl<'src> Comment<'src> {
                     code = None;
                 }
                 // The source's own closing fence is part of the code.
-                if !ended || !matches!(open, Code::Example | Code::Doctest) {
+                if !ended || matches!(open, Code::Fence(..)) {
                     out.push_line(line);
                     continue;
                 }
@@ -1161,17 +1189,7 @@ impl<'src> Comment<'src> {
                 out.insert("\n", line.at);
                 line = rest;
             }
-            code = line
-                .fence()
-                .map(if line.is_indented() {
-                    Code::IndentedFence
-                } else {
-                    Code::Fence
-                })
-                .or_else(|| {
-                    let (fence, indent) = line.item_fence()?;
-                    Some(Code::ItemFence(fence, indent))
-                });
+            code = line.opens_fence();
             if code.is_some() || indented {
                 out.push(line);
             } else {

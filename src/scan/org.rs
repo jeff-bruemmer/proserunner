@@ -69,10 +69,7 @@ fn parse(source: &str) -> Org {
 fn todo_keywords(document: &SyntaxNode) -> Option<(Vec<String>, Vec<String>)> {
     let mut keywords: Option<(Vec<String>, Vec<String>)> = None;
     for node in document.descendants().filter(|n| n.kind() == K::KEYWORD) {
-        let mut texts = node
-            .children_with_tokens()
-            .filter_map(SyntaxElement::into_token)
-            .filter(|t| t.kind() == K::TEXT);
+        let mut texts = texts(&node);
         let Some(key) = texts.next() else { continue };
         let key = key.text().to_ascii_uppercase();
         if !matches!(key.as_str(), "TODO" | "SEQ_TODO" | "TYP_TODO") {
@@ -399,11 +396,15 @@ fn is_export(block: &SyntaxNode) -> bool {
 /// The key and the value of a keyword: `TITLE` and ` Text` in
 /// `#+TITLE: Text`.
 fn key_and_value(keyword: &SyntaxNode) -> Option<(SyntaxToken, SyntaxToken)> {
-    let mut texts = keyword
-        .children_with_tokens()
-        .filter_map(SyntaxElement::into_token)
-        .filter(|t| t.kind() == K::TEXT);
+    let mut texts = texts(keyword);
     texts.next().zip(texts.next())
+}
+
+/// The text tokens right inside `node`.
+fn texts(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(|t| t.kind() == K::TEXT)
 }
 
 /// `node`'s first child of `kind`.

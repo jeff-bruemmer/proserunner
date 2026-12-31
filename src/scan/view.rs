@@ -84,6 +84,15 @@ impl ViewBuilder {
         }
     }
 
+    /// A block of `kind`. One that starts inside a link starts with it.
+    pub(super) fn starting(kind: Scope, level: Option<u8>, in_link: bool) -> Self {
+        let mut view = ViewBuilder::new(kind, level);
+        if in_link {
+            view.open_link();
+        }
+        view
+    }
+
     /// What's added from here to [`ViewBuilder::close_link`] is the text of
     /// one link. Links don't nest: this ends one that's open.
     pub fn open_link(&mut self) {

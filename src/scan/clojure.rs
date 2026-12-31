@@ -1,26 +1,13 @@
 //! Where a Clojure file's comments and docstrings are, through `lispexp`.
 
 use std::ops::Range;
-use std::sync::LazyLock;
 
 use lispexp::{Datum, DatumKind, Delim, Options, Prefix, TokenKind};
-use regex::Regex;
 
-/// What defines a name. Only what's after the namespace counts:
-/// `deferred/chain` defines nothing.
-static DEFINER: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"^([^/]*/)?(def[^/]*|ns)$").ok());
-
-/// What looks like a [`DEFINER`] and isn't. `default-to` and the like
-/// define nothing, and a `defmethod` has no docstring: its string is what
-/// it dispatches on. Any macro can be a definer, so words that aren't one
-/// are what's listed.
-static NOT_DEFINER: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(
-        r"^([^/]*/)?(defmethod|default[^/]*|(defer|deferred|deflate|defeat|defend|defuse)([^a-z/][^/]*)?)$",
-    )
-    .ok()
-});
+/// Words that start as a definer does and aren't one, alone or before more
+/// words, as in `defer-all`. Any macro can be a definer, so words that
+/// aren't one are what's listed.
+const NOT_DEFINERS: &[&str] = &["defer", "deferred", "deflate", "defeat", "defend", "defuse"];
 
 /// What defines a name but gives it no value, so that a string at the end
 /// of the form is a docstring.
@@ -165,9 +152,19 @@ fn read_parts<'a, 'src>(form: &'a Datum<'src>) -> impl Iterator<Item = &'a Datum
     })
 }
 
+/// Whether `name` defines a name. Only what's after the namespace counts:
+/// `deferred/chain` defines nothing. Nor do `default-to` and the like, and a
+/// `defmethod` has no docstring: its string is what it dispatches on.
 fn defines(name: &str) -> bool {
-    let matches = |regex: &Option<Regex>| regex.as_ref().is_some_and(|r| r.is_match(name));
-    matches(&DEFINER) && !matches(&NOT_DEFINER)
+    let name = unqualified(name);
+    let starts_with_word = |word: &&str| {
+        name.strip_prefix(word)
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_lowercase()))
+    };
+    let is_other = name == "defmethod"
+        || name.starts_with("default")
+        || NOT_DEFINERS.iter().any(starts_with_word);
+    name == "ns" || (name.starts_with("def") && !is_other)
 }
 
 /// How many `#_` are right before `form`. Clojure doesn't read it if any are.

@@ -149,12 +149,8 @@ impl Config {
                 rule,
             } = o;
             let _ = writeln!(out, "\n[[overrides]]  # {origin}");
-            let written: Vec<String> = paths
-                .written()
-                .iter()
-                .map(|p| settings::quote(&p.value))
-                .collect();
-            let _ = writeln!(out, "paths = [{}]", written.join(", "));
+            let written = settings::quote_list(paths.written().iter().map(|p| &p.value));
+            let _ = writeln!(out, "paths = [{written}]");
             if !accept.is_empty() {
                 let _ = writeln!(out, "accept = [{}]", settings::quote_list(accept));
             }

@@ -184,10 +184,7 @@ impl Scanner<'_> {
     /// A block of prose: `node`'s inline content. Inside a link, all of it
     /// is text of the link.
     fn prose(&mut self, node: &Node, kind: Scope, level: Option<u8>) {
-        let mut view = ViewBuilder::new(kind, level);
-        if self.in_link {
-            view.open_link();
-        }
+        let mut view = ViewBuilder::starting(kind, level, self.in_link);
         self.inlines(&mut view, node);
         self.blocks.extend(view.finish());
         self.blocks.append(&mut self.alts);

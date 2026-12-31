@@ -54,8 +54,8 @@ are young, so `Cargo.toml` pins them: before an update, compare the
 comments that each version finds in a large repository.
 
 **The language server** keeps the text of open documents and no other
-state. Each check loads the workspace again, which takes a few
-milliseconds, so there's nothing to invalidate when settings change.
+state. Each round of checks loads each project's workspace again, which
+takes a few milliseconds, so there's nothing to invalidate when settings change.
 
 **Failures** stay in their document. `scan` catches a panic and reports
 the document as `Problem::Unread`, which `Checker` makes an error, and

@@ -550,13 +550,8 @@ impl Scanner<'_> {
     fn view(&mut self) -> &mut ViewBuilder {
         let (kind, level) = self.kind();
         let in_link = self.current.is_none() && self.stack.iter().any(|o| o.link.is_some());
-        self.current.get_or_insert_with(|| {
-            let mut view = ViewBuilder::new(kind, level);
-            if in_link {
-                view.open_link();
-            }
-            view
-        })
+        self.current
+            .get_or_insert_with(|| ViewBuilder::starting(kind, level, in_link))
     }
 
     /// The innermost element's scope, and its level if it's a heading.

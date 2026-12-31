@@ -3,12 +3,12 @@
 //! back, with fixes for those that have suggestions and an action that
 //! ignores one.
 //!
-//! The server keeps the open documents' text and nothing else. Each check
-//! loads config, rules and ignore lists as a run does, which takes a few
-//! milliseconds, so what it shows is what `proserunner check` would. It asks
-//! the editor to say when a settings file changes, and then checks again.
-//! While changes keep coming, it reads them before it checks, so typing
-//! fast doesn't queue up checks.
+//! The server keeps the open documents' text and nothing else. Each round of
+//! checks loads config, rules and ignore lists as a run does, which takes a
+//! few milliseconds, so what it shows is what `proserunner check` would. It
+//! asks the editor to say when a settings file changes, and then checks
+//! again. While changes keep coming, it reads them before it checks, so
+//! typing fast doesn't queue up checks.
 //!
 //! [`check`] and the functions below it don't know about the connection.
 
@@ -27,14 +27,13 @@ use lsp_types::request::{self, Request as _};
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOptions, CodeActionOrCommand, CodeActionParams,
     CodeActionProviderCapability, Command, Diagnostic, DiagnosticSeverity,
-    DidChangeTextDocumentParams, DidChangeWatchedFilesRegistrationOptions,
-    DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    ExecuteCommandOptions, ExecuteCommandParams, FileSystemWatcher, GlobPattern, InitializeParams,
-    LogMessageParams, MessageType, NumberOrString, OneOf, Position, PublishDiagnosticsParams,
-    Range, Registration, RegistrationParams, RelativePattern, SaveOptions, ServerCapabilities,
-    ShowMessageParams, TextDocumentItem, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit,
-    WorkspaceFolder, WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
+    DidChangeWatchedFilesRegistrationOptions, ExecuteCommandOptions, ExecuteCommandParams,
+    FileSystemWatcher, GlobPattern, InitializeParams, LogMessageParams, MessageType,
+    NumberOrString, OneOf, Position, PublishDiagnosticsParams, Range, Registration,
+    RegistrationParams, RelativePattern, SaveOptions, ServerCapabilities, ShowMessageParams,
+    TextDocumentItem, TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit, WorkspaceFolder,
+    WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
 use proserunner::check::{Checked, Checker, RunSettings};
 use proserunner::ctx::{self, Ctx};
@@ -208,6 +207,10 @@ struct Open {
     spelled: String,
 }
 
+/// The workspace of each project, or why it didn't load. It lasts for one
+/// round of checks, so a change of settings shows in the next.
+type Loaded = HashMap<Option<PathBuf>, Result<Workspace, String>>;
+
 struct Server<'run> {
     ctx: &'run Ctx,
     config_file: Option<&'run Path>,
@@ -288,7 +291,7 @@ impl Server<'_> {
         let spelled = spelled(&params);
         match method.as_str() {
             note::DidOpenTextDocument::METHOD => {
-                if let Some(p) = self.understand::<DidOpenTextDocumentParams>(&method, params)? {
+                if let Some(p) = self.understand::<note::DidOpenTextDocument>(params)? {
                     let document = p.text_document;
                     let key = document.uri.to_string();
                     self.open.insert(key.clone(), Open { document, spelled });
@@ -296,7 +299,7 @@ impl Server<'_> {
                 }
             }
             note::DidChangeTextDocument::METHOD => {
-                if let Some(p) = self.understand::<DidChangeTextDocumentParams>(&method, params)? {
+                if let Some(p) = self.understand::<note::DidChangeTextDocument>(params)? {
                     let key = p.text_document.uri.to_string();
                     // Each change is the whole text, so the last is all.
                     if let Some(open) = self.open.get_mut(&key)
@@ -309,16 +312,14 @@ impl Server<'_> {
                 }
             }
             note::DidCloseTextDocument::METHOD => {
-                if let Some(p) = self.understand::<DidCloseTextDocumentParams>(&method, params)?
+                if let Some(p) = self.understand::<note::DidCloseTextDocument>(params)?
                     && let Some(open) = self.open.remove(p.text_document.uri.as_str())
                 {
-                    self.publish(&open.spelled, p.text_document.uri, Vec::new(), None)?;
+                    self.publish(&open, Vec::new(), None)?;
                 }
             }
             note::DidChangeWorkspaceFolders::METHOD => {
-                if let Some(p) =
-                    self.understand::<DidChangeWorkspaceFoldersParams>(&method, params)?
-                {
+                if let Some(p) = self.understand::<note::DidChangeWorkspaceFolders>(params)? {
                     let removed: Vec<PathBuf> = paths_of(&p.event.removed).collect();
                     self.folders.retain(|folder| !removed.contains(folder));
                     self.folders.extend(paths_of(&p.event.added));
@@ -334,19 +335,18 @@ impl Server<'_> {
         Ok(())
     }
 
-    /// The `params` of a notification for `method`. Those that can't be read
-    /// are logged, since a notification has no response to say so.
-    fn understand<T: DeserializeOwned>(
+    /// The `params` of the notification `N`. Those that can't be read are
+    /// logged, since a notification has no response to say so.
+    fn understand<N: note::Notification>(
         &self,
-        method: &str,
         params: serde_json::Value,
-    ) -> Result<Option<T>> {
+    ) -> Result<Option<N::Params>> {
         match read(params) {
             Ok(params) => Ok(Some(params)),
             Err(e) => {
                 self.notify::<note::LogMessage>(LogMessageParams {
                     typ: MessageType::ERROR,
-                    message: format!("{SOURCE}: can't read {method}: {e}"),
+                    message: format!("{SOURCE}: can't read {}: {e}", N::METHOD),
                 })?;
                 Ok(None)
             }
@@ -359,20 +359,43 @@ impl Server<'_> {
 
     /// Checks each document that changed, and shows what's in it.
     fn check_changed(&mut self) -> Result<()> {
+        let mut loaded = Loaded::new();
         for key in mem::take(&mut self.unchecked) {
             // It can have closed since it changed.
             let Some(open) = self.open.get(&key) else {
                 continue;
             };
-            let document = &open.document;
-            let result = check(self.ctx, self.config_file, &self.folders, document);
-            let (uri, version) = (document.uri.clone(), document.version);
-            self.publish(&open.spelled, uri, diagnostics(&result), Some(version))?;
+            let result = self.check(&mut loaded, &open.document);
+            self.publish(open, diagnostics(&result), Some(open.document.version))?;
             if let Ok(Some((workspace, _))) = result {
-                self.tell(workspace.settings.project, workspace.warnings)?;
+                self.tell(workspace)?;
             }
         }
         Ok(())
+    }
+
+    /// Checks `document` in its project's workspace, which is loaded if it
+    /// isn't in `loaded` yet. An error is why it wasn't checked.
+    fn check<'w>(
+        &self,
+        loaded: &'w mut Loaded,
+        document: &TextDocumentItem,
+    ) -> Result<Option<(&'w Workspace, Checked)>, String> {
+        let project = self
+            .ctx
+            .project_for(path_of(&document.uri).as_deref())
+            .map_err(|e| e.to_string())?;
+        let workspace = loaded
+            .entry(project)
+            .or_insert_with_key(|project| {
+                Workspace::load(self.ctx, project.clone(), self.config_file, UseIgnores::Yes)
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let checked =
+            check(self.ctx, workspace, &self.folders, document).map_err(|e| e.to_string())?;
+        Ok(checked.map(|checked| (workspace, checked)))
     }
 
     /// The actions for the issues in a range: each suggestion, then
@@ -387,9 +410,8 @@ impl Server<'_> {
         let Some(open) = self.open.get(uri.as_str()).filter(|_| wants_fixes) else {
             return Vec::new();
         };
-        let Ok(Some((workspace, checked))) =
-            check(self.ctx, self.config_file, &self.folders, &open.document)
-        else {
+        let mut loaded = Loaded::new();
+        let Ok(Some((workspace, checked))) = self.check(&mut loaded, &open.document) else {
             return Vec::new();
         };
         report::build(&workspace.rules, slice::from_ref(&checked.document))
@@ -413,38 +435,39 @@ impl Server<'_> {
         Ok(())
     }
 
-    /// Shows `diagnostics` in the document at `uri`, which the editor writes
-    /// as `spelled`.
+    /// Shows `diagnostics` in the document `open`.
     fn publish(
         &self,
-        spelled: &str,
-        uri: Uri,
+        open: &Open,
         diagnostics: Vec<Diagnostic>,
         version: Option<i32>,
     ) -> Result<()> {
-        let valid = uri.to_string();
+        let uri = &open.document.uri;
         let params = serde_json::to_value(PublishDiagnosticsParams {
-            uri,
+            uri: uri.clone(),
             diagnostics,
             version,
         })
         .map_err(broken)?;
         self.send(Message::Notification(Notification {
             method: note::PublishDiagnostics::METHOD.into(),
-            params: respelled(params, &valid, spelled),
+            params: respelled(params, uri.as_str(), &open.spelled),
         }))
     }
 
-    /// Shows those of `project`'s `warnings` that its last check didn't have.
-    fn tell(&mut self, project: Option<PathBuf>, warnings: Vec<String>) -> Result<()> {
-        let told = self.told.get(&project).map_or(&[][..], Vec::as_slice);
+    /// Shows those of `workspace`'s warnings that its project's last check
+    /// didn't have.
+    fn tell(&mut self, workspace: &Workspace) -> Result<()> {
+        let project = &workspace.settings.project;
+        let warnings = &workspace.warnings;
+        let told = self.told.get(project).map_or(&[][..], Vec::as_slice);
         for warning in warnings.iter().filter(|w| !told.contains(w)) {
             self.notify::<note::ShowMessage>(ShowMessageParams {
                 typ: MessageType::WARNING,
                 message: format!("{SOURCE}: {warning}"),
             })?;
         }
-        self.told.insert(project, warnings);
+        self.told.insert(project.clone(), warnings.clone());
         Ok(())
     }
 
@@ -564,18 +587,16 @@ fn respond<P: DeserializeOwned, R: Serialize>(
     }
 }
 
-/// Checks `open` as `proserunner check --force-exclude` checks its file.
-/// `None` for one that's excluded, or that proserunner doesn't read.
-/// `folders` are those open in the editor.
+/// Checks `open`, in its `workspace`, as `proserunner check --force-exclude`
+/// checks its file. `None` for one that's excluded, or that proserunner
+/// doesn't read. `folders` are those open in the editor.
 fn check(
     ctx: &Ctx,
-    config_file: Option<&Path>,
+    workspace: &Workspace,
     folders: &[PathBuf],
     open: &TextDocumentItem,
-) -> Result<Option<(Workspace, Checked)>> {
+) -> Result<Option<Checked>> {
     let path = path_of(&open.uri);
-    let project = ctx.project_for(path.as_deref())?;
-    let workspace = Workspace::load(ctx, project, config_file, UseIgnores::Yes)?;
     let config = &workspace.settings.config;
     let format = path
         .as_deref()
@@ -601,12 +622,11 @@ fn check(
         .as_deref()
         .map_or_else(|| open.uri.to_string(), |p| ctx.display(p));
     let source = Source::new(display, path, format, open.text.as_str());
-    let checked = checker.check(source)?;
-    Ok(Some((workspace, checked)))
+    checker.check(source).map(Some)
 }
 
-/// The diagnostics that `result`, from [`check`], shows.
-fn diagnostics(result: &Result<Option<(Workspace, Checked)>>) -> Vec<Diagnostic> {
+/// The diagnostics that `result`, from [`Server::check`], shows.
+fn diagnostics(result: &Result<Option<(&Workspace, Checked)>, String>) -> Vec<Diagnostic> {
     match result {
         Ok(Some((workspace, checked))) => {
             let report = report::build(&workspace.rules, slice::from_ref(&checked.document));
@@ -614,7 +634,7 @@ fn diagnostics(result: &Result<Option<(Workspace, Checked)>>) -> Vec<Diagnostic>
             caveats(checked).into_iter().chain(issues).collect()
         }
         Ok(None) => Vec::new(),
-        Err(e) => vec![failure(e)],
+        Err(why) => vec![failure(why)],
     }
 }
 
@@ -661,8 +681,8 @@ fn severity(level: Level) -> DiagnosticSeverity {
 
 /// Why a document wasn't checked, such as a mistake in config, where a
 /// writer sees it: on its first line.
-fn failure(e: &Error) -> Diagnostic {
-    remark(1, DiagnosticSeverity::ERROR, format!("Not checked: {e}"))
+fn failure(why: &str) -> Diagnostic {
+    remark(1, DiagnosticSeverity::ERROR, format!("Not checked: {why}"))
 }
 
 /// What a run warns about in a document it checked: that it was read as

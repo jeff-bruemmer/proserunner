@@ -337,13 +337,13 @@ impl<'a> Scanner<'_, 'a> {
     fn view(&mut self, kind: Scope, level: Option<u8>) -> &mut ViewBuilder {
         let in_link = self.in_link;
         self.current
-            .get_or_insert_with(|| new_view(kind, level, in_link))
+            .get_or_insert_with(|| ViewBuilder::starting(kind, level, in_link))
     }
 
     /// After a block inside markup, the markup reads on in a new block.
     fn resume(&mut self, kind: Scope, level: Option<u8>) {
         self.close();
-        self.current = Some(new_view(kind, level, self.in_link));
+        self.current = Some(ViewBuilder::starting(kind, level, self.in_link));
     }
 
     /// Ends the open block, and reads the footnotes in it.
@@ -360,15 +360,6 @@ impl<'a> Scanner<'_, 'a> {
         }
         self.in_link = around;
     }
-}
-
-/// A block of `kind`. One that starts inside a link starts with it.
-fn new_view(kind: Scope, level: Option<u8>, in_link: bool) -> ViewBuilder {
-    let mut view = ViewBuilder::new(kind, level);
-    if in_link {
-        view.open_link();
-    }
-    view
 }
 
 /// Whether an argument can hold prose: `[…]`, or a call.

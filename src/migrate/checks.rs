@@ -308,11 +308,8 @@ fn write_entries(out: &mut String, key: &str, entries: &[WrittenEntry]) {
         }
         let mut fields = vec![format!("match = {}", settings::quote(m))];
         if !suggest.is_empty() {
-            let list: Vec<String> = suggest
-                .iter()
-                .map(|s| settings::quote(&literal(s)))
-                .collect();
-            fields.push(format!("suggest = [{}]", list.join(", ")));
+            let list = settings::quote_list(suggest.iter().map(|s| literal(s)));
+            fields.push(format!("suggest = [{list}]"));
         }
         if let Some(message) = message {
             fields.push(format!("message = {}", settings::quote(&literal(message))));
