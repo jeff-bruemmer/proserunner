@@ -28,6 +28,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
     let mut s = Scanner {
         source,
         options,
+        in_link: false,
         current: None,
         footnotes: Vec::new(),
         alts: Vec::new(),
@@ -87,6 +88,8 @@ fn call(path: &str) -> Call {
 struct Scanner<'src, 'a> {
     source: &'src str,
     options: Options<'src>,
+    /// Whether a link is around what's being read.
+    in_link: bool,
     /// The block being read.
     current: Option<ViewBuilder>,
     /// The content of footnotes in it, each a paragraph after it.
@@ -123,8 +126,7 @@ impl<'a> Scanner<'_, 'a> {
             K::Text | K::SmartQuote => self.push(node, kind, level),
             K::Space | K::Linebreak => self.space(at),
             K::Parbreak => {
-                self.close();
-                self.current = Some(ViewBuilder::new(kind, level));
+                self.resume(kind, level);
             }
             K::Shorthand => match node.get().leaf_text().as_str() {
                 "~" => self.space(at),
@@ -200,8 +202,10 @@ impl<'a> Scanner<'_, 'a> {
             }
             Call::Inline => {
                 let first = self.blocks.len();
+                let around = self.in_link;
                 if is_link {
                     self.view(kind, level).open_link();
+                    self.in_link = true;
                 }
                 for (i, c) in content.iter().enumerate() {
                     if i > 0 {
@@ -210,6 +214,7 @@ impl<'a> Scanner<'_, 'a> {
                     self.item(c, kind, level);
                 }
                 if is_link {
+                    self.in_link = around;
                     if let Some(view) = self.current.as_mut() {
                         view.close_link();
                     }
@@ -330,14 +335,15 @@ impl<'a> Scanner<'_, 'a> {
 
     /// The open block, opening one of `kind` if none is.
     fn view(&mut self, kind: Scope, level: Option<u8>) -> &mut ViewBuilder {
+        let in_link = self.in_link;
         self.current
-            .get_or_insert_with(|| ViewBuilder::new(kind, level))
+            .get_or_insert_with(|| new_view(kind, level, in_link))
     }
 
     /// After a block inside markup, the markup reads on in a new block.
     fn resume(&mut self, kind: Scope, level: Option<u8>) {
         self.close();
-        self.current = Some(ViewBuilder::new(kind, level));
+        self.current = Some(new_view(kind, level, self.in_link));
     }
 
     /// Ends the open block, and reads the footnotes in it.
@@ -347,10 +353,22 @@ impl<'a> Scanner<'_, 'a> {
         }
         block::drop_split_links(&mut self.blocks, mem::take(&mut self.ended_links));
         self.blocks.append(&mut self.alts);
+        // A footnote isn't text of a link around it.
+        let around = mem::replace(&mut self.in_link, false);
         for note in mem::take(&mut self.footnotes) {
             self.flow(&note, Scope::Paragraph, None);
         }
+        self.in_link = around;
     }
+}
+
+/// A block of `kind`. One that starts inside a link starts with it.
+fn new_view(kind: Scope, level: Option<u8>, in_link: bool) -> ViewBuilder {
+    let mut view = ViewBuilder::new(kind, level);
+    if in_link {
+        view.open_link();
+    }
+    view
 }
 
 /// Whether an argument can hold prose: `[…]`, or a call.
@@ -602,5 +620,23 @@ mod tests {
             ["See Read more", "The setup guide or here.", "Learn more"]
         );
         assert_eq!(super::super::tests::links(&blocks), ["here", "Learn more"]);
+    }
+    #[test]
+    fn a_link_around_a_block_is_the_blocks() {
+        for (src, links) in [
+            ("#link(\"a\")[#block[here]]", vec!["here"]),
+            ("#link(\"a\")[\n\nClick here]", vec!["Click here"]),
+            ("#link(\"a\")[= Setup\n]", vec!["Setup"]),
+            ("#link(\"a\")[#block[One] #block[Two]]", vec![]),
+            // What's after the link isn't in it, nor is a footnote before it.
+            ("#link(\"a\")[#block[here]] After.\n\nNext.", vec!["here"]),
+            (
+                "Text#footnote[A note.] #link(\"a\")[#block[here]]",
+                vec!["here"],
+            ),
+        ] {
+            let blocks = scan(src, Options::default()).blocks;
+            assert_eq!(super::super::tests::links(&blocks), links, "{src}");
+        }
     }
 }

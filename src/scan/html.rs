@@ -398,6 +398,9 @@ impl Scanner<'_> {
         if skips {
             self.skip += 1;
         }
+        if name == "a" {
+            self.end_open_link(at);
+        }
         let link = is_link(name, attributes.href).then_some(LinkStart {
             at,
             block: self.blocks.len(),
@@ -488,6 +491,16 @@ impl Scanner<'_> {
             if is_block(open.role) {
                 self.close();
             }
+        }
+    }
+
+    /// Ends the link that an `<a>` at `at` is in, as HTML does. The elements
+    /// in the link stay open, so a paragraph that both are in is still one.
+    fn end_open_link(&mut self, at: usize) {
+        if let Some(k) = self.innermost(|o| o.link.is_some())
+            && let Some(link) = self.stack[k].link.take()
+        {
+            self.end_link(link, at);
         }
     }
 
@@ -667,6 +680,13 @@ mod tests {
     }
 
     #[test]
+    fn a_link_that_ends_another_leaves_its_paragraph_whole() {
+        let src = "<div><a href=x>Home<p>Read <a href=y>here</a>.</p></div>";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(texts(&blocks), ["Home", "Read here."]);
+    }
+
+    #[test]
     fn links_are_kept() {
         let src = "<p>Read <a href=x> <b>here</b> </a>, <a id=y>not</a>.</p><a href=z><p>One</p></a><p>Two</p>";
         let blocks = scan(src, Options::default()).blocks;
@@ -689,6 +709,12 @@ mod tests {
                 vec!["One", "Two"],
             ),
             ("<div>Text <a href=x><p>One</p></a> text</div>", vec!["One"]),
+            // A link ends where the next starts, closed or not.
+            (
+                "<div><a href=x>Home<p>Read <a href=y>here</a>.</p><p>And <a href=z>this</a>.</p></div>",
+                vec!["here", "this"],
+            ),
+            ("<p><a href=x>One <a id=y>two</a> three</p>", vec!["One"]),
         ] {
             let blocks = scan(src, Options::default()).blocks;
             assert_eq!(super::super::tests::links(&blocks), links, "{src}");

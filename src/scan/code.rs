@@ -384,6 +384,11 @@ impl<'src> Piece<'src> {
         indent(self.text)
     }
 
+    /// Whether it's indented enough to be code after a blank line.
+    fn is_indented(self) -> bool {
+        self.indent() >= 4 || self.text.starts_with('\t')
+    }
+
     fn unindented(self) -> Self {
         self.skip(self.indent())
     }
@@ -912,6 +917,9 @@ impl Text {
 enum Code<'src> {
     /// In the source's own fence.
     Fence(&'src str),
+    /// In a fence that's indented as code is. It's a fence in a list item,
+    /// or text in an example, and either ends with the indentation.
+    IndentedFence(&'src str),
     /// After `@example`, up to the next tag.
     Example,
     /// After `>>>`, up to a blank line.
@@ -951,7 +959,7 @@ impl<'src> Comment<'src> {
     /// Whether `line` ends `code`.
     fn ends(&self, code: Code<'_>, line: Piece<'src>) -> bool {
         match code {
-            Code::Fence(open) => line.closes(open),
+            Code::Fence(open) | Code::IndentedFence(open) => line.closes(open),
             Code::Example => self.tag(line).is_some(),
             Code::Doctest => line.is_blank(),
         }
@@ -1009,13 +1017,19 @@ impl<'src> Comment<'src> {
                 }
                 continue;
             }
+            if matches!(code, Some(Code::IndentedFence(_)))
+                && !line.is_blank()
+                && !line.is_indented()
+            {
+                code = None;
+            }
             if let Some(open) = code {
                 let ended = self.ends(open, line);
                 if ended {
                     code = None;
                 }
                 // The source's own closing fence is part of the code.
-                if !ended || matches!(open, Code::Fence(_)) {
+                if !ended || matches!(open, Code::Fence(_) | Code::IndentedFence(_)) {
                     out.push_line(line);
                     continue;
                 }
@@ -1029,8 +1043,7 @@ impl<'src> Comment<'src> {
                 continue;
             }
 
-            indented =
-                (line.indent() >= 4 || line.text.starts_with('\t')) && (after_blank || indented);
+            indented = line.is_indented() && (after_blank || indented);
             // One in a code block is an example.
             if !indented && let Some(directive) = self.directive(i) {
                 directives.push(directive);
@@ -1051,7 +1064,11 @@ impl<'src> Comment<'src> {
                 out.insert("\n", line.at);
                 line = rest;
             }
-            code = line.fence().map(Code::Fence);
+            code = line.fence().map(if line.is_indented() {
+                Code::IndentedFence
+            } else {
+                Code::Fence
+            });
             if code.is_some() || indented {
                 out.push(line);
             } else {
@@ -1494,6 +1511,21 @@ mod tests {
         assert_eq!(prose(Language::Python, src), ["Routes.", "Text."]);
         let src = "/**\n * Text.\n *\n *     @Override\n *     void utilize() {}\n *\n * @return it\n */\n";
         assert_eq!(prose(Language::Java, src), ["Text.", "it"]);
+    }
+
+    #[test]
+    fn an_indented_fence_ends_with_its_indentation() {
+        let src = "// Write:\n//\n//     ```\n//\n// proserunner-disable a/b\n// We go.\n";
+        let scanned = scan_as(Format::Code(Language::Rust), src, Options::default());
+        assert_eq!(texts(&scanned.blocks), ["Write:", "We go."]);
+        assert_eq!(scanned.directives.len(), 1);
+
+        let src = "/**\n * Write:\n *\n *     ```\n *\n * @param name The name.\n */\n";
+        assert_eq!(prose(Language::Javascript, src), ["Write:", "The name."]);
+
+        // In a list item it's a fence, and what's in it is as written.
+        let src = "/**\n * - One:\n *\n *     ```\n *     let x;\n *\n *     @Tag some code\n *     ```\n *\n * Two.\n */\n";
+        assert_eq!(prose(Language::Javascript, src), ["One:", "Two."]);
     }
 
     #[test]
