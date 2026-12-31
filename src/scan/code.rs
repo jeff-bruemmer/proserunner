@@ -83,6 +83,8 @@ struct Grammar {
     line: &'static str,
     /// What starts a comment that's documentation.
     doc: &'static [&'static str],
+    /// What starts one that isn't, though it starts with one of `doc`.
+    not_doc: &'static [&'static str],
     dialect: Dialect,
     /// Captures `@comment`, each comment with its markers, and `@doc`, each
     /// docstring with its quotes. A Lisp's captures `@form` instead, each
@@ -94,6 +96,9 @@ struct Grammar {
 
 /// What starts documentation in languages with `//` and `/* */` comments.
 const C_DOC: &[&str] = &["///", "//!", "/**", "/*!"];
+
+/// What starts an ordinary comment in most of them, such as a banner.
+const C_NOT_DOC: &[&str] = &["////", "/***"];
 
 /// In languages whose grammars have one node for both kinds of comment.
 const COMMENT: &str = "(comment) @comment";
@@ -107,6 +112,7 @@ static CLOJURE: Grammar = Grammar {
     language: || tree_sitter_clojure_orchard::LANGUAGE.into(),
     line: ";",
     doc: &[],
+    not_doc: &[],
     dialect: Dialect::Markdown,
     // Where in a form its docstring is, `docstring_in` says: a query that
     // does takes longer to compile than most files take to check.
@@ -127,7 +133,8 @@ static GO: Grammar = Grammar {
     extensions: &["go"],
     language: || tree_sitter_go::LANGUAGE.into(),
     line: "//",
-    doc: C_DOC,
+    doc: &[],
+    not_doc: &[],
     dialect: Dialect::Markdown,
     query: COMMENT,
     compiled: OnceLock::new(),
@@ -139,6 +146,8 @@ static JAVA: Grammar = Grammar {
     language: || tree_sitter_java::LANGUAGE.into(),
     line: "//",
     doc: C_DOC,
+    // To Javadoc, `/***` starts documentation too.
+    not_doc: &["////"],
     dialect: Dialect::Javadoc,
     query: LINE_AND_BLOCK,
     compiled: OnceLock::new(),
@@ -150,6 +159,7 @@ static JAVASCRIPT: Grammar = Grammar {
     language: || tree_sitter_javascript::LANGUAGE.into(),
     line: "//",
     doc: C_DOC,
+    not_doc: C_NOT_DOC,
     dialect: Dialect::Jsdoc,
     query: COMMENT,
     compiled: OnceLock::new(),
@@ -161,6 +171,7 @@ static PYTHON: Grammar = Grammar {
     language: || tree_sitter_python::LANGUAGE.into(),
     line: "#",
     doc: &[],
+    not_doc: &[],
     dialect: Dialect::Doctest,
     query: "
         (comment) @comment
@@ -177,6 +188,7 @@ static RUST: Grammar = Grammar {
     language: || tree_sitter_rust::LANGUAGE.into(),
     line: "//",
     doc: C_DOC,
+    not_doc: C_NOT_DOC,
     dialect: Dialect::Markdown,
     query: LINE_AND_BLOCK,
     compiled: OnceLock::new(),
@@ -188,6 +200,7 @@ static TSX: Grammar = Grammar {
     language: || tree_sitter_typescript::LANGUAGE_TSX.into(),
     line: "//",
     doc: C_DOC,
+    not_doc: C_NOT_DOC,
     dialect: Dialect::Jsdoc,
     query: COMMENT,
     compiled: OnceLock::new(),
@@ -199,6 +212,7 @@ static TYPESCRIPT: Grammar = Grammar {
     language: || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
     line: "//",
     doc: C_DOC,
+    not_doc: C_NOT_DOC,
     dialect: Dialect::Jsdoc,
     query: COMMENT,
     compiled: OnceLock::new(),
@@ -417,7 +431,8 @@ struct Comment<'src> {
 /// line, which is for the system.
 fn comment<'src>(text: &'src str, at: usize, grammar: &Grammar) -> Option<Comment<'src>> {
     let span = at..at + text.len();
-    let is_doc = grammar.doc.iter().any(|doc| text.starts_with(doc));
+    let starts = |markers: &[&str]| markers.iter().any(|marker| text.starts_with(marker));
+    let is_doc = starts(grammar.doc) && !starts(grammar.not_doc);
     let dialect = is_doc.then_some(grammar.dialect);
     if let Some(inner) = text.strip_prefix("/*") {
         let inner = inner.strip_suffix("*/").unwrap_or(inner);
@@ -1634,6 +1649,29 @@ mod tests {
             texts(&scanned.blocks),
             ["Text", "more", "proserunner-disable", "proserunner-disable"]
         );
+    }
+
+    #[test]
+    fn what_documentation_starts_with_depends_on_the_language() {
+        let directives = |language, open: &str, close: &str| {
+            let src = format!("{open} proserunner-disable{close}\n");
+            scan_as(Format::Code(language), &src, Options::default())
+                .directives
+                .len()
+        };
+        for (language, line, block, starred) in [
+            (Language::Go, 1, 1, 1),
+            (Language::Java, 0, 0, 0),
+            (Language::Javascript, 0, 0, 1),
+            (Language::Rust, 0, 0, 1),
+            (Language::Tsx, 0, 0, 1),
+            (Language::Typescript, 0, 0, 1),
+        ] {
+            assert_eq!(directives(language, "///", ""), line, "{language:?}");
+            assert_eq!(directives(language, "/**", " */"), block, "{language:?}");
+            assert_eq!(directives(language, "/***", " */"), starred, "{language:?}");
+            assert_eq!(directives(language, "////", ""), 1, "{language:?}");
+        }
     }
 
     #[test]

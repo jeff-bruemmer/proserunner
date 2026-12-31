@@ -495,15 +495,25 @@ fn valid_uri(uri: String) -> String {
     if uri.parse::<Uri>().is_ok() {
         return uri;
     }
-    uri.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "-._~%:/?#@!$&'()*+,;=".contains(c) {
+    uri.char_indices()
+        .map(|(i, c)| {
+            if c.is_ascii_alphanumeric()
+                || "-._~:/?#@!$&'()*+,;=".contains(c)
+                || is_escape(&uri[i..])
+            {
                 c.to_string()
             } else {
                 fsutil::encode_path(c.encode_utf8(&mut [0; 4]), /*keep_colon=*/ true)
             }
         })
         .collect()
+}
+
+/// Whether `text` starts with a percent-encoded byte, such as `%20`.
+fn is_escape(text: &str) -> bool {
+    text.strip_prefix('%')
+        .and_then(|rest| rest.as_bytes().get(..2))
+        .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
 }
 
 /// The URI of the document that `params` are about, as the editor wrote it.
@@ -1225,6 +1235,21 @@ mod tests {
                     .contains("other")
             );
         });
+    }
+
+    #[test]
+    fn a_percent_sign_that_isnt_an_escape_is_encoded() {
+        for (written, valid) in [
+            ("file:///50% off [x].md", "file:///50%25%20off%20%5Bx%5D.md"),
+            ("file:///a%20b [x].md", "file:///a%20b%20%5Bx%5D.md"),
+            ("file:///100%", "file:///100%25"),
+            ("file:///%2", "file:///%252"),
+            ("file:///%\u{e9}", "file:///%25%C3%A9"),
+            ("file:///a%20b.md", "file:///a%20b.md"),
+        ] {
+            assert_eq!(valid_uri(written.into()), valid);
+            assert!(valid.parse::<Uri>().is_ok(), "{valid}");
+        }
     }
 
     #[test]
