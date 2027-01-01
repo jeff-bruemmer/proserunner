@@ -40,6 +40,10 @@ does is read as Markdown, with a warning. An AsciiDoc file that nests
 blocks more than 32 levels deep isn't checked either, since its parser
 leaves out what's deeper.
 
+**Time:** a source file whose comments take more than 2 seconds to find
+isn't checked. Only broken code should, such as thousands of brackets
+that never close.
+
 ## Standard input
 
 `-` reads standard input, as Markdown unless `--stdin-format NAME` says

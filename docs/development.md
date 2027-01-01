@@ -63,7 +63,10 @@ the document as `Problem::Unread`, which `Checker` makes an error, and
 a stack overflow, so the scanners whose parsers recurse without a limit
 (MDX, Org and AsciiDoc) ask `scan::nesting` first. AsciiDoc's parser has a
 limit for blocks, and leaves out what's past it, so its scanner reports
-that too.
+that too. `mesquite` can take minutes on broken code of any shape, deep or
+not, so `src/scan/code.rs` gives each file a time limit instead. It asks
+only between the parser's steps, and one step can be long: thousands of
+`a<` in a row in Java run past the limit.
 
 **Matching:**
 
