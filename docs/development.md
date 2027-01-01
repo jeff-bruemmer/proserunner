@@ -43,7 +43,7 @@ whitespace, turns non-prose into placeholders, and maps each byte back
 to the source, and returns a `Scanned`.
 
 **Source code** is scanned with a parser for each language. A language is a
-`Grammar` in `src/scan/code.rs`. Its `Syntax` finds the comments, and the
+`Grammar` in `src/scan/code/mod.rs`. Its `Syntax` finds the comments, and the
 Markdown scanner reads their text. For most languages that's a query for
 `mesquite`, a port of tree-sitter and its grammars to Rust, whose library
 is named `tree_sitter`. Clojure has no such grammar, so
@@ -64,7 +64,7 @@ a stack overflow, so the scanners whose parsers recurse without a limit
 (MDX, Org and AsciiDoc) ask `scan::nesting` first. AsciiDoc's parser has a
 limit for blocks, and leaves out what's past it, so its scanner reports
 that too. `mesquite` can take minutes on broken code of any shape, deep or
-not, so `src/scan/code.rs` gives each file a time limit instead. It asks
+not, so `src/scan/code/find.rs` gives each file a time limit instead. It asks
 only between the parser's steps, and one step can be long: thousands of
 `a<` in a row in Java run past the limit.
 
@@ -216,7 +216,7 @@ numbers stay comparable.
   its arms in `src/scan/format.rs`. Add a sample to `resources/`, a fuzz
   seed, and the name to `--stdin-format`'s help in `src/cli.rs`.
 - **A programming language:** add its grammar crate, and in
-  `src/scan/code.rs`, a `Grammar`, a variant of `Language` and its entry in
+  `src/scan/code/mod.rs`, a `Grammar`, a variant of `Language` and its entry in
   `LANGUAGES`. Add it to the table in [File formats](formats.md#source-code).
 - **A format of your own**, without changing proserunner: build blocks
   with `scan::ViewBuilder`, and give them to `Checker::check_scanned`. Its
