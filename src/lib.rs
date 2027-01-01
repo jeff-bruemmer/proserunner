@@ -104,6 +104,7 @@ pub mod english;
 pub mod error;
 pub mod examples;
 pub mod explain;
+pub mod fix;
 pub mod format;
 #[doc(hidden)]
 pub mod fsutil;

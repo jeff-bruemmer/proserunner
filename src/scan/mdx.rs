@@ -5,16 +5,20 @@
 //! the element is HTML that holds none, such as `<code>` or `<script>`,
 //! and so are the strings `front_matter` reads. ESM (`import`, `export`)
 //! and expressions (`{…}`) aren't prose; an expression in a sentence is a
-//! placeholder. Inline control directives go in comment expressions:
+//! placeholder. So is an image, whose alt text, in Markdown or JSX, is a
+//! paragraph of its own after the block it's in. Inline control directives go in comment expressions:
 //! `{/* proserunner-disable */}`.
 //!
 //! A file that isn't valid MDX, or that nests too deep to read as MDX, is
 //! read as Markdown.
 
-use markdown::mdast::Node;
+use std::mem;
+
+use markdown::mdast::{AttributeContent, AttributeValue, Image, ImageReference, Node};
 use markdown::message::Message;
 use markdown::{Constructs, MdxSignal, ParseOptions, to_mdast};
 
+use super::block;
 use super::control::{self, Directive};
 use super::decoded::{self, Escapes};
 use super::front_matter::{self, Syntax};
@@ -39,6 +43,8 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
     let mut s = Scanner {
         source,
         options,
+        in_link: false,
+        alts: Vec::new(),
         blocks: Vec::new(),
         directives: Vec::new(),
     };
@@ -97,6 +103,10 @@ fn esm(code: &str) -> MdxSignal {
 struct Scanner<'src> {
     source: &'src str,
     options: Options<'src>,
+    /// Whether a link is around the blocks being read.
+    in_link: bool,
+    /// The alt text of images in the block being read.
+    alts: Vec<Block>,
     blocks: Vec<Block>,
     directives: Vec<Directive>,
 }
@@ -128,7 +138,20 @@ impl Scanner<'_> {
             Node::Yaml(yaml) => self.front_matter(node, &yaml.value, Syntax::Yaml),
             Node::Toml(toml) => self.front_matter(node, &toml.value, Syntax::Toml),
             Node::MdxJsxFlowElement(element) => match element.name.as_deref() {
+                Some(name) if is_image(name) => {
+                    self.blocks.extend(self.jsx_alt(node, &element.attributes));
+                    self.children(node, scope);
+                }
                 Some(name) if html::is_opaque(name) => {}
+                Some(name) if is_link(name, &element.attributes) => {
+                    let first = self.blocks.len();
+                    let around = mem::replace(&mut self.in_link, true);
+                    self.children(node, scope);
+                    self.in_link = around;
+                    if let Some((start, end)) = range(node) {
+                        block::drop_split_link(&mut self.blocks[first..], &(start..end));
+                    }
+                }
                 _ => self.children(node, scope),
             },
             Node::MdxFlowExpression(_) => self.directive(node),
@@ -158,11 +181,13 @@ impl Scanner<'_> {
         raw[open..].find(value).map(|k| start + open + k)
     }
 
-    /// A block of prose: `node`'s inline content.
+    /// A block of prose: `node`'s inline content. Inside a link, all of it
+    /// is text of the link.
     fn prose(&mut self, node: &Node, kind: Scope, level: Option<u8>) {
-        let mut view = ViewBuilder::new(kind, level);
+        let mut view = ViewBuilder::starting(kind, level, self.in_link);
         self.inlines(&mut view, node);
         self.blocks.extend(view.finish());
+        self.blocks.append(&mut self.alts);
     }
 
     fn inlines(&mut self, view: &mut ViewBuilder, node: &Node) {
@@ -172,14 +197,28 @@ impl Scanner<'_> {
             };
             match child {
                 Node::Text(text) => self.text(view, &text.value, start, end),
-                Node::Emphasis(_)
-                | Node::Strong(_)
-                | Node::Delete(_)
-                | Node::Link(_)
-                | Node::LinkReference(_) => self.inlines(view, child),
+                Node::Emphasis(_) | Node::Strong(_) | Node::Delete(_) => self.inlines(view, child),
+                Node::Link(_) | Node::LinkReference(_) => self.link(view, child),
+                Node::Image(Image { alt, .. })
+                | Node::ImageReference(ImageReference { alt, .. }) => {
+                    view.placeholder(start);
+                    self.alt(alt, start, end);
+                }
                 Node::Break(_) => view.space(start),
                 Node::MdxJsxTextElement(element) => match element.name.as_deref() {
                     Some("br") => view.space(start),
+                    Some(name) if is_image(name) => {
+                        if element.children.is_empty() {
+                            view.placeholder(start);
+                        }
+                        self.alts.extend(self.jsx_alt(child, &element.attributes));
+                        self.inlines(view, child);
+                    }
+                    Some(name)
+                        if is_link(name, &element.attributes) && !element.children.is_empty() =>
+                    {
+                        self.link(view, child);
+                    }
                     Some(name)
                         if html::is_opaque(name)
                             || (element.children.is_empty() && is_component(name)) =>
@@ -192,10 +231,47 @@ impl Scanner<'_> {
                     self.directive(child);
                     view.placeholder(start);
                 }
-                // Code, math, images, footnote references.
+                // Code, math, footnote references.
                 _ => view.placeholder(start),
             }
         }
+    }
+
+    fn link(&mut self, view: &mut ViewBuilder, node: &Node) {
+        view.open_link();
+        self.inlines(view, node);
+        view.close_link();
+    }
+
+    /// The alt text of a Markdown image at `start..end`. The parser's
+    /// `value` for it has lost its markup, so the Markdown scanner reads
+    /// the image again. When it can't, as when a block quote's `>` is
+    /// between the lines of one, `value` is the text.
+    fn alt(&mut self, value: &str, start: usize, end: usize) {
+        let image = self.source.get(start..end).unwrap_or("");
+        // `![alt][]` is `![alt]`.
+        let image = image.strip_suffix("[]").unwrap_or(image);
+        if let Some(mut scanned) = commonmark::alt(image, self.options) {
+            scanned.shift(start);
+            self.alts.extend(scanned.blocks);
+            return;
+        }
+        let at = start + "![".len();
+        let mut view = ViewBuilder::new(Scope::Paragraph, None);
+        self.text(&mut view, value, at, end.max(at));
+        self.alts.extend(view.finish());
+    }
+
+    /// The `alt` in `attributes`, those of the JSX element `node`, when
+    /// it's a string and not an expression.
+    fn jsx_alt(&self, node: &Node, attributes: &[AttributeContent]) -> Option<Block> {
+        let has_alt = attributes.iter().any(|a| {
+            matches!(a, AttributeContent::Property(p)
+                if p.name == "alt" && matches!(p.value, Some(AttributeValue::Literal(_))))
+        });
+        let (start, end) = range(node).filter(|_| has_alt)?;
+        let (at, text) = quoted_alt(self.source.get(start..end)?)?;
+        html::alt(text, start + at)
     }
 
     /// `value`, text that markdown-rs read from source `start..end`, with
@@ -226,6 +302,45 @@ impl Scanner<'_> {
     }
 }
 
+/// Whether a JSX name is an image: HTML's, or the component that Next.js
+/// and Astro have for one.
+fn is_image(name: &str) -> bool {
+    matches!(name, "img" | "Image")
+}
+
+/// Whether a JSX element is a link: HTML's, or the component that Next.js
+/// and others have for one, which can name its target something else. A
+/// spread, `{...props}`, may hold an `href`.
+fn is_link(name: &str, attributes: &[AttributeContent]) -> bool {
+    let has_href = attributes.iter().any(|a| match a {
+        AttributeContent::Property(p) => p.name == "href",
+        AttributeContent::Expression(_) => true,
+    });
+    name == "Link" || html::is_link(name, has_href)
+}
+
+/// The string `alt` has in the source of a JSX tag, and where it starts.
+/// The parser gives an attribute no position. What other attributes hold is
+/// skipped, because it can have an `alt` of its own.
+fn quoted_alt(tag: &str) -> Option<(usize, &str)> {
+    let mut at = 0;
+    loop {
+        let value = at + tag[at..].find(['"', '\'', '{'])?;
+        let rest = &tag[value..];
+        if rest.starts_with('{') {
+            // The parser ends an expression where its braces balance too.
+            at = value + decoded::enclosed(rest, b'{', b'}')?;
+            continue;
+        }
+        let len = rest[1..].find(&rest[..1])?;
+        let name = tag[at..value].trim_end().strip_suffix('=');
+        if name.and_then(|n| n.split_whitespace().next_back()) == Some("alt") {
+            return Some((value + 1, &rest[1..=len]));
+        }
+        at = value + len + 2;
+    }
+}
+
 /// Whether a JSX name is a component, which may show something with no
 /// children, and not an HTML element: `Icon`, `ui.Icon`.
 fn is_component(name: &str) -> bool {
@@ -250,6 +365,16 @@ mod tests {
     }
 
     #[test]
+    fn a_link_with_no_children_is_a_placeholder() {
+        assert_eq!(
+            prose(
+                "Due to <Link href=\"/x\" /> the <a id=\"y\" />fact, see <Link href=\"/z\">this</Link>.\n"
+            ),
+            ["Due to # the fact, see this."]
+        );
+    }
+
+    #[test]
     fn esm_jsx_and_expressions() {
         let src = "import {Chart} from './chart.js'\nexport const meta = {\n  title: 'x',\n  tags: [\n    {name: 'utilize'}\n  ]\n}\n\n# A *very* title\n\nText with {props.year} and <Kbd>Ctrl</Kbd>, <code>utilize()</code>.\n\n<Note type=\"info\">\n  Inside a **note**.\n</Note>\n\n<Chart year={2024} />\n\n<script>{`utilize`}</script>\n";
         let blocks = scan(src, Options::default()).blocks;
@@ -261,6 +386,72 @@ mod tests {
                 ("Inside a note.", None),
             ]
         );
+    }
+
+    #[test]
+    fn alt_text_is_a_paragraph_of_its_own() {
+        let src = "See the ![the \\*new logo](a.png) and <img alt=\"a &amp; b\" src=\"x\" />.\n\n<Image\n  src={y}\n  alt='Wide one'\n/>\n\n<Image alt={z} />\n";
+        assert_eq!(
+            prose(src),
+            ["See the # and #.", "the *new logo", "a & b", "Wide one"]
+        );
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(&src[blocks[3].source_range(src, 0..8)], "Wide one");
+    }
+
+    #[test]
+    fn what_an_image_component_holds_is_prose() {
+        let src = "<Image alt=\"A logo\" src=\"a.png\">\n\nWe utilize it.\n\n</Image>\n\nSee <Image alt=\"b\">the caption</Image>.\n";
+        assert_eq!(
+            prose(src),
+            ["A logo", "We utilize it.", "See the caption.", "b"]
+        );
+    }
+
+    #[test]
+    fn links_are_kept() {
+        let src = "Read [here](a), [this page][r] or <a href=\"b\">that</a>.\n\n[r]: c\n";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(
+            super::super::tests::links(&blocks),
+            ["here", "this page", "that"]
+        );
+    }
+
+    #[test]
+    fn an_anchor_with_no_href_is_not_a_link() {
+        for (src, links) in [
+            ("See <a id=\"more\">more</a> below.\n", vec![]),
+            ("<a id=\"more\">\n  More\n</a>\n", vec![]),
+            ("See <a href={url}>more</a> below.\n", vec!["more"]),
+            ("See <a {...props}>more</a> below.\n", vec!["more"]),
+            ("<a {...props}>\n  More\n</a>\n", vec!["More"]),
+            ("See <Link to=\"/x\">more</Link> below.\n", vec!["more"]),
+        ] {
+            let blocks = scan(src, Options::default()).blocks;
+            assert_eq!(super::super::tests::links(&blocks), links, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_link_in_many_blocks_is_whole_in_none() {
+        let src = "<Link href=\"/a\">\n  Click here\n</Link>\n\n<a href=\"/b\">\n  <div>\n    ## One\n\n    Two\n  </div>\n</a>\n\nAfter.\n";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(texts(&blocks), ["Click here", "One", "Two", "After."]);
+        assert_eq!(super::super::tests::links(&blocks), ["Click here"]);
+    }
+
+    #[test]
+    fn alt_text_is_the_images_own() {
+        for before in [
+            "fallback={<img alt=\"Loading\" />}",
+            "title='an alt=\"Loading\"'",
+            "{...{a: {b: ' alt=\"Loading\"'}}}",
+            "data-alt=\"Loading\"",
+        ] {
+            let src = format!("<Image {before} alt=\"We utilize it\" src=\"a.png\" />\n");
+            assert_eq!(prose(&src), ["We utilize it"], "{before}");
+        }
     }
 
     #[test]
@@ -376,5 +567,41 @@ mod tests {
             .collect();
         assert_eq!(found, ["disable", "enable"]);
         assert_eq!(&src[scanned.directives[0].ids[0].at..][..3], "a/b");
+    }
+
+    #[test]
+    fn markup_in_alt_text_reads_as_in_markdown() {
+        for image in [
+            "![The *new* `utilize` logo we utilize](a.png)",
+            "![The *new* `utilize` logo we utilize][r]",
+            "![The *new* `utilize` logo we utilize][]",
+            "![The *new* `utilize` logo we utilize]",
+        ] {
+            let src = format!(
+                "- See {image}.\n\n[r]: a.png\n[The *new* `utilize` logo we utilize]: b.png\n"
+            );
+            let blocks = scan(&src, Options::default()).blocks;
+            assert_eq!(
+                texts(&blocks)[1..],
+                ["The new \u{1A} logo we utilize"],
+                "{image}"
+            );
+            let at = blocks[1].text.find("utilize").unwrap();
+            let found = blocks[1].source_range(&src, at..at + "utilize".len());
+            assert_eq!(found.start, src.find("we utilize").unwrap() + 3, "{image}");
+            assert_eq!(&src[found], "utilize");
+        }
+    }
+
+    #[test]
+    fn alt_text_makes_no_blocks() {
+        let blocks = scan("![1. Open it](a.png)\n", Options::default()).blocks;
+        assert_eq!(texts(&blocks), ["1. Open it"]);
+        assert_eq!(blocks[0].kind, Scope::Paragraph);
+    }
+
+    #[test]
+    fn alt_text_over_quoted_lines() {
+        assert_eq!(prose("> ![the new\n> logo](a.png)\n"), ["the new logo"]);
     }
 }

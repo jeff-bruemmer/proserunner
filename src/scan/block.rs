@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use serde::Deserialize;
 
+use super::code::is_line_marker;
 use super::offset_map::OffsetMap;
 use super::{Directive, Format};
 
@@ -59,6 +60,9 @@ pub struct Block {
     pub(crate) text: String,
     /// The source offset of each byte of `text`.
     pub(super) map: OffsetMap,
+    /// The bytes of `text` that each link shows, without the whitespace
+    /// around them. A link that shows text in other blocks too isn't here.
+    pub(crate) links: Vec<Range<usize>>,
 }
 
 impl Block {
@@ -95,6 +99,62 @@ impl Block {
     /// The source offset of view byte `i`.
     pub fn source_offset(&self, i: usize) -> usize {
         self.map.get(i).unwrap_or(0)
+    }
+
+    /// Whether nothing shows in `source` between view bytes `before` and
+    /// `after`: only whitespace, emphasis and quote markers, and what
+    /// starts a line of a comment, such as `//` and `;;`.
+    pub(crate) fn reads_on(&self, source: &str, before: usize, after: usize) -> bool {
+        let gap = self.source_offset(before) + 1..self.source_offset(after);
+        source
+            .get(gap)
+            .unwrap_or("")
+            .split('\n')
+            .enumerate()
+            .all(|(i, line)| {
+                let line = if i == 0 {
+                    line
+                } else {
+                    line.trim_start().trim_start_matches(is_line_marker)
+                };
+                line.chars()
+                    .all(|c| c.is_whitespace() || matches!(c, '*' | '_' | '~' | '>'))
+            })
+    }
+}
+
+/// Takes the link at source `span` out of `blocks` when more than one of
+/// them has text in it: what each shows isn't the whole of the link's text.
+pub(super) fn drop_split_link(blocks: &mut [Block], span: &Range<usize>) {
+    let is_part = |b: &&Block| {
+        let last = b.text.len().saturating_sub(1);
+        b.source_offset(0) < span.end && b.source_offset(last) >= span.start
+    };
+    if blocks.iter().filter(is_part).nth(1).is_none() {
+        return;
+    }
+    for block in blocks {
+        let map = &block.map;
+        block
+            .links
+            .retain(|shown| !map.get(shown.start).is_some_and(|at| span.contains(&at)));
+    }
+}
+
+/// A link that ended in a block still being read.
+#[derive(Debug)]
+pub(super) struct EndedLink {
+    /// The index of the first block that can have text of it.
+    pub first_block: usize,
+    /// Its bytes in the source.
+    pub span: Range<usize>,
+}
+
+/// Takes the split links among `ended` out of `blocks`. Whether a link is
+/// split isn't known until the block it ended in is one of `blocks`.
+pub(super) fn drop_split_links(blocks: &mut [Block], ended: Vec<EndedLink>) {
+    for link in ended {
+        drop_split_link(&mut blocks[link.first_block..], &link.span);
     }
 }
 
@@ -162,6 +222,17 @@ impl Scanned {
             problem: Some(Problem::Unread { why }),
             ..Scanned::default()
         }
+    }
+
+    /// The same blocks for the source that `outer` maps their own source
+    /// to: for a scan of text put together from pieces of a document.
+    /// Directives stay behind, since the document has its own.
+    pub(super) fn into_blocks_through(self, outer: &OffsetMap) -> Vec<Block> {
+        let mut blocks = self.blocks;
+        for block in &mut blocks {
+            block.map = block.map.through(outer);
+        }
+        blocks
     }
 
     /// Moves every offset `by` bytes on, for a scan of text that starts

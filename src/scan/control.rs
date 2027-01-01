@@ -15,10 +15,10 @@
 //! [`Control`] decides by where an issue starts, after matching, so a
 //! directive works the same way for every kind of rule.
 
+use std::iter;
 use std::ops::Range;
 
-use super::offset_map::OffsetMap;
-use super::piece::Piece;
+use super::piece::{Piece, Text};
 use crate::typo;
 
 /// Every directive starts with this.
@@ -58,6 +58,12 @@ impl Directive {
     pub fn parse(text: &str, at: usize, end: usize) -> Option<Directive> {
         parse(text, end, |i| at + i)
     }
+
+    /// Whether each word after the action could be a rule id, which has a
+    /// source and a name. True with no words.
+    pub(super) fn has_only_ids(&self) -> bool {
+        self.ids.iter().all(|id| id.text.contains('/'))
+    }
 }
 
 /// A directive that doesn't parse or names a rule that doesn't exist.
@@ -76,7 +82,7 @@ pub struct ControlError {
 /// byte of `text` to its source offset; `end` is the source offset just
 /// past the comment.
 pub(super) fn parse(text: &str, end: usize, offset: impl Fn(usize) -> usize) -> Option<Directive> {
-    let mut words = words(text).into_iter();
+    let mut words = words(text);
     let (at, first) = words.next()?;
     let action = first.strip_prefix(PREFIX)?;
     let ids: Vec<Word> = words
@@ -100,12 +106,11 @@ pub(super) fn parse(text: &str, end: usize, offset: impl Fn(usize) -> usize) -> 
 /// source text. A comment may span pieces, as the lines of an HTML block
 /// do.
 pub(super) fn html(pieces: &[Piece<'_>], out: &mut Vec<Directive>) {
-    let mut text = String::new();
-    let mut map = OffsetMap::default();
-    for piece in pieces {
-        map.extend(piece.at, piece.text.len());
-        text.push_str(piece.text);
+    let mut joined = Text::default();
+    for &piece in pieces {
+        joined.push(piece);
     }
+    let Text { text, map } = joined;
     let source = |i: usize| map.get(i).unwrap_or(0);
 
     let mut from = 0;
@@ -124,25 +129,20 @@ pub(super) fn html(pieces: &[Piece<'_>], out: &mut Vec<Directive>) {
     }
 }
 
+fn is_separator(c: char) -> bool {
+    c.is_whitespace() || c == ','
+}
+
 /// Words split on whitespace and commas, with their byte offsets.
-fn words(text: &str) -> Vec<(usize, &str)> {
-    let mut out = Vec::new();
-    let mut start = None;
-    for (i, c) in text.char_indices() {
-        let separator = c.is_whitespace() || c == ',';
-        match (separator, start) {
-            (true, Some(s)) => {
-                out.push((s, &text[s..i]));
-                start = None;
-            }
-            (false, None) => start = Some(i),
-            _ => {}
-        }
-    }
-    if let Some(s) = start {
-        out.push((s, &text[s..]));
-    }
-    out
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut end = 0;
+    iter::from_fn(move || {
+        let start = end + text[end..].find(|c| !is_separator(c))?;
+        end = text[start..]
+            .find(is_separator)
+            .map_or(text.len(), |len| start + len);
+        Some((start, &text[start..end]))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

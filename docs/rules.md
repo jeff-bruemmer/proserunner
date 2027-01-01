@@ -65,6 +65,7 @@ Use a copy in place of its built-in, or it reports each issue twice.
 | `capitalization` | none | Words in the wrong case (see [Capitalization](#capitalization)) |
 | `acronyms` | none | Acronyms used before they're defined (see [Acronyms](#acronyms)) |
 | `metric` | none | Text that reads above a school grade (see [Metric](#metric)) |
+| `link-text` | none | Links whose text doesn't say where they go (see [Link text](#link-text)) |
 | `examples` | none | `bad`, `good` and `fix` text for `rules test` |
 
 A rule needs `words`, `patterns`, `terms` or a check. A rule file with a
@@ -257,6 +258,18 @@ Reports text whose readability score, as a U.S. school grade, is over
 | `per` | `"document"` | `"document"`: every block the rule applies to, together. `"block"`: each block |
 | `min-words` | `100` | Text with fewer words isn't scored |
 
+### Link text
+
+```toml
+link-text = ["{,click }here", "this page"]
+```
+
+Reports a link whose whole text is one of these, in any punctuation:
+`[here](setup.md)`, but not "here" in a sentence, nor
+`[start here](setup.md)`. In HTML and MDX, a link around several blocks,
+such as a card with a heading, isn't reported for the text of one. Braces expand as in `words`. The built-in
+`link-text` rule has a list, so write your own only to add to it.
+
 ## Messages
 
 In a message, `{match}` is the match, `{suggestion}` the entry's
@@ -277,13 +290,14 @@ placeholders and default:
 | `limit` | `{count}`, `{limit}` (the `max`), `{unit}` | {count} {unit}; keep it to {limit} or fewer. |
 | `capitalization` | `{style}`, and `{form}`: the word in that style, also the suggestion | Use {style} case: “{suggestion}”. |
 | `acronyms` | `{acronym}`: the acronym, without a plural `s` | Define “{acronym}” where it's first used, as in “Full Name ({acronym})”. |
+| `link-text` | none | Say where the link goes, not “{match}”. |
 | `metric` | `{score}`, `{limit}` (the `max`), `{formula}`: its name, such as Flesch-Kincaid | {formula} grade level {score}; aim for {limit} or lower. |
 
 ## Scope
 
 | Scope | Blocks |
 | --- | --- |
-| `paragraph` | Paragraphs, footnotes, captions |
+| `paragraph` | Paragraphs, footnotes, captions, alt text |
 | `heading` | Headings and titles |
 | `list` | List items |
 | `table` | Table cells |

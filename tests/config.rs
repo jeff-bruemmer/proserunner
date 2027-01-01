@@ -175,20 +175,20 @@ fn formats_map_files_to_scanners() {
         "schema = 1\n[formats]\n\"*.mdx\" = \"markdown\"\n\"legacy/\" = \"org\"\n",
     );
     env.write("docs/a.mdx", DIRTY);
-    env.write("docs/b.rs", DIRTY);
+    env.write("docs/b.tex", DIRTY);
     // As Org, `=utilize=` is verbatim.
     env.write("legacy/c.md", "We =utilize= synergy.\n");
     let r = run(env.cmd().args(["docs", "legacy", "-o", "plain"]));
     assert_eq!(r.code, 1, "{}", r.stderr);
     assert!(r.stdout.contains("docs/a.mdx:1:4: [1]"), "{}", r.stdout);
-    assert!(!r.stdout.contains("b.rs"), "{}", r.stdout);
+    assert!(!r.stdout.contains("b.tex"), "{}", r.stdout);
     let legacy: Vec<&str> = r.stdout.lines().filter(|l| l.contains("legacy/")).collect();
     assert_eq!(legacy.len(), 1, "{}", r.stdout);
     assert!(legacy[0].contains("\"synergy\""), "{}", r.stdout);
 
     // Named files go by the same rows; unmapped ones are still an error.
     assert_eq!(run(env.cmd().arg("docs/a.mdx")).code, 1);
-    let r = run(env.cmd().arg("docs/b.rs"));
+    let r = run(env.cmd().arg("docs/b.tex"));
     assert_eq!(r.code, 2);
     assert!(r.stderr.contains("[formats]"), "{}", r.stderr);
 
@@ -384,9 +384,9 @@ fn project_rules_get_their_prefix() {
     );
     let r = run(env.cmd().arg("rules"));
     assert!(r.stdout.contains("project/style"), "{}", r.stdout);
-    assert_eq!(r.stdout.lines().count(), 23);
+    assert_eq!(r.stdout.lines().count(), 24);
     let r = run(env.cmd().args(["rules", "test"]));
-    assert_eq!(r.stderr, "23 rules; every example passes.\n");
+    assert_eq!(r.stderr, "24 rules; every example passes.\n");
 
     let r = run(env.cmd().arg("init"));
     assert_eq!(r.code, 2);
@@ -966,7 +966,7 @@ fn b7_rules_not_named_in_config_stay_on() {
         .lines()
         .map(|l| l.split_whitespace().nth(1).unwrap())
         .collect();
-    assert_eq!(levels.len(), 22);
+    assert_eq!(levels.len(), 23);
     assert_eq!(levels.iter().filter(|l| **l == "off").count(), 1);
     let jargon = r
         .stdout

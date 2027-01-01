@@ -75,6 +75,14 @@ impl Case {
             Case::Sensitive => "sensitive",
         }
     }
+
+    /// `text` as it's compared: two that match fold to the same.
+    pub(crate) fn fold(self, text: &str) -> String {
+        match self {
+            Case::Insensitive => text.to_lowercase(),
+            Case::Sensitive => text.to_owned(),
+        }
+    }
 }
 
 impl Display for Case {
@@ -157,6 +165,10 @@ pub struct RuleFile {
     pub acronyms: Option<AcronymsTable>,
     /// Report text that reads above a school grade.
     pub metric: Option<MetricTable>,
+    /// Report links whose whole text is one of these, such as "here", in
+    /// any punctuation. Braces expand as in `words`.
+    #[serde(default, rename = "link-text")]
+    pub link_text: Vec<String>,
     /// Text that `proserunner rules test` checks the rule against.
     #[serde(default)]
     pub examples: Examples,

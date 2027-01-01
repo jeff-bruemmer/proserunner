@@ -188,11 +188,10 @@ fn scope(rule: &Rule) -> String {
 /// or a term's other spellings.
 fn heading(entry: &CompiledEntry) -> String {
     let written = settings::quote(&entry.source);
-    let quoted = |items: Vec<String>| items.join(", ");
     match entry.kind {
         EntryKind::Term if entry.variants.is_empty() => format!("term {written}"),
         EntryKind::Term => {
-            let also = quoted(entry.variants.iter().map(|v| settings::quote(v)).collect());
+            let also = settings::quote_list(&entry.variants);
             format!("term {written}, also {also}")
         }
         EntryKind::Word | EntryKind::Pattern => {
@@ -205,12 +204,7 @@ fn heading(entry: &CompiledEntry) -> String {
             if suggest.is_empty() {
                 format!("{kind}{written}")
             } else {
-                let to = quoted(
-                    suggest
-                        .iter()
-                        .map(|s| settings::quote(s.source()))
-                        .collect(),
-                );
+                let to = settings::quote_list(suggest.iter().map(|s| s.source()));
                 format!("{kind}{written} → {to}")
             }
         }
@@ -315,13 +309,7 @@ fn suppressions(rule: &Rule, config: &Config, lists: &[List<'_>]) -> Vec<(String
 fn overrides(rule: &Rule, config: &Config) -> Vec<String> {
     let mut out = Vec::new();
     for o in &config.overrides {
-        let paths: Vec<String> = o
-            .paths
-            .written()
-            .iter()
-            .map(|p| settings::quote(&p.value))
-            .collect();
-        let paths = paths.join(", ");
+        let paths = settings::quote_list(o.paths.written().iter().map(|p| &p.value));
         let mut changes = Vec::new();
         let settings = o.rule_settings(&rule.id);
         if let Some(level) = &settings.level {

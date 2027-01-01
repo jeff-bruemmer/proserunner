@@ -132,8 +132,7 @@ impl Acronyms {
             lines.push(format!("defined by: regex {}", settings::quote(d)));
         }
         if !self.except.is_empty() {
-            let except: Vec<String> = self.except.iter().map(|e| settings::quote(e)).collect();
-            lines.push(format!("except {}", except.join(", ")));
+            lines.push(format!("except {}", settings::quote_list(&self.except)));
         }
         lines.push("an acronym's first use, unless it's defined by then".into());
         Description {

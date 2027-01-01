@@ -10,6 +10,10 @@
           "description": "Check code blocks too.",
           "type": "boolean"
         },
+        "comments": {
+          "description": "Check the comments in source code found in a directory too. A file that's named, or that `formats` maps, is checked anyway.",
+          "type": "boolean"
+        },
         "exclude": {
           "default": [],
           "description": "Files to skip, as gitignore patterns. Adds to the list below.",
@@ -232,7 +236,15 @@
           "text",
           "html",
           "asciidoc",
-          "typst"
+          "typst",
+          "clojure",
+          "go",
+          "java",
+          "javascript",
+          "python",
+          "rust",
+          "tsx",
+          "typescript"
         ]
       },
       "default": {},

@@ -3,8 +3,9 @@
 [![CI](https://github.com/jeff-bruemmer/proserunner/actions/workflows/ci.yml/badge.svg)](https://github.com/jeff-bruemmer/proserunner/actions/workflows/ci.yml)
 
 A fast prose linter that bends to your house style. It checks Markdown,
-MDX, Org, HTML, AsciiDoc, Typst and plain text, numbers every issue, and
-lets you ignore what you don't care about by number.
+MDX, Org, HTML, AsciiDoc, Typst, plain text and the comments in source
+code, numbers every issue, and lets you ignore what you don't care about
+by number.
 
 ```console
 $ proserunner document.md
@@ -48,6 +49,7 @@ $ proserunner docs/ README.md           # Check files and directories
 $ proserunner docs/ -o plain            # One issue per line, for editors and grep
 $ proserunner --stdin-filename docs/a.md < draft   # Check standard input as docs/a.md
 $ proserunner docs/ --rule hedging      # Only one rule's issues
+$ proserunner src/ --comments           # The comments in source code
 $ proserunner docs/ --show-suppressed   # Also what config and ignores hide, and why
 $ proserunner explain hedging           # What a rule matches, and what changes it
 $ proserunner rules                     # Every rule and its level
@@ -70,14 +72,15 @@ the summary and errors to standard error.
 
 Phrases match across line breaks and inline markup. Markup and link
 targets are never checked, and code and quoted text only with
-`--code-blocks` and `--quoted-text`. See [File formats](docs/formats.md).
+`--code-blocks` and `--quoted-text`. In a directory, source code is
+checked only with `--comments`. See [File formats](docs/formats.md).
 
 ## Rules
 
-The built-in rules find clichés, redundancies, jargon, hedging,
-gendered terms, repeated words and more, and they're pinned to the
-release. `proserunner rules` lists them with their levels, and
-`proserunner explain NAME` shows what one matches. Errors are
+The built-in rules find clichés, redundancies, jargon, hedging, gendered
+terms, repeated words, links that only say "here" and more, and they're
+pinned to the release. `proserunner rules` lists them with their levels,
+and `proserunner explain NAME` shows what one matches. Errors are
 near-certain mistakes, hints are style advice that doesn't make a run
 exit 1, and the rest are warnings.
 
@@ -98,8 +101,8 @@ exit 1, and the rest are warnings.
   ```
 
 - **Your own rules:** words, patterns and terms, and checks for mixed
-  spellings, long sentences, heading case, undefined acronyms and
-  readability ([Rules](docs/rules.md)).
+  spellings, long sentences, heading case, undefined acronyms, link text
+  and readability ([Rules](docs/rules.md)).
 
   ```toml
   # .proserunner/rules/house-style.toml  →  id "project/house-style"
@@ -130,6 +133,9 @@ others hold.
 
 ## Editors and CI
 
+`proserunner lsp` is a language server: it shows issues as you write, with
+fixes ([Editors](docs/editors.md)).
+
 `-o plain` prints one issue per line, for Vim's quickfix, Emacs compile
 mode and grep. `json` ([format](docs/formats.md#json-output)), `sarif`,
 `github` (Actions annotations) and `checkstyle` (reviewdog, Jenkins) are
@@ -155,6 +161,7 @@ Schema that editors use to check and complete the files
 - [Config](docs/config.md): layers, settings, extends, overrides, ignores
 - [Rules](docs/rules.md): writing and testing rules
 - [File formats](docs/formats.md): what counts as prose, inline control, JSON and Checkstyle output
+- [Editors](docs/editors.md): checking files as you write them
 - [Upgrading from 0.8](docs/upgrading.md)
 - [Development](docs/development.md)
 - [Agent skill](.agents/skills/proserunner/SKILL.md): how an agent checks prose and handles issues

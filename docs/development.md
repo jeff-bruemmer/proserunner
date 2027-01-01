@@ -17,6 +17,7 @@ walk → read → [scan → lint → policy] → report → format
 | `rules` | Reads rule files and compiles them into one matcher for all of them |
 | `lint` | Matches every rule against each block in one pass |
 | `prose` | Words and sentences in a block's text |
+| `fix` | An issue's suggestions, as they read in the source |
 | `policy` | Applies inline control, levels, `accept`, overrides and ignores to each file's issues |
 | `report` | Orders and numbers the issues |
 | `format` | Writes them in each output format |
@@ -27,7 +28,8 @@ walk → read → [scan → lint → policy] → report → format
 
 `scan`, `lint`, `policy`, `check` and `report` do no I/O, so other tools
 can use them as a library. The binary's commands load with `workspace`
-and print what it returns; only `src/commands/console.rs` prints.
+and print what it returns; only `src/commands/console.rs` prints, except
+that `src/commands/lsp.rs` speaks to an editor on standard output.
 `scan` doesn't depend on `rules`: a block's `Scope` belongs to the
 scanner. Errors are one `Error` enum, and only `main`
 turns them into messages and exit statuses.
@@ -40,13 +42,31 @@ scanner builds its blocks with `ViewBuilder`, which collapses
 whitespace, turns non-prose into placeholders, and maps each byte back
 to the source, and returns a `Scanned`.
 
+**Source code** is scanned with a parser for each language. A language is a
+`Grammar` in `src/scan/code.rs`. Its `Syntax` finds the comments, and the
+Markdown scanner reads their text. For most languages that's a query for
+`mesquite`, a port of tree-sitter and its grammars to Rust, whose library
+is named `tree_sitter`. Clojure has no such grammar, so
+`src/scan/clojure.rs` reads it with `lispexp`. A grammar's `Dialect` says
+what documentation holds besides Markdown, such as Javadoc's `{@code …}`.
+Block comments are `/* */` in every language that has them. Both parsers
+are young, so `Cargo.toml` pins them: before an update, compare the
+comments that each version finds in a large repository.
+
+**The language server** keeps the text of open documents and no other
+state. Each round of checks loads each project's workspace again, which
+takes a few milliseconds, so there's nothing to invalidate when settings change.
+
 **Failures** stay in their document. `scan` catches a panic and reports
 the document as `Problem::Unread`, which `Checker` makes an error, and
 `check` reports it beside the other documents' issues. Nothing can catch
 a stack overflow, so the scanners whose parsers recurse without a limit
 (MDX, Org and AsciiDoc) ask `scan::nesting` first. AsciiDoc's parser has a
 limit for blocks, and leaves out what's past it, so its scanner reports
-that too.
+that too. `mesquite` can take minutes on broken code of any shape, deep or
+not, so `src/scan/code.rs` gives each file a time limit instead. It asks
+only between the parser's steps, and one step can be long: thousands of
+`a<` in a row in Java run past the limit.
 
 **Matching:**
 
@@ -118,8 +138,7 @@ $ cargo check --manifest-path fuzz/Cargo.toml --bins
 `cargo test` covers neither doc links nor the fuzz targets. `unwrap`,
 `expect` and `panic!` are denied outside tests. Each black-box test gets
 its own home, config and cache directories. CI runs these checks, and
-`cargo package --locked`, on each pull request and each push to `main`,
-and the tests on macOS and on the oldest Rust that `Cargo.toml` allows.
+`cargo package --locked`, on each pull request and each push to `main`.
 Each week it fuzzes each target for ten minutes, and checks the
 dependencies for known vulnerabilities.
 
@@ -182,9 +201,9 @@ delete them.
 
 `cargo bench` measures compiling the rules and linting 5,000 lines of
 each format. The targets are 5 ms to lint 5,000 lines, and 10 ms for a
-whole run on a 2 KB file (`scripts/check-speed`). AsciiDoc and MDX miss
-the first by what their parsers cost. Compare two builds by running
-them in turn, not against saved numbers.
+whole run on a 2 KB file (`scripts/check-speed`). AsciiDoc, MDX
+and source code miss the first by what their parsers cost. Compare two
+builds by running them in turn, not against saved numbers.
 `resources/benchmark-data/docs.md` is a frozen copy of the docs, so its
 numbers stay comparable.
 
@@ -196,6 +215,9 @@ numbers stay comparable.
   established parser with byte offsets, and a variant of `Format` with
   its arms in `src/scan/format.rs`. Add a sample to `resources/`, a fuzz
   seed, and the name to `--stdin-format`'s help in `src/cli.rs`.
+- **A programming language:** add its grammar crate, and in
+  `src/scan/code.rs`, a `Grammar`, a variant of `Language` and its entry in
+  `LANGUAGES`. Add it to the table in [File formats](formats.md#source-code).
 - **A format of your own**, without changing proserunner: build blocks
   with `scan::ViewBuilder`, and give them to `Checker::check_scanned`. Its
   docs have an example.

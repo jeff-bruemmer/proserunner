@@ -41,7 +41,7 @@ pub(super) fn compile(groups: &[Vec<String>], case: Case) -> Result<Option<Check
         if forms.len() < 2 {
             return Err(format!(
                 "each group needs two forms or more, not [{}]",
-                list(forms)
+                settings::quote_list(forms)
             ));
         }
         let expanded: Vec<Vec<String>> = forms
@@ -57,14 +57,10 @@ pub(super) fn compile(groups: &[Vec<String>], case: Case) -> Result<Option<Check
                 expanded[f].len()
             ));
         }
-        let fold = |s: &str| match case {
-            Case::Insensitive => s.to_lowercase(),
-            Case::Sensitive => s.to_owned(),
-        };
         let mut seen: Vec<(String, &str)> = Vec::new();
         for (f, words) in expanded.iter().enumerate() {
             for (k, word) in words.iter().enumerate() {
-                let folded = fold(word);
+                let folded = case.fold(word);
                 if let Some((_, other)) = seen.iter().find(|(s, _)| *s == folded) {
                     let why = match case {
                         Case::Insensitive => {
@@ -100,11 +96,6 @@ fn spellings_of(form: &str) -> Result<Vec<String>, String> {
             Ok(w)
         })
         .collect()
-}
-
-fn list(forms: &[String]) -> String {
-    let quoted: Vec<String> = forms.iter().map(|f| settings::quote(f)).collect();
-    quoted.join(", ")
 }
 
 impl Consistent {

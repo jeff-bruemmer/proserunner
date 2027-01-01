@@ -5,7 +5,8 @@
 //! controls, SVG, math and media become placeholders. Scripts, styles and
 //! templates are skipped. Character references are decoded as HTML does,
 //! and `<q>` reads as quoted. Inline control directives go in `<!-- -->`
-//! comments.
+//! comments. An image's `alt` is a paragraph of its own, after the block
+//! the image is in.
 //!
 //! The tokenizer reads tags, comments, raw text and references; this
 //! module keeps a stack of open elements to know what each piece of text
@@ -15,10 +16,13 @@
 //! the like closes nothing outside it.
 
 use std::convert::Infallible;
+use std::mem;
+use std::ops::Range;
 
 use html5gum::emitters::callback::{CallbackEmitter, CallbackEvent};
 use html5gum::{Span, Tokenizer};
 
+use super::block::{self, EndedLink};
 use super::control::{self, Directive};
 use super::piece::Piece;
 use super::view::ViewBuilder;
@@ -74,6 +78,17 @@ pub(super) fn is_opaque(name: &str) -> bool {
     matches!(role(name), Role::Pre | Role::Placeholder | Role::Hidden)
 }
 
+/// An element that starts and ends a block, for other formats that embed
+/// HTML elements, such as Javadoc.
+pub(super) fn splits_prose(name: &str) -> bool {
+    matches!(role(name), Role::Block(_) | Role::Heading(_))
+}
+
+/// Whether an element is a link. An `<a>` with no `href` is an anchor.
+pub(super) fn is_link(name: &str, has_href: bool) -> bool {
+    name == "a" && has_href
+}
+
 /// Skipped elements that a start tag inside can't reach out of: `<li>` in
 /// an `<svg>` doesn't end the `<li>` around it.
 fn is_boundary(name: &str) -> bool {
@@ -81,7 +96,7 @@ fn is_boundary(name: &str) -> bool {
 }
 
 /// Code that a checked `<pre>` shows as text.
-fn is_code_text(name: &str) -> bool {
+pub(super) fn is_code_text(name: &str) -> bool {
     matches!(name, "code" | "kbd" | "samp" | "tt" | "var")
 }
 
@@ -115,6 +130,15 @@ const MAX_DEPTH: usize = 256;
 /// bytes with its `&` and `;`.
 const MAX_REFERENCE: usize = 64;
 
+/// The attributes of a start tag that matter here.
+#[derive(Default)]
+struct Attributes {
+    /// Where the value of `alt` is, if it has one.
+    alt: Option<Range<usize>>,
+    /// Whether it has an `href`, which makes an `<a>` a link.
+    href: bool,
+}
+
 /// What the tokenizer found, with source offsets.
 enum Token {
     /// A start tag: its lowercase name, where its `<` is, and whether it
@@ -123,6 +147,7 @@ enum Token {
         name: String,
         at: usize,
         self_closing: bool,
+        attributes: Attributes,
     },
     End {
         name: String,
@@ -155,13 +180,29 @@ impl Token {
     }
 }
 
+/// Where the attribute value that the tokenizer places at `at` starts. It
+/// places one without quotes a character late.
+fn value_start(source: &str, at: usize) -> usize {
+    let before = source.get(..at).unwrap_or("");
+    match before.chars().next_back() {
+        Some(c) if !matches!(c, '"' | '\'' | '=') && !c.is_whitespace() => at - c.len_utf8(),
+        _ => at,
+    }
+}
+
 /// The tokens of `source`, in order.
 fn tokens(source: &str) -> Vec<Token> {
     // A start tag's name and `<`, until its `>`.
     let mut open: Option<(String, usize)> = None;
+    let mut attributes = Attributes::default();
+    // The first of a tag's `alt` attributes counts, as in a browser.
+    let mut has_alt = false;
+    let mut is_alt = false;
     let callback = move |event: CallbackEvent<'_>, span: Span<usize>| match event {
         CallbackEvent::OpenStartTag { name } => {
             open = Some((String::from_utf8_lossy(name).into_owned(), span.start));
+            attributes = Attributes::default();
+            has_alt = false;
             None
         }
         CallbackEvent::CloseStartTag { self_closing } => {
@@ -170,7 +211,20 @@ fn tokens(source: &str) -> Vec<Token> {
                 name,
                 at,
                 self_closing,
+                attributes: mem::take(&mut attributes),
             })
+        }
+        CallbackEvent::AttributeName { name } => {
+            is_alt = name == b"alt" && !has_alt;
+            has_alt |= is_alt;
+            attributes.href |= name == b"href";
+            None
+        }
+        CallbackEvent::AttributeValue { .. } => {
+            if is_alt {
+                attributes.alt = Some(value_start(source, span.start)..span.end);
+            }
+            None
         }
         CallbackEvent::EndTag { name } => Some(Token::End {
             name: String::from_utf8_lossy(name).into_owned(),
@@ -185,9 +239,7 @@ fn tokens(source: &str) -> Vec<Token> {
             end: span.end,
         }),
         CallbackEvent::Doctype { .. } => Some(Token::Other { at: span.start }),
-        CallbackEvent::AttributeName { .. }
-        | CallbackEvent::AttributeValue { .. }
-        | CallbackEvent::Error(_) => None,
+        CallbackEvent::Error(_) => None,
     };
     let mut emitter = CallbackEmitter::<_, Token, usize>::new(callback);
     emitter.naively_switch_states(true);
@@ -204,6 +256,17 @@ struct Open {
     role: Role,
     /// Its content isn't prose.
     skips: bool,
+    /// For an `<a>` with an `href`, where it starts.
+    link: Option<LinkStart>,
+}
+
+/// Where a link starts.
+#[derive(Clone, Copy)]
+struct LinkStart {
+    /// In the source.
+    at: usize,
+    /// The first block that can have text of it.
+    block: usize,
 }
 
 struct Scanner<'src> {
@@ -215,7 +278,11 @@ struct Scanner<'src> {
     /// How many open `<pre>` elements are checked as code.
     pre: usize,
     current: Option<ViewBuilder>,
+    /// The alt text of images in it, each a paragraph after it.
+    alts: Vec<Block>,
     blocks: Vec<Block>,
+    /// Links that ended since the last block did.
+    ended_links: Vec<EndedLink>,
     directives: Vec<Directive>,
 }
 
@@ -227,7 +294,9 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         skip: 0,
         pre: 0,
         current: None,
+        alts: Vec::new(),
         blocks: Vec::new(),
+        ended_links: Vec::new(),
         directives: Vec::new(),
     };
     let tokens = tokens(source);
@@ -237,7 +306,8 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
                 name,
                 at,
                 self_closing,
-            } => s.start(*at, name, *self_closing),
+                attributes,
+            } => s.start(*at, name, *self_closing, attributes),
             Token::End { name, at } => s.end(*at, name),
             &Token::Text { at, end } => {
                 // A text token ends where the next one starts. At the end of
@@ -257,6 +327,10 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
             Token::Other { .. } => {}
         }
     }
+    let unclosed: Vec<LinkStart> = s.stack.iter().filter_map(|o| o.link).collect();
+    for link in unclosed {
+        s.end_link(link, source.len());
+    }
     s.finish();
     Scanned::new(s.blocks, s.directives)
 }
@@ -275,22 +349,10 @@ impl Scanner<'_> {
             self.space(start);
             return;
         }
-        let view = self.view();
-        let mut done = 0;
-        for (i, _) in text.match_indices('&') {
-            if i < done {
-                continue;
-            }
-            if let Some((len, decoded)) = reference(&text[i..]) {
-                view.push_source(&text[done..i], start + done);
-                view.push_rewritten(&decoded, start + i..start + i + len);
-                done = i + len;
-            }
-        }
-        view.push_source(&text[done..], start + done);
+        push_text(self.view(), text, start);
     }
 
-    fn start(&mut self, at: usize, name: &str, self_closing: bool) {
+    fn start(&mut self, at: usize, name: &str, self_closing: bool, attributes: &Attributes) {
         let mut role = role(name);
         if self.pre > 0 && is_code_text(name) {
             role = Role::Inline;
@@ -307,7 +369,10 @@ impl Scanner<'_> {
         if void || self_closing {
             match role {
                 _ if is_block(role) => self.close(),
-                Role::Placeholder => self.placeholder(at),
+                Role::Placeholder => {
+                    self.placeholder(at);
+                    self.alt(name, attributes);
+                }
                 _ => {}
             }
             return;
@@ -333,10 +398,25 @@ impl Scanner<'_> {
         if skips {
             self.skip += 1;
         }
+        // A link in skipped content has no text, and ends none around it.
+        let shown = self.skip == 0;
+        if name == "a" && shown {
+            self.end_open_link(at);
+        }
+        let link = (shown && is_link(name, attributes.href)).then_some(LinkStart {
+            at,
+            block: self.blocks.len(),
+        });
+        if link.is_some()
+            && let Some(view) = self.current.as_mut()
+        {
+            view.open_link();
+        }
         self.stack.push(Open {
             name: name.to_owned(),
             role,
             skips,
+            link,
         });
     }
 
@@ -407,9 +487,47 @@ impl Scanner<'_> {
             if open.role == Role::Quote && self.skip == 0 {
                 self.view().push_rewritten("\u{201D}", at..at + 1);
             }
+            if let Some(link) = open.link {
+                self.end_link(link, at);
+            }
             if is_block(open.role) {
                 self.close();
             }
+        }
+    }
+
+    /// Ends the link that an `<a>` at `at` is in, as HTML does. The elements
+    /// in the link stay open, so a paragraph that both are in is still one.
+    fn end_open_link(&mut self, at: usize) {
+        if let Some(k) = self.innermost(|o| o.link.is_some())
+            && let Some(link) = self.stack[k].link.take()
+        {
+            self.end_link(link, at);
+        }
+    }
+
+    /// Ends `link` at source offset `at`.
+    fn end_link(&mut self, link: LinkStart, at: usize) {
+        if let Some(view) = self.current.as_mut() {
+            view.close_link();
+        }
+        self.ended_links.push(EndedLink {
+            first_block: link.block,
+            span: link.at..at,
+        });
+    }
+
+    /// The alt text of the `name` element with `attributes`, if it's an
+    /// image that has some.
+    fn alt(&mut self, name: &str, attributes: &Attributes) {
+        // `<input type="image">` has alt text too, but it's a control's name.
+        if name != "img" || self.skip > 0 {
+            return;
+        }
+        if let Some(range) = attributes.alt.clone()
+            && let Some(text) = self.source.get(range.clone())
+        {
+            self.alts.extend(alt(text, range.start));
         }
     }
 
@@ -427,11 +545,13 @@ impl Scanner<'_> {
         }
     }
 
-    /// The open block, opening one if needed.
+    /// The open block, opening one if needed. One that starts inside a link
+    /// starts with it.
     fn view(&mut self) -> &mut ViewBuilder {
         let (kind, level) = self.kind();
+        let in_link = self.current.is_none() && self.stack.iter().any(|o| o.link.is_some());
         self.current
-            .get_or_insert_with(|| ViewBuilder::new(kind, level))
+            .get_or_insert_with(|| ViewBuilder::starting(kind, level, in_link))
     }
 
     /// The innermost element's scope, and its level if it's a heading.
@@ -458,7 +578,35 @@ impl Scanner<'_> {
         if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
             self.blocks.push(block);
         }
+        // An image's alt text is text of the link that the image is in.
+        self.blocks.append(&mut self.alts);
+        block::drop_split_links(&mut self.blocks, mem::take(&mut self.ended_links));
     }
+}
+
+/// The paragraph that an `alt` attribute's value makes: `text`, the source
+/// at `at`.
+pub(super) fn alt(text: &str, at: usize) -> Option<Block> {
+    let mut view = ViewBuilder::new(Scope::Paragraph, None);
+    push_text(&mut view, text, at);
+    view.finish()
+}
+
+/// Appends `text`, the source at `at`, with its character references
+/// decoded.
+fn push_text(view: &mut ViewBuilder, text: &str, at: usize) {
+    let mut done = 0;
+    for (i, _) in text.match_indices('&') {
+        if i < done {
+            continue;
+        }
+        if let Some((len, decoded)) = reference(&text[i..]) {
+            view.push_source(&text[done..i], at + done);
+            view.push_rewritten(&decoded, at + i..at + i + len);
+            done = i + len;
+        }
+    }
+    view.push_source(&text[done..], at + done);
 }
 
 fn is_block(role: Role) -> bool {
@@ -517,6 +665,72 @@ mod tests {
     }
 
     #[test]
+    fn alt_text_is_a_paragraph_of_its_own() {
+        let src = "<p>See the <img src=x alt=\"the new &amp; shiny logo\"> now.</p><img alt=logo /><img alt=''><svg><img alt=no></svg><input alt=no>";
+        assert_eq!(
+            prose(src),
+            ["See the # now.", "the new & shiny logo", "logo"]
+        );
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(&src[blocks[1].source_range(src, 0..7)], "the new");
+        assert_eq!(&src[blocks[2].source_range(src, 0..4)], "logo");
+    }
+
+    #[test]
+    fn a_link_that_ends_another_leaves_its_paragraph_whole() {
+        let src = "<div><a href=x>Home<p>Read <a href=y>here</a>.</p></div>";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(texts(&blocks), ["Home", "Read here."]);
+    }
+
+    #[test]
+    fn links_are_kept() {
+        let src = "<p>Read <a href=x> <b>here</b> </a>, <a id=y>not</a>.</p><a href=z><p>One</p></a><p>Two</p>";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(super::super::tests::links(&blocks), ["here", "One"]);
+    }
+
+    #[test]
+    fn a_link_in_skipped_content_leaves_the_one_around_it_whole() {
+        for name in ["template", "noscript", "svg"] {
+            let src =
+                format!("<p><a href=x>here<{name}><a href=y>z</a></{name}> is the guide</a></p>");
+            let blocks = scan(&src, Options::default()).blocks;
+            let links = super::super::tests::links(&blocks);
+            assert_eq!(links.len(), 1, "{src}");
+            assert!(links[0].ends_with("is the guide"), "{src}: {links:?}");
+        }
+    }
+
+    #[test]
+    fn a_link_in_many_blocks_is_whole_in_none() {
+        for (src, links) in [
+            ("<a href=x><h3>Setup</h3><p>More</p></a>", vec![]),
+            // Text of the link beside its blocks, and one that never ends.
+            ("<div><a href=x>Setup<p>More</p></a></div>", vec![]),
+            ("<div><a href=x><p>Setup</p>More</a> text</div>", vec![]),
+            ("<a href=x><h3>Setup</h3><p>More", vec![]),
+            // Alt text is the link's too.
+            ("<a href=x><p>More</p><img alt=Setup></a>", vec![]),
+            // Its neighbours keep theirs.
+            (
+                "<div><a href=x>One</a> <a href=y><p>Setup</p><p>More</p></a> <a href=z>Two</a></div>",
+                vec!["One", "Two"],
+            ),
+            ("<div>Text <a href=x><p>One</p></a> text</div>", vec!["One"]),
+            // A link ends where the next starts, closed or not.
+            (
+                "<div><a href=x>Home<p>Read <a href=y>here</a>.</p><p>And <a href=z>this</a>.</p></div>",
+                vec!["here", "this"],
+            ),
+            ("<p><a href=x>One <a id=y>two</a> three</p>", vec!["One"]),
+        ] {
+            let blocks = scan(src, Options::default()).blocks;
+            assert_eq!(super::super::tests::links(&blocks), links, "{src}");
+        }
+    }
+
+    #[test]
     fn block_kinds_and_heading_levels() {
         let src = "<!DOCTYPE html>\n<html><head><title>The &amp; title</title>\n\
             <meta charset=utf-8><style>p { color: red }</style></head>\n\
@@ -570,7 +784,7 @@ mod tests {
 
     #[test]
     fn code_media_and_scripts() {
-        let src = "<p>Run <code>utilize()</code> or <kbd>Ctrl</kbd>, see <img src=x alt=y> and \
+        let src = "<p>Run <code>utilize()</code> or <kbd>Ctrl</kbd>, see <img src=x> and \
                    <svg><text>utilize</text></svg>.</p><script>if (a < b) utilize()</script>\
                    <template><p>utilize</p></template><pre>utilize</pre>\
                    <noscript><p>utilize</p></noscript><p>Type <textarea>utilize</textarea> here.";
@@ -680,5 +894,17 @@ mod tests {
         assert_eq!(found, ["disable", "enable"]);
         assert_eq!(&src[scanned.directives[0].ids[0].at..][..3], "a/b");
         assert_eq!(texts(&scanned.blocks), ["Text here."]);
+    }
+
+    #[test]
+    fn the_first_alt_counts() {
+        for (tag, expected) in [
+            ("<img alt=\"One\" src=x alt=\"Two\">", vec!["One"]),
+            ("<img alt=\"\" alt=\"Two\">", vec![]),
+            ("<img alt alt=\"Two\">", vec![]),
+        ] {
+            let blocks = scan(tag, Options::default()).blocks;
+            assert_eq!(texts(&blocks), expected, "{tag}");
+        }
     }
 }

@@ -9,14 +9,16 @@
 //! their markers, and the content of a function call such as
 //! `#emph[…]` or `#link("…")[…]` is prose. Inline raw text, math, links,
 //! references, and calls with no content, such as `#image("…")`, become
-//! placeholders. Shorthands keep what the author typed, except `~`, a
+//! placeholders. A call's `alt` is a paragraph of its own. Shorthands keep what the author typed, except `~`, a
 //! space.
 
 use std::mem;
 
-use typst_syntax::{LinkedNode, SyntaxKind as K, parse};
+use typst_syntax::{LinkedNode, SyntaxKind as K, ast, parse};
 
+use super::block::{self, EndedLink};
 use super::control::{self, Directive};
+use super::decoded::{self, Escapes};
 use super::view::ViewBuilder;
 use super::{Block, Options, Scanned, Scope};
 
@@ -26,8 +28,11 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
     let mut s = Scanner {
         source,
         options,
+        in_link: false,
         current: None,
         footnotes: Vec::new(),
+        alts: Vec::new(),
+        ended_links: Vec::new(),
         blocks: Vec::new(),
         directives: Vec::new(),
     };
@@ -83,10 +88,16 @@ fn call(path: &str) -> Call {
 struct Scanner<'src, 'a> {
     source: &'src str,
     options: Options<'src>,
+    /// Whether a link is around what's being read.
+    in_link: bool,
     /// The block being read.
     current: Option<ViewBuilder>,
     /// The content of footnotes in it, each a paragraph after it.
     footnotes: Vec<LinkedNode<'a>>,
+    /// The alt text of images in it, each a paragraph after it.
+    alts: Vec<Block>,
+    /// Links that ended since the last block did.
+    ended_links: Vec<EndedLink>,
     blocks: Vec<Block>,
     directives: Vec<Directive>,
 }
@@ -115,8 +126,7 @@ impl<'a> Scanner<'_, 'a> {
             K::Text | K::SmartQuote => self.push(node, kind, level),
             K::Space | K::Linebreak => self.space(at),
             K::Parbreak => {
-                self.close();
-                self.current = Some(ViewBuilder::new(kind, level));
+                self.resume(kind, level);
             }
             K::Shorthand => match node.get().leaf_text().as_str() {
                 "~" => self.space(at),
@@ -182,16 +192,36 @@ impl<'a> Scanner<'_, 'a> {
                         .flatten()
                 })
         };
+        if let Some(alt) = named("alt").filter(|a| a.kind() == K::Str) {
+            self.alt(&alt);
+        }
+        let is_link = path == "link";
         match call(path) {
             Call::Inline if content.is_empty() => {
                 self.view(kind, level).placeholder(node.offset());
             }
             Call::Inline => {
+                let first = self.blocks.len();
+                let around = self.in_link;
+                if is_link {
+                    self.view(kind, level).open_link();
+                    self.in_link = true;
+                }
                 for (i, c) in content.iter().enumerate() {
                     if i > 0 {
                         self.space(c.offset());
                     }
                     self.item(c, kind, level);
+                }
+                if is_link {
+                    self.in_link = around;
+                    if let Some(view) = self.current.as_mut() {
+                        view.close_link();
+                    }
+                    self.ended_links.push(EndedLink {
+                        first_block: first,
+                        span: node.range(),
+                    });
                 }
             }
             Call::Block(block, heading) => {
@@ -240,6 +270,18 @@ impl<'a> Scanner<'_, 'a> {
                 }
                 self.resume(kind, level);
             }
+        }
+    }
+
+    /// The string `alt`, as a paragraph of its own.
+    fn alt(&mut self, alt: &LinkedNode<'a>) {
+        let written = alt.get().leaf_text();
+        let value = alt.cast::<ast::Str>().map(ast::Str::get);
+        let raw = written.strip_prefix('"').and_then(|t| t.strip_suffix('"'));
+        if let (Some(value), Some(raw)) = (value, raw) {
+            let mut view = ViewBuilder::new(Scope::Paragraph, None);
+            decoded::push(&mut view, &value, raw, alt.offset() + 1, Escapes::Typst);
+            self.alts.extend(view.finish());
         }
     }
 
@@ -293,14 +335,15 @@ impl<'a> Scanner<'_, 'a> {
 
     /// The open block, opening one of `kind` if none is.
     fn view(&mut self, kind: Scope, level: Option<u8>) -> &mut ViewBuilder {
+        let in_link = self.in_link;
         self.current
-            .get_or_insert_with(|| ViewBuilder::new(kind, level))
+            .get_or_insert_with(|| ViewBuilder::starting(kind, level, in_link))
     }
 
     /// After a block inside markup, the markup reads on in a new block.
     fn resume(&mut self, kind: Scope, level: Option<u8>) {
         self.close();
-        self.current = Some(ViewBuilder::new(kind, level));
+        self.current = Some(ViewBuilder::starting(kind, level, self.in_link));
     }
 
     /// Ends the open block, and reads the footnotes in it.
@@ -308,9 +351,14 @@ impl<'a> Scanner<'_, 'a> {
         if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
             self.blocks.push(block);
         }
+        block::drop_split_links(&mut self.blocks, mem::take(&mut self.ended_links));
+        self.blocks.append(&mut self.alts);
+        // A footnote isn't text of a link around it.
+        let around = mem::replace(&mut self.in_link, false);
         for note in mem::take(&mut self.footnotes) {
             self.flow(&note, Scope::Paragraph, None);
         }
+        self.in_link = around;
     }
 }
 
@@ -361,6 +409,38 @@ mod tests {
             .into_iter()
             .map(|b| (b.kind, b.text.replace('\u{1A}', "#")))
             .collect()
+    }
+
+    #[test]
+    fn alt_text_and_links() {
+        let src = "See #image(\"a.png\", alt: \"the \\\"new\\\" logo\") #link(\"b\")[here].\n\n#figure(image(\"c.png\", alt: \"A chart\"), caption: [Sales])\n";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(
+            texts(&blocks),
+            ["See \u{1A} here.", "the \"new\" logo", "A chart", "Sales"]
+        );
+        assert_eq!(super::super::tests::links(&blocks), ["here"]);
+        assert_eq!(&src[blocks[2].source_range(src, 0..7)], "A chart");
+    }
+
+    #[test]
+    fn escapes_in_alt_text_map_to_source() {
+        for (escape, shown) in [
+            ("\\u{2014}", "\u{2014}"),
+            ("\\u{1F600}", "\u{1F600}"),
+            ("\\\\", "\\"),
+            ("\\\"", "\""),
+            // Typst leaves what isn't an escape as it's written.
+            ("\\u{zz}", "\\u{zz}"),
+            ("\\_", "\\_"),
+        ] {
+            let src = format!("#image(\"a.png\", alt: \"Sales {escape} we utilize it\")\n");
+            let blocks = scan(&src, Options::default()).blocks;
+            assert_eq!(texts(&blocks), [format!("Sales {shown} we utilize it")]);
+            let at = blocks[0].text.find("utilize").unwrap();
+            let source = blocks[0].source_range(&src, at..at + "utilize".len());
+            assert_eq!(&src[source], "utilize", "{escape}");
+        }
     }
 
     #[test]
@@ -520,5 +600,34 @@ mod tests {
         assert_eq!(found, ["disable", "enable", "disable-next-line"]);
         assert_eq!(&src[scanned.directives[0].ids[0].at..][..3], "a/b");
         assert_eq!(texts(&scanned.blocks)[0], "Text. more.");
+    }
+
+    #[test]
+    fn a_link_in_many_paragraphs_is_whole_in_none() {
+        let src = "See #link(\"a\")[Read more\n\nThe setup guide] or #link(\"b\")[here].\n\n#link(\"c\")[Learn more\n\n]\n";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(
+            texts(&blocks),
+            ["See Read more", "The setup guide or here.", "Learn more"]
+        );
+        assert_eq!(super::super::tests::links(&blocks), ["here", "Learn more"]);
+    }
+    #[test]
+    fn a_link_around_a_block_is_the_blocks() {
+        for (src, links) in [
+            ("#link(\"a\")[#block[here]]", vec!["here"]),
+            ("#link(\"a\")[\n\nClick here]", vec!["Click here"]),
+            ("#link(\"a\")[= Setup\n]", vec!["Setup"]),
+            ("#link(\"a\")[#block[One] #block[Two]]", vec![]),
+            // What's after the link isn't in it, nor is a footnote before it.
+            ("#link(\"a\")[#block[here]] After.\n\nNext.", vec!["here"]),
+            (
+                "Text#footnote[A note.] #link(\"a\")[#block[here]]",
+                vec!["here"],
+            ),
+        ] {
+            let blocks = scan(src, Options::default()).blocks;
+            assert_eq!(super::super::tests::links(&blocks), links, "{src}");
+        }
     }
 }

@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use super::offset_map::OffsetMap;
 use super::{Block, Scope};
+use crate::prose;
 
 /// Stands in for masked inline content such as code spans and HTML. It's
 /// neither a word character nor whitespace, so a phrase never matches
@@ -64,6 +65,9 @@ pub struct ViewBuilder {
     map: OffsetMap,
     /// Source offset of whitespace seen since the last character.
     pending_space: Option<usize>,
+    links: Vec<Range<usize>>,
+    /// Where the open link starts in `text`.
+    link: Option<usize>,
 }
 
 impl ViewBuilder {
@@ -75,6 +79,36 @@ impl ViewBuilder {
             text: String::new(),
             map: OffsetMap::default(),
             pending_space: None,
+            links: Vec::new(),
+            link: None,
+        }
+    }
+
+    /// A block of `kind`. One that starts inside a link starts with it.
+    pub(super) fn starting(kind: Scope, level: Option<u8>, in_link: bool) -> Self {
+        let mut view = ViewBuilder::new(kind, level);
+        if in_link {
+            view.open_link();
+        }
+        view
+    }
+
+    /// What's added from here to [`ViewBuilder::close_link`] is the text of
+    /// one link. Links don't nest: this ends one that's open.
+    pub fn open_link(&mut self) {
+        self.close_link();
+        self.link = Some(self.text.len());
+    }
+
+    /// Ends the open link, if there is one.
+    pub fn close_link(&mut self) {
+        let Some(start) = self.link.take() else {
+            return;
+        };
+        // Whitespace before the link's text can be added after it opens.
+        let shown = prose::trimmed(&self.text, start..self.text.len());
+        if !shown.is_empty() {
+            self.links.push(shown);
         }
     }
 
@@ -138,12 +172,14 @@ impl ViewBuilder {
 
     /// The finished block, or `None` if it holds no prose.
     #[must_use]
-    pub fn finish(self) -> Option<Block> {
+    pub fn finish(mut self) -> Option<Block> {
+        self.close_link();
         has_prose(&self.text).then_some(Block {
             kind: self.kind,
             level: self.level,
             text: self.text,
             map: self.map,
+            links: self.links,
         })
     }
 
@@ -170,9 +206,7 @@ impl ViewBuilder {
     /// Appends a character whose bytes all stand for source byte `at`.
     fn push_char(&mut self, c: char, at: usize) {
         self.text.push(c);
-        for _ in 0..c.len_utf8() {
-            self.map.extend(at, 1);
-        }
+        self.map.repeat(at, c.len_utf8());
     }
 }
 
@@ -220,6 +254,24 @@ mod tests {
         let mut v = ViewBuilder::new(Scope::Paragraph, None);
         v.push_source("  a  ", 0);
         assert_eq!(v.finish().unwrap().text, "a");
+    }
+
+    #[test]
+    fn links_cover_their_text() {
+        let src = "See  here , or there";
+        let mut v = ViewBuilder::new(Scope::Paragraph, None);
+        v.push_source("See", 0);
+        v.open_link();
+        v.push_source("  here ", 3);
+        v.close_link();
+        v.push_source(", or ", 10);
+        v.open_link();
+        v.open_link();
+        v.push_source("there", 15);
+        let b = v.finish().unwrap();
+        let shown: Vec<&str> = b.links.iter().map(|r| &b.text[r.clone()]).collect();
+        assert_eq!(shown, ["here", "there"]);
+        assert_eq!(&src[b.source_range(src, b.links[0].clone())], "here");
     }
 
     #[test]

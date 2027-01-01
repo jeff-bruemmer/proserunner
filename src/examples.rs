@@ -1,15 +1,13 @@
 //! `rules test`: every rule's `[examples]`, checked against the rule.
 //!
 //! Examples are Markdown, read with quoted text and code blocks checked,
-//! so an example shows exactly what its rule matches. For a rule that
-//! keeps to comments, an example is a comment's text, which is Markdown
-//! too.
+//! so an example shows exactly what its rule matches.
 
 use std::ops::Range;
 
+use crate::fix;
 use crate::lint::{self, Issue};
-use crate::prose;
-use crate::rules::{EntryKind, Fix, Rule, RuleSet};
+use crate::rules::{Fix, Rule, RuleSet};
 use crate::scan::{self, Format, Options, Scanned};
 
 const OPTIONS: Options<'static> = Options {
@@ -36,8 +34,7 @@ fn read(text: &str) -> Scanned {
     scan::scan(Format::Markdown, text, OPTIONS)
 }
 
-/// Lints `text` with every rule, as `rule` reads it, keeping `rule`'s
-/// issues.
+/// Lints `text` with every rule, keeping `rule`'s issues.
 fn issues(rules: &RuleSet, rule: &Rule, text: &str) -> Vec<Issue> {
     lint::scanned(rules, text, read(text))
         .issues
@@ -111,7 +108,7 @@ pub fn run(rules: &RuleSet) -> Vec<Failure> {
         }
         for Fix { before, after } in &ex.fix {
             let found = issues(rules, rule, before);
-            let fixed = apply(before, &edits(rules, before, &found));
+            let fixed = apply(before, &edits(rule, before, &found));
             if fixed != *after {
                 fail(format!("fixing {before:?} gave {fixed:?}, not {after:?}"));
             }
@@ -121,18 +118,23 @@ pub fn run(rules: &RuleSet) -> Vec<Failure> {
 }
 
 /// A replacement for the source bytes `span`.
-#[derive(Debug, Clone, PartialEq, Eq)]
 struct Edit {
     span: Range<usize>,
     replacement: String,
 }
 
-/// What a `fix` pair checks: the edit for each issue that has one, in
+/// What a `fix` pair checks: the first edit for each issue that has one, in
 /// source order and without overlaps.
-fn edits(rules: &RuleSet, source: &str, issues: &[Issue]) -> Vec<Edit> {
+fn edits(rule: &Rule, source: &str, issues: &[Issue]) -> Vec<Edit> {
     let mut edits: Vec<Edit> = issues
         .iter()
-        .filter_map(|issue| edit(rules, source, issue))
+        .filter_map(|issue| {
+            let replacement = fix::replacements(rule, source, issue).into_iter().next()?;
+            Some(Edit {
+                span: issue.span.clone(),
+                replacement,
+            })
+        })
         .collect();
     edits.sort_by_key(|e| (e.span.start, e.span.end));
 
@@ -143,33 +145,6 @@ fn edits(rules: &RuleSet, source: &str, issues: &[Issue]) -> Vec<Edit> {
         }
     }
     kept
-}
-
-/// `issue` replaced by its first suggestion with the match's case. A term
-/// keeps its own case, as does a suggestion that changes only case. `None`
-/// when there's no suggestion, or the source span holds markup
-/// (`very* unique`).
-fn edit(rules: &RuleSet, source: &str, issue: &Issue) -> Option<Edit> {
-    let rule = rules.get(issue.rule)?;
-    let wording = rule.wording(issue.entry)?;
-    let suggestions = wording.suggestions(&issue.matched, &rule.name, &issue.args);
-    let suggestion = suggestions.into_iter().next()?;
-    let original = source.get(issue.span.clone())?;
-    if prose::normalize(original) != issue.matched {
-        return None;
-    }
-    let as_written = rule
-        .entry(issue.entry)
-        .is_some_and(|e| e.kind == EntryKind::Term)
-        || suggestion.to_lowercase() == issue.matched.to_lowercase();
-    Some(Edit {
-        span: issue.span.clone(),
-        replacement: if as_written {
-            suggestion
-        } else {
-            preserve_case(&issue.matched, &suggestion)
-        },
-    })
 }
 
 /// `source` with `edits`, which are in order and don't overlap, applied.
@@ -185,23 +160,6 @@ fn apply(source: &str, edits: &[Edit]) -> String {
     out
 }
 
-/// `Utilize` → `Use`, `UTILIZE` → `USE`, `utilize` → `use`.
-fn preserve_case(matched: &str, replacement: &str) -> String {
-    let letters: Vec<char> = matched.chars().filter(|c| c.is_alphabetic()).collect();
-    let all_upper = letters.len() > 1 && letters.iter().all(|c| c.is_uppercase());
-    if all_upper {
-        return replacement.to_uppercase();
-    }
-    let starts_upper = matched.chars().next().is_some_and(char::is_uppercase);
-    let mut chars = replacement.chars();
-    match chars.next() {
-        Some(first) if starts_upper && first.is_lowercase() => {
-            first.to_uppercase().chain(chars).collect()
-        }
-        _ => replacement.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
@@ -210,26 +168,11 @@ mod tests {
     use crate::rules::{self, RuleSource};
 
     #[test]
-    fn case_is_preserved() {
-        assert_eq!(preserve_case("Utilize", "use"), "Use");
-        assert_eq!(preserve_case("UTILIZE", "use"), "USE");
-        assert_eq!(preserve_case("utilize", "use"), "use");
-        assert_eq!(preserve_case("In order to", "to"), "To");
-        assert_eq!(preserve_case("a", "GitHub"), "GitHub");
-    }
-
-    #[test]
     fn apply_in_order() {
-        let edits = vec![
-            Edit {
-                span: 0..7,
-                replacement: "Use".into(),
-            },
-            Edit {
-                span: 12..16,
-                replacement: "now".into(),
-            },
-        ];
+        let edits = [(0..7, "Use"), (12..16, "now")].map(|(span, replacement)| Edit {
+            span,
+            replacement: replacement.into(),
+        });
         assert_eq!(apply("Utilize it, asap.", &edits), "Use it, now.");
     }
 

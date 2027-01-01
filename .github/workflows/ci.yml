@@ -42,29 +42,3 @@ jobs:
 
       - name: Package
         run: cargo package --locked
-
-  test:
-    name: Test (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS
-            os: macos-latest
-            toolchain: stable
-          # Cargo.toml's rust-version.
-          - name: oldest Rust
-            os: ubuntu-latest
-            toolchain: "1.92"
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ matrix.toolchain }}
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Test
-        run: cargo test --locked

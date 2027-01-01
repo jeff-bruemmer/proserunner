@@ -14,6 +14,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::located::Located;
+use crate::fsutil;
 use crate::report::{self, Report, Reported};
 use crate::rules::{Level, Rule};
 
@@ -158,7 +159,7 @@ pub(super) fn write(out: &mut dyn Write, report: &Report<'_>, cwd: &Path) -> io:
             original_uri_base_ids: BTreeMap::from([(
                 SRCROOT,
                 Uri {
-                    uri: format!("{}/", file_uri(cwd).trim_end_matches('/')),
+                    uri: format!("{}/", fsutil::file_uri(cwd).trim_end_matches('/')),
                 },
             )]),
             invocations: invocations(report),
@@ -211,11 +212,11 @@ fn descriptor(rule: &Rule) -> Descriptor<'_> {
 fn result<'a>(i: &'a Reported<'a>, rule_index: usize, cwd: &Path) -> SarifResult<'a> {
     let artifact_location = match Located::of(i.path, cwd) {
         Some(Located::Relative(rel)) => ArtifactLocation {
-            uri: encode(&rel, /*keep_colon=*/ false),
+            uri: fsutil::encode_path(&rel, /*keep_colon=*/ false),
             uri_base_id: Some(SRCROOT),
         },
         Some(Located::Absolute(path)) => ArtifactLocation {
-            uri: file_uri(path),
+            uri: fsutil::file_uri(path),
             uri_base_id: None,
         },
         None => ArtifactLocation {
@@ -233,9 +234,9 @@ fn result<'a>(i: &'a Reported<'a>, rule_index: usize, cwd: &Path) -> SarifResult
                 artifact_location,
                 region: Region {
                     start_line: i.line,
-                    start_column: utf16_column(i.source, i.span.start),
+                    start_column: report::utf16_column(i.source, i.span.start),
                     end_line: i.end_line,
-                    end_column: utf16_column(i.source, i.span.end),
+                    end_column: report::utf16_column(i.source, i.span.end),
                     snippet: Text {
                         text: i.source.get(i.span.clone()).unwrap_or(i.matched),
                     },
@@ -250,70 +251,5 @@ fn level(level: Level) -> &'static str {
         Level::Hint => "note",
         Level::Warning => "warning",
         Level::Error => "error",
-    }
-}
-
-/// The 1-based UTF-16 column of byte `offset`.
-fn utf16_column(source: &str, offset: usize) -> usize {
-    let before = source.get(..offset).unwrap_or("");
-    let start = report::line_start(source, before.rfind('\n').map_or(0, |n| n + 1));
-    before.get(start..).unwrap_or("").encode_utf16().count() + 1
-}
-
-/// A `file://` URI for an absolute path.
-fn file_uri(path: &Path) -> String {
-    let slashed = path.display().to_string().replace('\\', "/");
-    let rooted = if slashed.starts_with('/') {
-        slashed
-    } else {
-        format!("/{slashed}")
-    };
-    format!("file://{}", encode(&rooted, /*keep_colon=*/ true))
-}
-
-/// Percent-encodes everything but unreserved characters and `/`. A colon
-/// is kept only in absolute paths (Windows drives): in a relative one it
-/// would read as a URI scheme.
-fn encode(path: &str, keep_colon: bool) -> String {
-    use std::fmt::Write as _;
-
-    let mut out = String::with_capacity(path.len());
-    for b in path.bytes() {
-        let keep = b.is_ascii_alphanumeric()
-            || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/')
-            || (keep_colon && b == b':');
-        if keep {
-            out.push(b as char);
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn columns_count_utf16_units() {
-        let src = "line\n𝒜 naïve x";
-        let x = src.find('x').unwrap();
-        // 𝒜 is two UTF-16 units; ï is one.
-        assert_eq!(utf16_column(src, x), 10);
-        assert_eq!(utf16_column(src, 0), 1);
-    }
-
-    #[test]
-    fn uris_are_encoded() {
-        assert_eq!(
-            encode("docs/a b#1.md", /*keep_colon=*/ false),
-            "docs/a%20b%231.md"
-        );
-        assert_eq!(encode("x:y.md", /*keep_colon=*/ false), "x%3Ay.md");
-        assert_eq!(
-            file_uri(Path::new("/home/me/naïve.md")),
-            "file:///home/me/na%C3%AFve.md"
-        );
     }
 }

@@ -1,0 +1,14 @@
+---
+source: tests/golden.rs
+expression: "plain(&[\"resources/formats/drivel.rs\", \"resources/formats/drivel.clj\"])"
+---
+resources/formats/drivel.clj:4:6: [1] "software program" -> Redundant: “program” says it. (default/redundancies)
+resources/formats/drivel.clj:8:12: [2] "the the" -> Repeated word: delete one. (default/repetition)
+resources/formats/drivel.clj:9:3: [3] "synergy" -> Avoid corporate-speak. (default/corporate-speak)
+resources/formats/drivel.clj:11:37: [4] "quick as lightning" -> Cliché: say it in your own words. (default/cliches)
+resources/formats/drivel.rs:1:52: [5] "In order to" -> Prefer: to. (default/compression)
+resources/formats/drivel.rs:4:13: [6] "the the" -> Repeated word: delete one. (default/repetition)
+resources/formats/drivel.rs:10:25: [7] "here" -> Say where the link goes, not “here”. (default/link-text)
+resources/formats/drivel.rs:13:10: [8] "software program" -> Redundant: “program” says it. (default/redundancies)
+resources/formats/drivel.rs:15:25: [9] "quick as lightning" -> Cliché: say it in your own words. (default/cliches)
+resources/formats/drivel.rs:20:7: [10] "utilize" -> Prefer: use. (default/needless-variants)

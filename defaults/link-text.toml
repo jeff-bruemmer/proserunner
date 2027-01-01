@@ -1,0 +1,14 @@
+schema = 1
+name = "Link text"
+explain = "People skim a page's links, and screen readers list them without the sentences around them, so a link's text should name what it leads to."
+link-text = [
+    "{,click }here",
+    "this{, link, page}",
+    "{,the }link",
+    "{read,learn,see} more",
+    "more{, info, information}",
+]
+
+[examples]
+bad = ["Read about it [here](setup.md).", "[Learn more](setup.md)"]
+good = ["Read [the setup guide](setup.md).", "Look here, in [the guide](setup.md)."]

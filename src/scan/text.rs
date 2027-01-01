@@ -57,11 +57,19 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
     Scanned::new(blocks, directives)
 }
 
-/// Whether `line` opens or closes code: three backticks or more, and none
-/// after them.
+/// Whether `line` opens or closes code. Only backticks do in plain text.
 fn is_fence(line: &str) -> bool {
+    fence(line).is_some_and(|fence| fence.starts_with('`'))
+}
+
+/// The `` ``` `` or `~~~` that `line` starts with, if it's a code fence.
+pub(super) fn fence(line: &str) -> Option<&str> {
     let line = line.trim_start();
-    line.starts_with("```") && !line.trim_start_matches('`').contains('`')
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let info = line.trim_start_matches(mark);
+    let fence = &line[..line.len() - info.len()];
+    // Inline code can start a line with three backticks too.
+    (fence.len() >= 3 && !(mark == '`' && info.contains(mark))).then_some(fence)
 }
 
 #[cfg(test)]

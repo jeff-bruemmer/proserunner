@@ -23,10 +23,12 @@
 use std::borrow::Cow;
 use std::iter;
 use std::ops::Range;
+use std::ptr;
 
+use asciidoc_parser::attributes::{Attrlist, ElementAttribute};
 use asciidoc_parser::blocks::{
-    self as adoc, ColumnStyle, ContentModel, FindBlocks, IsBlock, ListItemMarker, SimpleBlockStyle,
-    TableCellContent,
+    self as adoc, ColumnStyle, ContentModel, FindBlocks, IsBlock, ListItemMarker, MediaType,
+    SimpleBlockStyle, TableCellContent,
 };
 use asciidoc_parser::inlines::{CharRef, InlineNode, RefVariant, StyleVariant};
 use asciidoc_parser::parser::{Fidelity, ModificationContext, SourceMap};
@@ -232,6 +234,8 @@ struct Prose<'n, 'src> {
     end: usize,
     /// The text of footnotes, each a paragraph of its own after this block.
     footnotes: Vec<&'n [InlineNode<'src>]>,
+    /// The alt text of images, each a paragraph after this block too.
+    alts: Vec<Block>,
 }
 
 impl Scanner<'_> {
@@ -306,10 +310,20 @@ impl Scanner<'_> {
                     }
                 }
             }
-            adoc::Block::Media(_)
-            | adoc::Block::Break(_)
-            | adoc::Block::Toc(_)
-            | adoc::Block::DocumentAttribute(_) => {}
+            adoc::Block::Media(media) => {
+                if media.type_() == MediaType::Image {
+                    // The block can start with a title or attributes of its
+                    // own, but the macro's brackets follow its target.
+                    let place = media
+                        .target()
+                        .and_then(|target| self.offsets.range(target))
+                        .zip(self.offsets.range(&block.span()))
+                        .map(|(target, block)| target.start..block.end);
+                    out.blocks
+                        .extend(place.and_then(|p| self.alt(media.macro_attrlist(), p)));
+                }
+            }
+            adoc::Block::Break(_) | adoc::Block::Toc(_) | adoc::Block::DocumentAttribute(_) => {}
             // Example, sidebar and open blocks, the preamble, and blocks a
             // later version adds.
             _ => self.children(out, block, scope),
@@ -395,9 +409,11 @@ impl Scanner<'_> {
             cursor: start,
             end: end.max(start),
             footnotes: Vec::new(),
+            alts: Vec::new(),
         };
         self.inlines(offsets, &mut p, nodes);
         out.blocks.extend(p.view.finish());
+        out.blocks.append(&mut p.alts);
         for note in p.footnotes {
             self.prose(out, offsets, note, Scope::Paragraph, None);
         }
@@ -457,7 +473,9 @@ impl Scanner<'_> {
                     if link.children.is_empty() || (link.variant == RefVariant::Link && bare) {
                         p.view.placeholder(at);
                     } else {
+                        p.view.open_link();
                         self.inlines(offsets, p, &link.children);
+                        p.view.close_link();
                     }
                 }
                 InlineNode::Footnote(note) => {
@@ -473,8 +491,14 @@ impl Scanner<'_> {
                 }
                 InlineNode::LineBreak { .. } => p.view.space(at),
                 InlineNode::Anchor(_) => {}
+                InlineNode::Image(image) => {
+                    p.view.placeholder(at);
+                    if !image.is_icon {
+                        let place = offsets.range(&image.location);
+                        p.alts.extend(place.and_then(|r| self.alt(&image.attrs, r)));
+                    }
+                }
                 InlineNode::Raw { .. }
-                | InlineNode::Image(_)
                 | InlineNode::Ui(_)
                 | InlineNode::Stem(_)
                 | InlineNode::Callout(_) => p.view.placeholder(at),
@@ -483,6 +507,22 @@ impl Scanner<'_> {
                 p.cursor = p.cursor.max(r.end);
             }
         }
+    }
+
+    /// The alt text an image macro at `range` gives in its brackets, first
+    /// or as `alt=`. One it leaves out comes from the file's name, which
+    /// isn't prose.
+    fn alt(&self, attributes: &Attrlist<'_>, range: Range<usize>) -> Option<Block> {
+        let alt = attributes.named_or_positional_attribute("alt", 1)?;
+        let text = self.source.get(range.clone())?;
+        let list = text.find('[')? + 1;
+        // Its value can be decoded; then the issue is where the macro is.
+        let mut view = ViewBuilder::new(Scope::Paragraph, None);
+        match value_in(&text[list..], attributes, alt) {
+            Some(i) => view.push_source(alt.value(), range.start + list + i),
+            None => view.push_rewritten(alt.value(), range),
+        }
+        view.finish()
     }
 
     fn char_ref(
@@ -637,6 +677,25 @@ fn exact(node: &InlineNode<'_>) -> bool {
         InlineNode::IndexTerm(t) => t.children.iter().all(exact),
         _ => true,
     }
+}
+
+/// Where the value of `wanted`, one of `attributes`, is in `text`, their
+/// source. The parser says what they are and in which order, but not where,
+/// so each is looked for after the one before it. `None` when it or one
+/// before it isn't there as written.
+fn value_in(text: &str, attributes: &Attrlist<'_>, wanted: &ElementAttribute<'_>) -> Option<usize> {
+    let mut at = 0;
+    for attribute in attributes.attributes() {
+        if let Some(name) = attribute.name() {
+            at += text[at..].find(name)? + name.len();
+        }
+        at += text[at..].find(attribute.value())?;
+        if ptr::eq(attribute, wanted) {
+            return Some(at);
+        }
+        at += attribute.value().len();
+    }
+    None
 }
 
 #[cfg(test)]
@@ -863,5 +922,53 @@ mod tests {
         assert_eq!(found, ["disable", "enable"]);
         assert_eq!(&src[scanned.directives[0].ids[0].at..][..3], "a/b");
         assert_eq!(texts(&scanned.blocks), ["Text. more."]);
+    }
+
+    #[test]
+    fn alt_text_and_links() {
+        let src = "See image:a.png[the new logo] and image:b.png[] or <<x,here>> and link:c[this page].\n\nimage::d.png[A \"wide\" chart,300]\n\nimage::e.png[width=30,alt=\"Named, too\"]\n\nicon:heart[2x]\n";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(
+            texts(&blocks),
+            [
+                "See \u{1A} and \u{1A} or here and this page.",
+                "the new logo",
+                "A \"wide\" chart",
+                "Named, too"
+            ]
+        );
+        assert_eq!(super::super::tests::links(&blocks), ["here", "this page"]);
+        for (block, text) in
+            blocks[1..]
+                .iter()
+                .zip(["the new logo", "A \"wide\" chart", "Named, too"])
+        {
+            assert_eq!(&src[block.source_range(src, 0..text.len())], text);
+        }
+    }
+
+    #[test]
+    fn alt_text_is_where_its_attribute_is() {
+        for src in [
+            "image::a.png[title=\"We utilize it\",alt=\"We utilize it\"]\n",
+            "[caption=\"We utilize it\"]\nimage::a.png[We utilize it]\n",
+            "See image:a.png[title=\"We utilize it\", alt=\"We utilize it\"].\n",
+        ] {
+            let blocks = scan(src, Options::default()).blocks;
+            let alt = blocks.last().unwrap();
+            assert_eq!(alt.text, "We utilize it");
+            assert_eq!(
+                alt.source_range(src, 0..alt.text.len()).start,
+                src.rfind("We utilize it").unwrap(),
+                "{src}"
+            );
+        }
+        // One that's decoded is at the macro's target, never in another
+        // attribute.
+        let src = "image::a.png[title=\"A 'b' c\",alt=\"A \\\"b\\\" c\"]\n";
+        let blocks = scan(src, Options::default()).blocks;
+        let alt = blocks.last().unwrap();
+        assert_eq!(alt.text, "A \"b\" c");
+        assert_eq!(alt.source_offset(0), src.find("a.png").unwrap());
     }
 }

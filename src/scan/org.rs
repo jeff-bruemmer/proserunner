@@ -12,13 +12,18 @@
 //! entities and export snippets become placeholders. Subscripts and
 //! superscripts keep their source, so `snake_case` stays one word.
 
+use std::ops::Range;
+
 use orgize::ast::Headline;
 use orgize::rowan::ast::AstNode;
-use orgize::{Org, ParseConfig, SyntaxElement, SyntaxKind as K, SyntaxNode, TextRange};
+use orgize::{
+    Org, ParseConfig, SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken, TextRange,
+};
 
 use super::control::{self, Directive};
 use super::view::ViewBuilder;
 use super::{Block, Options, Scanned, Scope, nesting};
+use crate::prose;
 
 /// Read before text that the parser leaves unparsed, such as a title, so
 /// that parsing it on its own finds a paragraph and not a list item.
@@ -64,10 +69,7 @@ fn parse(source: &str) -> Org {
 fn todo_keywords(document: &SyntaxNode) -> Option<(Vec<String>, Vec<String>)> {
     let mut keywords: Option<(Vec<String>, Vec<String>)> = None;
     for node in document.descendants().filter(|n| n.kind() == K::KEYWORD) {
-        let mut texts = node
-            .children_with_tokens()
-            .filter_map(SyntaxElement::into_token)
-            .filter(|t| t.kind() == K::TEXT);
+        let mut texts = texts(&node);
         let Some(key) = texts.next() else { continue };
         let key = key.text().to_ascii_uppercase();
         if !matches!(key.as_str(), "TODO" | "SEQ_TODO" | "TYP_TODO") {
@@ -191,6 +193,12 @@ impl Scanner<'_> {
             self.prose(node, origin, scope, None);
             return;
         };
+        let affiliated = node
+            .children()
+            .filter(|c| c.kind() == K::AFFILIATED_KEYWORD);
+        for keyword in affiliated {
+            self.blocks.extend(self.alt(&keyword, origin));
+        }
         let rest = TextRange::new(keywords.text_range().end(), node.text_range().end());
         let (start, end) = origin.range(rest);
         let Some(text) = self.source.get(start..end) else {
@@ -199,6 +207,19 @@ impl Scanner<'_> {
         let org = Org::parse(text);
         let at = Origin { at: start, skip: 0 };
         self.children(org.document().syntax(), at, scope);
+    }
+
+    /// The alt text in `keyword`, if it's `#+ATTR_HTML: :alt …`, up to the
+    /// next `:key`.
+    fn alt(&self, keyword: &SyntaxNode, origin: Origin) -> Option<Block> {
+        let (_, value) = key_and_value(keyword)
+            .filter(|(key, _)| key.text().eq_ignore_ascii_case("ATTR_HTML"))?;
+        let (start, end) = origin.range(value.text_range());
+        let line = self.source.get(start..end)?;
+        let alt = alt_value(line)?;
+        let mut view = ViewBuilder::new(Scope::Paragraph, None);
+        view.push_source(&line[alt.clone()], start + alt.start);
+        view.finish()
     }
 
     fn headline(&mut self, node: &SyntaxNode, origin: Origin) {
@@ -226,14 +247,12 @@ impl Scanner<'_> {
         }
     }
 
-    /// `#+TITLE` and `#+SUBTITLE`, as headings; other keywords are
-    /// skipped.
+    /// `#+TITLE` and `#+SUBTITLE`, as headings, and the alt text in an
+    /// `#+attr_html`, which the parser ties to what's below it only in
+    /// uppercase. Other keywords are skipped.
     fn keyword(&mut self, node: &SyntaxNode, origin: Origin) {
-        let mut texts = node
-            .children_with_tokens()
-            .filter_map(SyntaxElement::into_token)
-            .filter(|t| t.kind() == K::TEXT);
-        let (Some(key), Some(value)) = (texts.next(), texts.next()) else {
+        self.blocks.extend(self.alt(node, origin));
+        let Some((key, value)) = key_and_value(node) else {
             return;
         };
         if key.text().eq_ignore_ascii_case("TITLE") || key.text().eq_ignore_ascii_case("SUBTITLE") {
@@ -308,9 +327,11 @@ impl Scanner<'_> {
             view.placeholder(at);
             return;
         }
+        view.open_link();
         for element in parts {
             self.object(view, element, origin);
         }
+        view.close_link();
     }
 
     fn push(&self, view: &mut ViewBuilder, start: usize, end: usize) {
@@ -372,9 +393,51 @@ fn is_export(block: &SyntaxNode) -> bool {
     })
 }
 
+/// The key and the value of a keyword: `TITLE` and ` Text` in
+/// `#+TITLE: Text`.
+fn key_and_value(keyword: &SyntaxNode) -> Option<(SyntaxToken, SyntaxToken)> {
+    let mut texts = texts(keyword);
+    texts.next().zip(texts.next())
+}
+
+/// The text tokens right inside `node`.
+fn texts(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(|t| t.kind() == K::TEXT)
+}
+
 /// `node`'s first child of `kind`.
 fn child(node: &SyntaxNode, kind: K) -> Option<SyntaxNode> {
     node.children().find(|c| c.kind() == kind)
+}
+
+/// Where the value of `:alt` is in `attributes`, such as `:width 10 :alt A
+/// logo`. It ends at the next key.
+fn alt_value(attributes: &str) -> Option<Range<usize>> {
+    let mut end = 0;
+    let mut keys = attributes
+        .split([' ', '\t'])
+        .map(|word| {
+            let start = end;
+            end += word.len() + 1;
+            (start, word)
+        })
+        .filter(|(_, word)| is_key(word));
+    let (key, name) = keys.find(|&(_, word)| word == ":alt")?;
+    let next = keys.next().map_or(attributes.len(), |(start, _)| start);
+    Some(prose::trimmed(attributes, key + name.len()..next))
+}
+
+/// Whether Org's exporter takes `word` for an attribute's key: `:width`,
+/// but not `:` or `:)`.
+fn is_key(word: &str) -> bool {
+    word.strip_prefix(':').is_some_and(|name| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
 }
 
 #[cfg(test)]
@@ -395,6 +458,54 @@ mod tests {
             .into_iter()
             .map(|b| (b.kind, b.text.replace('\u{1A}', "#")))
             .collect()
+    }
+
+    #[test]
+    fn alt_text_and_links() {
+        let src = "#+CAPTION: Not read\n#+ATTR_HTML: :width 10 :alt The new logo :class x\n[[./a.png]]\n\nRead [[b][here]] or [[c]].\n";
+        let blocks = scan(src, Options::default()).blocks;
+        assert_eq!(texts(&blocks), ["The new logo", "Read here or \u{1A}."]);
+        assert_eq!(&src[blocks[0].source_range(src, 0..12)], "The new logo");
+        assert_eq!(super::super::tests::links(&blocks), ["here"]);
+    }
+
+    #[test]
+    fn alt_text_in_any_case_and_indented() {
+        for src in [
+            "#+attr_html: :alt We utilize it\n[[./a.png]]\n",
+            "  #+ATTR_HTML: :alt We utilize it\n  [[./a.png]]\n",
+            "- item\n\n  #+ATTR_HTML: :alt We utilize it\n  [[./a.png]]\n",
+            "- item\n\n  #+attr_html: :alt We utilize it :class x\n  [[./a.png]]\n",
+            "#+CAPTION: Not read\n#+attr_html: :alt We utilize it\n[[./a.png]]\n",
+        ] {
+            let blocks = scan(src, Options::default()).blocks;
+            let alt = blocks.iter().find(|b| b.text == "We utilize it");
+            let alt = alt.unwrap_or_else(|| panic!("{src}: {:?}", texts(&blocks)));
+            assert_eq!(&src[alt.source_range(src, 0..13)], "We utilize it");
+        }
+    }
+
+    #[test]
+    fn alt_text_ends_at_the_next_key() {
+        for (attributes, alt) in [
+            (":alt Ratio : we utilize it", Some("Ratio : we utilize it")),
+            (":alt Smile :) please :class x", Some("Smile :) please")),
+            (":width 10\t:alt\tThe logo\t:class x", Some("The logo")),
+            (":alt :class leverage", None),
+            (":class leverage :alt", None),
+            (":alternative leverage", None),
+        ] {
+            let src = format!("#+ATTR_HTML: {attributes}\n[[./a.png]]\n");
+            let blocks = scan(&src, Options::default()).blocks;
+            let found: Vec<&str> = texts(&blocks)
+                .into_iter()
+                .filter(|t| *t != "\u{1A}")
+                .collect();
+            assert_eq!(found, Vec::from_iter(alt), "{attributes}");
+            if let Some(alt) = alt {
+                assert_eq!(&src[blocks[0].source_range(&src, 0..alt.len())], alt);
+            }
+        }
     }
 
     #[test]

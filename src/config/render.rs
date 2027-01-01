@@ -33,6 +33,7 @@ impl Config {
             exclude,
             quoted_text,
             code_blocks,
+            comments,
             front_matter,
             output,
             formats,
@@ -91,15 +92,16 @@ impl Config {
             &code_blocks.value.to_string(),
             &code_blocks.origin,
         );
-        let keys: Vec<String> = front_matter
-            .value
-            .iter()
-            .map(|k| settings::quote(k))
-            .collect();
+        line(
+            &mut out,
+            "comments",
+            &comments.value.to_string(),
+            &comments.origin,
+        );
         line(
             &mut out,
             "front-matter",
-            &format!("[{}]", keys.join(", ")),
+            &format!("[{}]", settings::quote_list(&front_matter.value)),
             &front_matter.origin,
         );
         line(
@@ -147,15 +149,10 @@ impl Config {
                 rule,
             } = o;
             let _ = writeln!(out, "\n[[overrides]]  # {origin}");
-            let written: Vec<String> = paths
-                .written()
-                .iter()
-                .map(|p| settings::quote(&p.value))
-                .collect();
-            let _ = writeln!(out, "paths = [{}]", written.join(", "));
+            let written = settings::quote_list(paths.written().iter().map(|p| &p.value));
+            let _ = writeln!(out, "paths = [{written}]");
             if !accept.is_empty() {
-                let accept: Vec<String> = accept.iter().map(|a| settings::quote(a)).collect();
-                let _ = writeln!(out, "accept = [{}]", accept.join(", "));
+                let _ = writeln!(out, "accept = [{}]", settings::quote_list(accept));
             }
             for (id, settings) in rule {
                 rule_settings(
@@ -315,6 +312,7 @@ mask = ['x+']
 exclude = ["drafts/", "docs/a.md"]
 quoted-text = true
 code-blocks = true
+comments = true
 front-matter = ["title"]
 output = "json"
 [formats]

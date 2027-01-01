@@ -11,7 +11,7 @@ use proserunner::config;
 use proserunner::ctx::Ctx;
 use proserunner::format::Output;
 use proserunner::reading;
-use proserunner::report::{self, Document, Report, Unchecked};
+use proserunner::report::{self, Document, Position, Report, Unchecked};
 use proserunner::rules::{Level, RuleIndex, RuleSet};
 use proserunner::scan::{Format, Problem};
 use proserunner::walk::{self, Filters, FormatOf, Input};
@@ -61,7 +61,10 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     let exclude = config.exclude.and(ctx, &args.exclude, "--exclude")?;
     let format_of = |p: &Path| config.format_of(p);
     let stdin = stdin_as(ctx, args, &format_of)?;
+    let comments = cli::switch(args.comments, args.no_comments, config.comments.value);
+    let finds_code = |p: &Path| !args.no_comments && (comments || config.maps(p));
     let mut filters = Filters::new(&ctx.cwd, &format_of);
+    filters.finds_code = &finds_code;
     filters.exclude = Some(&exclude);
     filters.force = args.force_exclude;
     filters.stdin_name = args.stdin_filename.as_deref();
@@ -86,11 +89,13 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     for (input, result) in walk.inputs.iter().zip(results) {
         match result {
             Ok(CheckedInput::Checked(checked)) => {
-                if let Some(warning) = problem_text(&checked) {
-                    console::warn(&warning);
+                let display = &checked.document.source.display;
+                if let Some(why) = checked.problem.as_ref().and_then(read_as) {
+                    console::warn(&format!("{display}: {why}"));
                 }
                 for w in &checked.warnings {
-                    console::warn(&warning_text(w));
+                    let Position { line, column, .. } = w.position;
+                    console::warn(&format!("{display}:{line}:{column}: {}", gave_up(w)));
                 }
                 documents.push(checked.document);
             }
@@ -150,27 +155,25 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
 const SHOWS_SUPPRESSED: [Output; 3] = [Output::Group, Output::Plain, Output::Json];
 
 /// That a document was read as another format, and why, if it was.
-fn problem_text(checked: &Checked) -> Option<String> {
-    match checked.problem.as_ref()? {
-        Problem::ReadAs { format, why } => Some(format!(
-            "{}: read as {}, because {why}",
-            checked.document.source.display,
-            format.name()
-        )),
+pub(super) fn read_as(problem: &Problem) -> Option<String> {
+    match problem {
+        Problem::ReadAs { format, why } => {
+            Some(format!("read as {}, because {why}", format.name()))
+        }
         _ => None,
     }
 }
 
-/// `w` as one line, saying where its pattern gave up and how many other
-/// blocks it did too.
-fn warning_text(w: &Warning) -> String {
+/// `w` as one line, for the block at its position, saying how many other
+/// blocks its pattern gave up in too.
+pub(super) fn gave_up(w: &Warning) -> String {
     let others = match w.others {
         0 => String::new(),
         n => format!(" and {}", english::count(n, "other block")),
     };
     format!(
-        "{}:{}:{}: `{}` gave up on the pattern `{}` in this block{others} (too much backtracking), so it may have missed issues there",
-        w.display, w.position.line, w.position.column, w.rule, w.pattern
+        "`{}` gave up on the pattern `{}` in this block{others} (too much backtracking), so it may have missed issues there",
+        w.rule, w.pattern
     )
 }
 

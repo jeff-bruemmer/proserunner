@@ -33,6 +33,7 @@ mask    = ['\{\{<.*?>\}\}']       # Hugo shortcodes: no rule sees them
 exclude      = ["drafts/", "*.draft.md"]
 quoted-text  = false
 code-blocks  = false
+comments     = false
 front-matter = ["title", "description", "params.summary"]
 output       = "group"
 
@@ -65,6 +66,7 @@ rule."default/hedging".level = "error"
 | `check.exclude` | none | Files to skip, as [path patterns](#path-patterns) |
 | `check.quoted-text` | `false` | Check quoted text too |
 | `check.code-blocks` | `false` | Check code blocks too |
+| `check.comments` | `false` | Check the comments in source code found in a directory too (see [Source code](formats.md#source-code)) |
 | `check.front-matter` | `title`, `subtitle`, `description`, `summary`, `abstract`, `excerpt` | Front matter keys whose strings are prose (see [Front matter](formats.md#front-matter)) |
 | `check.output` | `"group"` | The output format |
 | `formats` | none | Formats for files by path pattern (see [Formats](#formats)) |

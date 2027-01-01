@@ -104,6 +104,9 @@ pub(crate) enum Command {
     },
     /// Show the merged config, with the file each value came from
     Config,
+    /// Check files as you write them: a language server, for an editor to
+    /// start
+    Lsp,
     /// Set up .proserunner/ for a project in this directory
     Init,
     /// Convert proserunner 0.8 settings, here and in your config
@@ -131,6 +134,8 @@ pub(crate) enum Topic {
     Rules,
     /// What counts as prose in each format, inline control, JSON output
     Formats,
+    /// Checking files as you write them: the language server
+    Editors,
     /// Upgrading from proserunner 0.8
     Upgrading,
 }
@@ -163,7 +168,8 @@ pub(crate) struct CheckArgs {
     pub force_exclude: bool,
 
     /// Read standard input as FORMAT: markdown, mdx, org, text, html,
-    /// asciidoc or typst [default: from --stdin-filename, else markdown]
+    /// asciidoc, typst, or a programming language such as rust [default:
+    /// from --stdin-filename, else markdown]
     #[arg(long, value_name = "FORMAT", value_parser = format_parser(), hide_possible_values = true, help_heading = INPUT)]
     pub stdin_format: Option<Format>,
 
@@ -187,6 +193,15 @@ pub(crate) struct CheckArgs {
     /// Don't check code blocks, whatever config says
     #[arg(long, overrides_with = "code_blocks", help_heading = WHAT)]
     pub no_code_blocks: bool,
+
+    /// Check the comments in source code found in directories too (a file
+    /// named is checked anyway)
+    #[arg(long, overrides_with = "no_comments", help_heading = WHAT)]
+    pub comments: bool,
+
+    /// Don't check source code found in directories, whatever config says
+    #[arg(long, overrides_with = "comments", help_heading = WHAT)]
+    pub no_comments: bool,
 
     /// Report only RULE's issues: an id, a name only one rule has, or
     /// source/* for every rule from a source (repeat for more)

@@ -17,6 +17,7 @@ fn page(topic: Topic) -> &'static str {
         Topic::Config => include_str!("../../docs/config.md"),
         Topic::Rules => include_str!("../../docs/rules.md"),
         Topic::Formats => include_str!("../../docs/formats.md"),
+        Topic::Editors => include_str!("../../docs/editors.md"),
         Topic::Upgrading => include_str!("../../docs/upgrading.md"),
     }
 }

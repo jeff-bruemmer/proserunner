@@ -131,6 +131,9 @@ pub struct CheckTable {
     pub quoted_text: Option<bool>,
     /// Check code blocks too.
     pub code_blocks: Option<bool>,
+    /// Check the comments in source code found in a directory too. A file
+    /// that's named, or that `formats` maps, is checked anyway.
+    pub comments: Option<bool>,
     /// The front matter keys whose strings are checked, as dotted paths
     /// from the top level, such as `params.summary`. Replaces the list
     /// below; `[]` checks no front matter. By default: title, subtitle,
@@ -478,6 +481,8 @@ pub struct Config {
     pub quoted_text: Sourced<bool>,
     /// Whether code blocks are checked.
     pub code_blocks: Sourced<bool>,
+    /// `check.comments`.
+    pub comments: Sourced<bool>,
     /// The front matter keys whose strings are checked.
     pub front_matter: Sourced<Vec<Cow<'static, str>>>,
     /// How issues are printed when `--output` doesn't say.
@@ -510,12 +515,22 @@ impl Config {
     /// row that matches it, else its extension's. `None` when proserunner
     /// doesn't read it.
     pub fn format_of(&self, path: &Path) -> Option<Format> {
+        self.mapped(path).or_else(|| Format::of(path))
+    }
+
+    /// Whether a `[formats]` row says how to read the file at `path`
+    /// (absolute).
+    pub fn maps(&self, path: &Path) -> bool {
+        self.mapped(path).is_some()
+    }
+
+    /// What the last `[formats]` row that matches `path` says.
+    fn mapped(&self, path: &Path) -> Option<Format> {
         self.formats
             .iter()
             .rev()
             .find(|row| row.paths.is_match(path))
             .map(|row| row.format)
-            .or_else(|| Format::of(path))
     }
 }
 
@@ -531,6 +546,7 @@ impl Default for Config {
             exclude: Paths::default(),
             quoted_text: Sourced::built_in(false),
             code_blocks: Sourced::built_in(false),
+            comments: Sourced::built_in(false),
             front_matter: Sourced::built_in(scan::FRONT_MATTER.to_vec()),
             output: Sourced::built_in(Output::default()),
             formats: Vec::new(),
@@ -774,6 +790,7 @@ fn apply(
         exclude,
         quoted_text,
         code_blocks,
+        comments,
         front_matter,
         output,
     } = check;
@@ -824,6 +841,9 @@ fn apply(
     }
     if let Some(v) = code_blocks {
         config.code_blocks = Sourced::new(v, origin);
+    }
+    if let Some(v) = comments {
+        config.comments = Sourced::new(v, origin);
     }
     if let Some(keys) = front_matter {
         let mistakes: Vec<String> = keys
@@ -1019,6 +1039,7 @@ fn rule_dir(ctx: &Ctx, base: &Path, spec: &SourceSpec) -> Result<RuleDir, String
 mod tests {
     use super::*;
     use crate::ctx;
+    use crate::scan::Language;
 
     fn ctx() -> Ctx {
         Ctx::new("/work/proj".into(), Some("/home/me".into()), None, false)
@@ -1304,7 +1325,12 @@ mod tests {
         assert_eq!(of("/work/proj/legacy/a.md"), Some(Format::Markdown));
         assert_eq!(of("/work/proj/a.txt"), Some(Format::Text));
         assert_eq!(of("/work/proj/a.org"), Some(Format::Org));
-        assert_eq!(of("/work/proj/main.rs"), None);
+        assert_eq!(of("/work/proj/main.tex"), None);
+        let rust = Some(Format::Code(Language::Rust));
+        assert_eq!(of("/work/proj/main.rs"), rust);
+        assert_eq!(of("/work/proj/legacy/main.rs"), Some(Format::Text));
+        assert!(!c.maps(Path::new("/work/proj/main.rs")));
+        assert!(c.maps(Path::new("/work/proj/legacy/main.rs")));
     }
 
     #[test]
@@ -1324,7 +1350,7 @@ mod tests {
         assert!(bad("ascidoc").ends_with("(did you mean `asciidoc`?)"));
         assert_eq!(
             bad("restructuredtext"),
-            "u.toml: [formats] \"*.x\": no format is named `restructuredtext` (the formats are `markdown`, `mdx`, `org`, `text`, `html`, `asciidoc` and `typst`)"
+            "u.toml: [formats] \"*.x\": no format is named `restructuredtext` (the formats are `markdown`, `mdx`, `org`, `text`, `html`, `asciidoc`, `typst`, `clojure`, `go`, `java`, `javascript`, `python`, `rust`, `tsx` and `typescript`)"
         );
         let e = parse("schema = 1\n[formats]\n\"*.x\" = 1").unwrap_err();
         assert!(e.contains("invalid type"), "{e}");

@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
+use crate::fix;
 use crate::lint::Issue;
 use crate::policy::{Suppressed, Suppression};
 use crate::rules::{Level, Rule, RuleSet};
@@ -130,6 +131,13 @@ pub fn line_start(source: &str, start: usize) -> usize {
     }
 }
 
+/// The 1-based UTF-16 column of byte `offset`.
+pub fn utf16_column(source: &str, offset: usize) -> usize {
+    let before = source.get(..offset).unwrap_or("");
+    let start = line_start(source, before.rfind('\n').map_or(0, |n| n + 1));
+    before.get(start..).unwrap_or("").encode_utf16().count() + 1
+}
+
 /// An issue as every output format prints it: numbered, placed and worded.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -168,6 +176,8 @@ pub struct Reported<'report> {
     /// Why it wasn't reported, for an issue in [`Report::suppressed`];
     /// `None` for one that's reported.
     pub hidden: Option<Hidden<'report>>,
+    /// What was found, as `lint` and `policy` left it.
+    issue: &'report Issue,
     /// The document it's in.
     document: &'report Document,
 }
@@ -188,6 +198,12 @@ impl<'report> Reported<'report> {
     /// placeholder for inline code, a URL or the like.
     pub fn shown(&self) -> Cow<'report, str> {
         shown(self.matched)
+    }
+
+    /// What can replace the match in the source, best first; see
+    /// [`fix::replacements`].
+    pub fn replacements(&self) -> Vec<String> {
+        fix::replacements(self.rule, self.source, self.issue)
     }
 
     /// The whole lines the match is on.
@@ -417,6 +433,7 @@ fn reported<'a>(rules: &'a RuleSet, doc: &'a Document, issue: &'a Issue) -> Opti
         level: issue.level,
         source: &doc.source.text,
         lines: index.lines(&doc.source.text, line, last_line),
+        issue,
         hidden: None,
         document: doc,
     })
@@ -437,7 +454,7 @@ fn reason(why: &Suppression, doc: &Document) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Document, LineIndex, Position, Report};
+    use super::{Document, LineIndex, Position, Report, utf16_column};
     use crate::lint;
     use crate::policy::{Suppressed, Suppression};
     use crate::rules::{self, RuleIndex, RuleSet};
@@ -583,5 +600,14 @@ mod tests {
         assert_eq!(&src[index.lines(src, 1, 1)], "one");
         assert_eq!(&src[index.lines(src, 1, 2)], "one\r\ntwo");
         assert_eq!(&src[index.lines(src, 3, 3)], "three");
+    }
+
+    #[test]
+    fn columns_count_utf16_units() {
+        let src = "line\n𝒜 naïve x";
+        let x = src.find('x').unwrap();
+        // 𝒜 is two UTF-16 units; ï is one.
+        assert_eq!(utf16_column(src, x), 10);
+        assert_eq!(utf16_column(src, 0), 1);
     }
 }
