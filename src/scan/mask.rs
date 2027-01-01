@@ -5,11 +5,12 @@
 //! whitespace collapsed. Matched bytes become placeholders, like inline
 //! code: a phrase never matches across them.
 
-use crate::error::Mistake;
 use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
+
+use crate::error::Mistake;
 
 use super::Block;
 use super::view::{HIDDEN_END, PLACEHOLDER};

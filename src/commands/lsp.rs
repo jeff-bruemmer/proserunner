@@ -1060,6 +1060,33 @@ mod tests {
     }
 
     #[test]
+    fn actions_follow_a_change_not_yet_checked() {
+        Editor::with("schema = 1\n", |editor, root| {
+            let uri = uri(root, "a.md");
+            editor.open(&uri, "markdown", "We use it.\n");
+            assert!(editor.diagnostics().is_empty());
+            editor.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": {"uri": uri, "version": 2},
+                    "contentChanges": [{"text": "We utilize it.\n"}],
+                }),
+            );
+            let cursor = json!({"line": 0, "character": 5});
+            let response = editor.request(
+                "textDocument/codeAction",
+                json!({
+                    "textDocument": {"uri": uri},
+                    "range": {"start": cursor, "end": cursor},
+                    "context": {"diagnostics": []},
+                }),
+            );
+            let actions = response.response_result.unwrap();
+            assert_eq!(actions[0]["edit"]["changes"][&uri][0]["newText"], "use");
+        });
+    }
+
+    #[test]
     fn fixes_and_ignores() {
         Editor::with("schema = 1\n", |editor, root| {
             let uri = uri(root, "a.md");
