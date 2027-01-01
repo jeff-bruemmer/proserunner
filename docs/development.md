@@ -226,9 +226,10 @@ numbers stay comparable.
   finds; `block`; and `document`), a variant in `checks/check.rs`, and
   its key in `src/rules/rule_file.rs`. Regenerate the schemas and
   document it in [Rules](rules.md).
-- **A config setting:** add it to `ConfigFile` and `Config` in
-  `src/config/mod.rs`; it compiles once `apply` merges it and `render`
-  shows it. Add it to `every_key` in `render`'s tests, regenerate the
-  schemas, and document it in [Configuration](config.md).
+- **A config setting:** add it to `ConfigFile` in `src/config/file.rs`
+  and `Config` in `merged.rs`; it compiles once `apply` in `load.rs`
+  merges it and `render` shows it. Add it to `every_key` in `render`'s
+  tests, regenerate the schemas, and document it in
+  [Configuration](config.md).
 - **An output format:** add a module in `src/format/`, and a variant of
   `Output` with its arms in `src/format/output.rs`.
