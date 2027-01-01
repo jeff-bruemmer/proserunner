@@ -39,7 +39,8 @@ impl RunSettings {
     /// Config's settings. A `mask` pattern that doesn't compile is an
     /// error.
     pub fn try_new(config: &Config) -> Result<RunSettings> {
-        let mask = Mask::try_new(config.mask.iter().map(|m| &m.value)).map_err(Error::Usage)?;
+        let mask = Mask::try_new(config.mask.iter().map(|m| &m.value))
+            .map_err(|m| Error::Usage(m.into()))?;
         Ok(RunSettings {
             quoted_text: config.quoted_text.value,
             code_blocks: config.code_blocks.value,

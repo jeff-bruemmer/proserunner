@@ -44,7 +44,7 @@ use proserunner::rules::Level;
 use proserunner::scan::Format;
 use proserunner::source::Source;
 use proserunner::walk;
-use proserunner::workspace::{ScopeChoice, Settings, UseIgnores, Workspace, Writer};
+use proserunner::workspace::{ScopeChoice, Settings, UseIgnores, Warning, Workspace, Writer};
 use proserunner::{Error, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -223,7 +223,7 @@ struct Server<'run> {
     unchecked: BTreeSet<String>,
     /// The warnings of each project's last check, such as a rule file that
     /// doesn't load, which have been shown.
-    told: HashMap<Option<PathBuf>, Vec<String>>,
+    told: HashMap<Option<PathBuf>, Vec<Warning>>,
 }
 
 impl Server<'_> {

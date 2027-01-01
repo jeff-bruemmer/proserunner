@@ -16,7 +16,10 @@ use crate::cli::{RulesCommand, ScopeArgs};
 
 pub(crate) fn explain_command(ctx: &Ctx, query: &str, config_file: Option<&Path>) -> Result<u8> {
     let workspace = setup::workspace(ctx, ctx.project(), config_file, UseIgnores::No)?;
-    let rule = workspace.rules.find(query).map_err(Error::Usage)?;
+    let rule = workspace
+        .rules
+        .find(query)
+        .map_err(|e| Error::Usage(e.to_string()))?;
     let read = workspace.settings.ignore_lists(ctx)?;
     let lists: Vec<List<'_>> = read
         .iter()
@@ -63,7 +66,7 @@ pub(crate) fn rules_command(
                 }
                 let loaded = workspace::compile(sources)?;
                 for w in &loaded.warnings {
-                    console::warn(w);
+                    console::warn(&w.to_string());
                 }
                 (loaded.rules, loaded.broken)
             };
@@ -140,7 +143,7 @@ fn rule_key(rules: &RuleSet, query: &str) -> Result<String> {
         Some(source) => rules.find_source(source).map(|_| query.to_owned()),
         None => rules.find(query).map(|rule| rule.id.clone()),
     };
-    key.map_err(Error::Usage)
+    key.map_err(|e| Error::Usage(e.to_string()))
 }
 
 /// `rules export`: copies built-in rules into `dir`, overwriting none,
@@ -216,7 +219,7 @@ fn chosen_builtins(names: &[String]) -> Result<Vec<&'static rules::BuiltinFile>,
     let builtin = RuleSet::compile(rules::builtin()).rules;
     let mut chosen: Vec<&rules::BuiltinFile> = Vec::new();
     for name in names {
-        let rule = builtin.find(name)?;
+        let rule = builtin.find(name).map_err(|e| e.to_string())?;
         let file = files
             .iter()
             .find(|f| rule.id == format!("{DEFAULT_SOURCE}/{}", f.stem));

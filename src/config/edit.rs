@@ -20,7 +20,7 @@ schema = 1
 const CONFIG: store::Kind = store::Kind {
     name: FILE,
     new: NEW_FILE,
-    check: |text| config::parse(text).map(drop),
+    check: |text| config::parse(text).map(drop).map_err(String::from),
 };
 
 /// Sets `[rule."ID"] level` in `text`, a config file's contents, and

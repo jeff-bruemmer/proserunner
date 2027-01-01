@@ -5,6 +5,7 @@
 //! whitespace collapsed. Matched bytes become placeholders, like inline
 //! code: a phrase never matches across them.
 
+use crate::error::Mistake;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -19,12 +20,12 @@ pub struct Mask(Vec<Regex>);
 
 impl Mask {
     /// The error names the first pattern that doesn't compile.
-    pub fn try_new(patterns: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Mask, String> {
+    pub fn try_new(patterns: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Mask, Mistake> {
         patterns
             .into_iter()
             .map(|p| {
                 let p = p.as_ref();
-                Regex::new(p).map_err(|e| format!("invalid mask `{p}`: {e}"))
+                Regex::new(p).map_err(|e| Mistake::new(format!("invalid mask `{p}`: {e}")))
             })
             .collect::<Result<_, _>>()
             .map(Mask)

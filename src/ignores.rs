@@ -33,7 +33,7 @@ use serde::Deserialize;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
 use crate::ctx::{self, Ctx, ListScope};
-use crate::error::{Error, Result};
+use crate::error::{Error, Mistake, Result};
 use crate::prose;
 use crate::scan;
 use crate::settings;
@@ -55,7 +55,7 @@ schema = 1
 const LIST: store::Kind = store::Kind {
     name: FILE,
     new: NEW_FILE,
-    check: |text| parse(text).map(drop),
+    check: |text| parse(text).map(drop).map_err(String::from),
 };
 
 /// A proserunner ignore list, written by `proserunner ignore` and
@@ -144,7 +144,7 @@ pub fn key(s: &str) -> String {
 
 /// Parses an ignore list's text and checks it. The error is a message for
 /// [`Error::config`].
-pub fn parse(text: &str) -> Result<IgnoreFile, String> {
+pub fn parse(text: &str) -> Result<IgnoreFile, Mistake> {
     let file: IgnoreFile = settings::parse(text)?;
     settings::check_schema(file.schema, SCHEMA)?;
     if file.accept.iter().any(|a| a.trim().is_empty()) {
@@ -158,7 +158,8 @@ pub fn parse(text: &str) -> Result<IgnoreFile, String> {
         return Err(format!(
             "every [[issue]] needs a `file` and a `match` (found file = {:?}, match = {:?})",
             e.file, e.matched
-        ));
+        )
+        .into());
     }
     Ok(file)
 }
@@ -487,7 +488,7 @@ pub fn load(ctx: &Ctx, scopes: &[ListScope]) -> Result<Ignores> {
 
 /// `1,3,5-7` as sorted ranges that don't overlap. Ranges stay ranges, so
 /// `1-99999999999` costs nothing.
-pub fn parse_numbers(s: &str) -> Result<Vec<RangeInclusive<usize>>, String> {
+pub fn parse_numbers(s: &str) -> Result<Vec<RangeInclusive<usize>>, Mistake> {
     let number = |t: &str| -> Result<usize, String> {
         match t.trim().parse::<usize>() {
             Ok(0) | Err(_) => Err(format!(
@@ -504,7 +505,7 @@ pub fn parse_numbers(s: &str) -> Result<Vec<RangeInclusive<usize>>, String> {
             Some((a, b)) => {
                 let (a, b) = (number(a)?, number(b)?);
                 if a > b {
-                    return Err(format!("`{part}`: a range goes from low to high"));
+                    return Err(format!("`{part}`: a range goes from low to high").into());
                 }
                 ranges.push(a..=b);
             }

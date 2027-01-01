@@ -223,7 +223,7 @@ impl RuleSet {
     /// The rule a person means by `query`: its id, or its name alone
     /// (`hedging` for `default/hedging`) when only one rule has that name.
     /// The error says why nothing matched.
-    pub fn find(&self, query: &str) -> Result<&Rule, String> {
+    pub fn find(&self, query: &str) -> Result<&Rule, FindError> {
         if let Some(rule) = self.rules.iter().find(|r| r.id == query) {
             return Ok(rule);
         }
@@ -243,24 +243,21 @@ impl RuleSet {
                     typo::closest(query, ids().map(id_name))
                         .and_then(|name| ids().find(|id| id_name(id) == name))
                 };
-                let hint = hint
-                    .map(|c| format!(" (did you mean `{c}`?)"))
-                    .unwrap_or_default();
-                Err(format!("no rule has the id `{query}`{hint}"))
+                Err(FindError::NoRule {
+                    query: query.to_owned(),
+                    closest: hint.map(str::to_owned),
+                })
             }
-            several => {
-                let ids: Vec<String> = several.iter().map(|r| format!("`{}`", r.id)).collect();
-                Err(format!(
-                    "several rules are named `{query}`: {}",
-                    ids.join(", ")
-                ))
-            }
+            several => Err(FindError::Several {
+                name: query.to_owned(),
+                ids: several.iter().map(|r| r.id.clone()).collect(),
+            }),
         }
     }
 
     /// The rules from `source`, as `source/*` means them. None is an
     /// error, with the closest source.
-    pub fn find_source(&self, source: &str) -> Result<Vec<&Rule>, String> {
+    pub fn find_source(&self, source: &str) -> Result<Vec<&Rule>, FindError> {
         let from: Vec<&Rule> = self
             .rules
             .iter()
@@ -270,11 +267,55 @@ impl RuleSet {
             return Ok(from);
         }
         let sources = self.rules.iter().map(|r| id_source(&r.id));
-        let hint = typo::closest_within(source, sources, 2)
-            .map(|c| format!(" (did you mean `{c}/*`?)"))
-            .unwrap_or_default();
-        Err(format!("no rules come from `{source}`{hint}"))
+        Err(FindError::NoSource {
+            name: source.to_owned(),
+            closest: typo::closest_within(source, sources, 2).map(str::to_owned),
+        })
     }
+}
+
+/// Why [`RuleSet::find`] or [`RuleSet::find_source`] found no rule.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FindError {
+    /// No rule has the id or the name.
+    #[error("no rule has the id `{query}`{}", hint(closest.as_deref(), ""))]
+    NoRule {
+        /// What was asked for.
+        query: String,
+        /// The id of the rule it most likely means.
+        closest: Option<String>,
+    },
+    /// Several rules have the name, so only an id says which.
+    #[error("several rules are named `{name}`: {}", backticked(ids))]
+    Several {
+        /// The name they share.
+        name: String,
+        /// Their ids.
+        ids: Vec<String>,
+    },
+    /// No rules come from the source.
+    #[error("no rules come from `{name}`{}", hint(closest.as_deref(), "/*"))]
+    NoSource {
+        /// The source asked for.
+        name: String,
+        /// The source it most likely means.
+        closest: Option<String>,
+    },
+}
+
+/// " (did you mean …?)" for the `closest` thing to what was asked for,
+/// with `suffix` after it.
+fn hint(closest: Option<&str>, suffix: &str) -> String {
+    closest
+        .map(|c| format!(" (did you mean `{c}{suffix}`?)"))
+        .unwrap_or_default()
+}
+
+/// `ids`, each in backticks, with commas between.
+fn backticked(ids: &[String]) -> String {
+    let quoted: Vec<String> = ids.iter().map(|id| format!("`{id}`")).collect();
+    quoted.join(", ")
 }
 
 /// The source part of a rule id: `default` for `default/hedging`.
@@ -369,6 +410,17 @@ fn unfiltered_warning(rules: &[Rule], regexes: &[Targeted<Regex>]) -> String {
     format!(
         "the rules' patterns are too large to filter together, so each one runs on every block, which is slower{culprit}"
     )
+}
+
+/// [`Template::parse`], with its mistake as a problem of this rule file.
+fn message_template(s: &str, vars: &[&str]) -> Result<Template, String> {
+    Template::parse(s, vars).map_err(String::from)
+}
+
+/// [`Template::suggestion`], with its mistake as a problem of this rule
+/// file.
+fn suggestion_template(s: &str, vars: &[&str]) -> Result<Template, String> {
+    Template::suggestion(s, vars).map_err(String::from)
 }
 
 /// A display name from a file stem: `needless-variants` → `Needless variants`.
@@ -584,7 +636,7 @@ impl Draft {
                     if s.trim().is_empty() {
                         return Err("suggestions can't be empty".to_owned());
                     }
-                    Template::suggestion(s, vars)
+                    suggestion_template(s, vars)
                 })
                 .collect::<Result<_, _>>()
                 .map_err(at)?,
@@ -593,10 +645,10 @@ impl Draft {
         // without groups, so it names none of them, and shows once.
         let in_rule_message = |e: String| if vars.is_empty() { e } else { at(e) };
         let message = match self.message.as_deref() {
-            Some(m) => Template::parse(m, vars).map_err(at)?,
+            Some(m) => message_template(m, vars).map_err(at)?,
             None => match rule_message.parse(vars).map_err(in_rule_message)? {
                 Some(t) => t,
-                None if !suggest.is_empty() => Template::parse(SUGGEST_MESSAGE, &[])?,
+                None if !suggest.is_empty() => message_template(SUGGEST_MESSAGE, &[])?,
                 None => {
                     return Err(format!(
                         "`{}` has no message: add `message` to the rule or to this entry",
@@ -640,10 +692,10 @@ impl<'file> RuleMessage<'file> {
         };
         self.used = true;
         if vars.is_empty() {
-            let common = self.common.get_or_insert_with(|| Template::parse(m, &[]));
+            let common = self.common.get_or_insert_with(|| message_template(m, &[]));
             return common.clone().map(Some);
         }
-        Template::parse(m, vars).map(Some)
+        message_template(m, vars).map(Some)
     }
 
     /// A message no entry or check used is still checked, so a mistake in
@@ -762,10 +814,10 @@ fn check_wording(check: &Check, rule_message: Option<&str>) -> Result<Wording, S
     let suggest: Vec<Template> = spec
         .suggest
         .iter()
-        .map(|s| Template::suggestion(s, spec.vars))
+        .map(|s| suggestion_template(s, spec.vars))
         .collect::<Result<_, _>>()
         .map_err(at)?;
-    let message = Template::parse(rule_message.unwrap_or(spec.message), spec.vars).map_err(at)?;
+    let message = message_template(rule_message.unwrap_or(spec.message), spec.vars).map_err(at)?;
     if message.uses_suggestion() && suggest.is_empty() {
         return Err(format!(
             "`{}` has no suggestions, so its message can't use {{suggestion}}",
@@ -1186,15 +1238,15 @@ mod tests {
         assert_eq!(index("default/jargon"), Ok(1));
         assert_eq!(index("hedging"), Ok(0));
         assert_eq!(
-            set.find("jargon").unwrap_err(),
+            set.find("jargon").unwrap_err().to_string(),
             "several rules are named `jargon`: `default/jargon`, `project/jargon`"
         );
         assert_eq!(
-            set.find("default/hedgin").unwrap_err(),
+            set.find("default/hedgin").unwrap_err().to_string(),
             "no rule has the id `default/hedgin` (did you mean `default/hedging`?)"
         );
         assert_eq!(
-            set.find("hedgin").unwrap_err(),
+            set.find("hedgin").unwrap_err().to_string(),
             "no rule has the id `hedgin` (did you mean `default/hedging`?)"
         );
     }

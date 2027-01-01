@@ -18,8 +18,8 @@ pub(crate) struct Problems(Vec<String>);
 
 impl Problems {
     /// `result`'s value, or `None` with its error kept.
-    pub(crate) fn keep<T>(&mut self, result: Result<T, String>) -> Option<T> {
-        result.map_err(|e| self.add(e)).ok()
+    pub(crate) fn keep<T>(&mut self, result: Result<T, impl Into<String>>) -> Option<T> {
+        result.map_err(|e| self.add(e.into())).ok()
     }
 
     pub(crate) fn add(&mut self, problem: String) {

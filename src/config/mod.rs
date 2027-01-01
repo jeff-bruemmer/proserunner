@@ -39,7 +39,7 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 
 use crate::ctx::{Ctx, ListScope, PROJECT_DIR};
 use crate::english;
-use crate::error::{Error, Result};
+use crate::error::{Error, Mistake, Result};
 use crate::format::Output;
 use crate::prose;
 use crate::rules::{self, DEFAULT_SOURCE, Level};
@@ -330,7 +330,7 @@ fn formats_schema(_: &mut SchemaGenerator) -> Schema {
 
 /// Parses a config file's text and checks its format version. The error
 /// is a message for [`Error::config`].
-pub fn parse(text: &str) -> Result<ConfigFile, String> {
+pub fn parse(text: &str) -> Result<ConfigFile, Mistake> {
     let file: ConfigFile = settings::parse(text)?;
     settings::check_schema(file.schema, SCHEMA)?;
     Ok(file)

@@ -129,4 +129,4 @@ pub mod workspace;
 #[cfg(test)]
 mod json_schemas;
 
-pub use error::{Error, Result};
+pub use error::{Error, Mistake, Result};

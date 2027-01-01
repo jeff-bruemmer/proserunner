@@ -1,7 +1,10 @@
 //! The one error type: every failure a run reports is an [`Error`], and
 //! [`Result`] defaults to it.
 
+use std::error;
+use std::fmt::{self, Display, Formatter};
 use std::io;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::result;
 use std::slice;
@@ -165,6 +168,70 @@ fn unsupported() -> String {
         "unsupported file type (proserunner reads {}, and what config's [formats] maps)",
         english::and_list(&dotted)
     )
+}
+
+/// What's wrong with a value, before anything says where the value is: a
+/// message that an [`Error`] gives an origin, as [`Error::config`] does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct Mistake(String);
+
+impl Mistake {
+    /// A mistake that `message` describes.
+    pub fn new(message: impl Into<String>) -> Self {
+        Mistake(message.into())
+    }
+
+    /// What's wrong.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Display for Mistake {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl error::Error for Mistake {}
+
+impl Deref for Mistake {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Mistake {
+    fn from(message: String) -> Self {
+        Mistake(message)
+    }
+}
+
+impl From<&str> for Mistake {
+    fn from(message: &str) -> Self {
+        Mistake(message.to_owned())
+    }
+}
+
+impl From<Mistake> for String {
+    fn from(mistake: Mistake) -> Self {
+        mistake.0
+    }
+}
+
+impl PartialEq<str> for Mistake {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for Mistake {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
 }
 
 /// A `Result` whose error is, unless given, an [`Error`].

@@ -8,6 +8,7 @@
 //! what people should see comes back in `warnings`.
 
 use std::collections::HashMap;
+use std::fmt::{self, Display, Formatter};
 use std::path::{Path, PathBuf};
 
 use crate::check::{Checker, RunSettings};
@@ -214,7 +215,7 @@ pub struct Workspace {
     /// Rule files that didn't load. A check still runs, and exits 2.
     pub broken_rules: usize,
     /// About rule files that didn't load, and rules loaded twice.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
     /// Whether the policy reads the ignore lists.
     ignores: UseIgnores,
 }
@@ -253,9 +254,10 @@ impl Workspace {
                     .any(|r| r.id == id && policy.level(r.index).is_some())
             };
             if on(first) && on(second) {
-                warnings.push(format!(
-                    "`{second}` is the same rule as `{first}`, so each issue they find is reported twice; turn one off, or take its directory out of `rules`"
-                ));
+                warnings.push(Warning::Twin {
+                    first: first.clone(),
+                    second: second.clone(),
+                });
             }
         }
         Ok(Workspace {
@@ -363,7 +365,64 @@ pub struct Loaded {
     /// How many rule files didn't.
     pub broken: usize,
     /// Why each didn't, and anything else compiling found.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
+}
+
+/// What loading rules has to say that doesn't stop a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Warning {
+    /// A mistake in a rule file, which keeps the file from loading.
+    Rule {
+        /// The file, as shown, or `default/<name>` for a built-in.
+        origin: String,
+        /// What's wrong.
+        message: String,
+    },
+    /// What compiling the rules found that loses nothing, such as patterns
+    /// that run slower than they could.
+    Note(String),
+    /// Two rule files with the same text, both on.
+    Twin {
+        /// The id of the rule loaded first.
+        first: String,
+        /// The id of its copy.
+        second: String,
+    },
+}
+
+impl Warning {
+    /// The warning for `error`, one a rule file didn't load with.
+    fn of(error: &Error) -> Warning {
+        match error {
+            Error::Rule { origin, message } => Warning::Rule {
+                origin: origin.clone(),
+                message: message.clone(),
+            },
+            other => Warning::Note(other.to_string()),
+        }
+    }
+
+    /// The error it is when loading stops, if it's a mistake.
+    fn to_error(&self) -> Option<Error> {
+        match self {
+            Warning::Rule { origin, message } => Some(Error::rule(origin, message)),
+            Warning::Note(_) | Warning::Twin { .. } => None,
+        }
+    }
+}
+
+impl Display for Warning {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Warning::Rule { origin, message } => write!(f, "{origin}: {message}"),
+            Warning::Note(note) => f.write_str(note),
+            Warning::Twin { first, second } => write!(
+                f,
+                "`{second}` is the same rule as `{first}`, so each issue they find is reported twice; turn one off, or take its directory out of `rules`"
+            ),
+        }
+    }
 }
 
 /// Rule files with the same text, such as a built-in rule and a copy that
@@ -404,13 +463,14 @@ pub fn dir_rules(
     Ok(sources)
 }
 
-/// `error`, after `warnings`, so a caller that stops at it still shows
-/// them first.
-fn after(warnings: &[String], error: Error) -> Error {
-    if warnings.is_empty() {
+/// `error`, after the mistakes among `warnings`, so a caller that stops at
+/// it still shows them first. A note isn't a mistake, and a run that stops
+/// doesn't need it.
+fn after(warnings: &[Warning], error: Error) -> Error {
+    let mut all: Vec<Error> = warnings.iter().filter_map(Warning::to_error).collect();
+    if all.is_empty() {
         return error;
     }
-    let mut all: Vec<Error> = warnings.iter().cloned().map(Error::Usage).collect();
     match error {
         Error::Several(errors) => all.extend(errors),
         one => all.push(one),
@@ -427,12 +487,12 @@ pub fn compile(sources: Vec<RuleSource<'_>>) -> Result<Loaded> {
         warnings: compiled,
         ..
     } = RuleSet::compile(sources);
-    let mut warnings: Vec<String> = errors
+    let mut warnings: Vec<Warning> = errors
         .iter()
         .flat_map(Error::each)
-        .map(Error::to_string)
+        .map(Warning::of)
         .collect();
-    warnings.extend(compiled);
+    warnings.extend(compiled.into_iter().map(Warning::Note));
     if rules.is_empty() {
         return Err(after(
             &warnings,
@@ -655,11 +715,12 @@ mod tests {
         let config = "schema = 1\nrules = [\"default\", \"mine\"]\n";
         t.write(PROJECT, config);
         let warnings = t.workspace().warnings;
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(
-            warnings[0].starts_with("`mine/jargon` is the same rule as `default/jargon`"),
-            "{}",
-            warnings[0]
+        assert_eq!(
+            warnings,
+            [Warning::Twin {
+                first: "default/jargon".into(),
+                second: "mine/jargon".into(),
+            }]
         );
 
         t.write(
