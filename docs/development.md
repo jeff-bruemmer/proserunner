@@ -138,8 +138,7 @@ $ cargo check --manifest-path fuzz/Cargo.toml --bins
 `cargo test` covers neither doc links nor the fuzz targets. `unwrap`,
 `expect` and `panic!` are denied outside tests. Each black-box test gets
 its own home, config and cache directories. CI runs these checks, and
-`cargo package --locked`, on each pull request and each push to `main`,
-and the tests on macOS and on the oldest Rust that `Cargo.toml` allows.
+`cargo package --locked`, on each pull request and each push to `main`.
 Each week it fuzzes each target for ten minutes, and checks the
 dependencies for known vulnerabilities.
 
