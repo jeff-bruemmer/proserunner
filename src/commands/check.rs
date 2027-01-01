@@ -72,8 +72,8 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     for skipped in &walk.skipped {
         console::warn(skipped);
     }
-    if walk.inputs.contains(&Input::Stdin) && io::stdin().is_terminal() && !ctx.quiet {
-        eprintln!("Reading from standard input; press Ctrl-D to finish.");
+    if walk.inputs.contains(&Input::Stdin) && io::stdin().is_terminal() {
+        console::status(ctx, "Reading from standard input; press Ctrl-D to finish.");
     }
 
     let reader = reading::Files::new(ctx, &stdin);

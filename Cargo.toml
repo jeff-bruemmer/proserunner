@@ -74,6 +74,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
 needless_for_each = "warn"
 format_push_string = "warn"
 implicit_clone = "warn"

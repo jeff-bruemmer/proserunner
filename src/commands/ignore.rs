@@ -267,8 +267,7 @@ fn capitalized(s: &str) -> String {
 }
 
 fn confirm(question: &str) -> Result<bool> {
-    eprint!("{question} [y/N] ");
-    let _ = io::stderr().flush();
+    console::prompt(&format!("{question} [y/N]"));
     let mut answer = String::new();
     io::stdin()
         .read_line(&mut answer)

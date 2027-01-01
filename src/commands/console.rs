@@ -36,12 +36,24 @@ fn flushed(
     }
 }
 
+/// A warning or an error, on standard error, named as proserunner's.
+#[expect(clippy::print_stderr, reason = "the one place that prints")]
 pub(crate) fn warn(message: &str) {
     eprintln!("proserunner: {message}");
 }
 
+/// A status line on standard error, unless `--quiet`.
+#[expect(clippy::print_stderr, reason = "the one place that prints")]
 pub(crate) fn status(ctx: &Ctx, message: &str) {
     if !ctx.quiet {
         eprintln!("{message}");
     }
+}
+
+/// A question on standard error, with the cursor left after it for the
+/// answer.
+#[expect(clippy::print_stderr, reason = "the one place that prints")]
+pub(crate) fn prompt(question: &str) {
+    eprint!("{question} ");
+    let _ = io::stderr().flush();
 }
