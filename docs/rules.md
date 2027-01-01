@@ -267,8 +267,9 @@ link-text = ["{,click }here", "this page"]
 Reports a link whose whole text is one of these, in any punctuation:
 `[here](setup.md)`, but not "here" in a sentence, nor
 `[start here](setup.md)`. In HTML and MDX, a link around several blocks,
-such as a card with a heading, isn't reported for the text of one. Braces expand as in `words`. The built-in
-`link-text` rule has a list, so write your own only to add to it.
+such as a card with a heading, isn't reported for the text of one.
+Braces expand as in `words`. The built-in `link-text` rule has a list,
+so write your own only to add to it.
 
 ## Messages
 
@@ -341,7 +342,7 @@ example gets an issue from its rule, each `good` one gets none, and each
 `fix` pair `[before, after]` holds when each issue takes its first
 suggestion, in the case of what it replaces (a term, or a suggestion
 that changes only case, keeps its own). A rule with no `bad`
-example fails too. The built-in rules' examples run in `cargo test`.
+example fails too.
 
 To see what else a rule matches, run it on your documents with `--rule`,
 and add `--show-suppressed` to see what hides its issues.

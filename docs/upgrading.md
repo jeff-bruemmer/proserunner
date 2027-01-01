@@ -1,8 +1,8 @@
 # Upgrading from 0.8
 
 Proserunner 1.0 is a rewrite. Most of the command line is the same, and
-one command converts your settings. Settings and rules are now TOML,
-rules are built in, and each format is read with its own parser.
+one command converts your settings. Settings and rules are now TOML, and
+rules are built in.
 
 ## Convert your settings
 

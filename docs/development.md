@@ -1,5 +1,8 @@
 # Development
 
+To use proserunner as a library, start with the crate's docs, which
+have examples: `cargo doc --no-deps --open`.
+
 ## How it fits together
 
 ```text
@@ -34,10 +37,12 @@ that `src/commands/lsp.rs` speaks to an editor on standard output.
 scanner. Errors are one `Error` enum, and only `main`
 turns them into messages and exit statuses.
 
-**Scanners** adapt an established parser for each format, and none reads
-a known format by hand. Where a parser keeps something to itself, such
-as a title's inline markup, the scanner parses that text again. Where a
-parser decodes text, `decoded::push` lines it up with the source. Each
+**Scanners** adapt an established parser for each format (`Cargo.toml`
+names them), and none reads a known format by hand. MDX falls back to
+the Markdown scanner when markdown-rs fails. Where a parser keeps
+something to itself, such as a title's inline markup, the scanner parses
+that text again. Where a parser decodes text, `decoded::push` lines it
+up with the source. Each
 scanner builds its blocks with `ViewBuilder`, which collapses
 whitespace, turns non-prose into placeholders, and maps each byte back
 to the source, and returns a `Scanned`.
@@ -117,8 +122,8 @@ rules for libraries:
   imported `closest()`. Types are imported, except where the name alone
   is ambiguous (`io::Result`). A trait used in one function is imported
   there.
-- **Docs:** every public item has one. A type in the JSON Schemas has no
-  intra-doc links, because its docs become the schema's descriptions.
+- **Docs:** a type in the JSON Schemas has no intra-doc links, because
+  its docs become the schema's descriptions.
 - **Errors:** a pass over a file reports every mistake, not the first,
   in `Error::Several`.
 - **`Display`** on an enum with `as_str()` uses `f.pad`, so `{:<8}`
@@ -137,16 +142,12 @@ $ cargo check --manifest-path fuzz/Cargo.toml --bins
 ```
 
 `cargo test` covers neither doc links nor the fuzz targets. `unwrap`,
-`expect` and `panic!` are denied outside tests. Each black-box test gets
-its own home, config and cache directories. CI runs these checks, and
-`cargo package --locked`, on each pull request and each push to `main`.
-It also builds with the oldest Rust that `Cargo.toml` names, and runs
-`scripts/check-speed`.
-Each week it fuzzes each target for ten minutes, and checks the
-dependencies for known vulnerabilities.
+`expect` and `panic!` are denied outside tests. CI runs more: see
+`.github/workflows/`.
 
-Run the binary by hand with a scratch home too, so your own config and
-ignore lists in `~/.config/proserunner/` don't change what it finds:
+Run the binary by hand with a scratch home, as each black-box test
+does, so your own config and ignore lists in `~/.config/proserunner/`
+don't change what it finds:
 
 ```console
 $ HOME=/tmp/pr XDG_CONFIG_HOME=/tmp/pr/.config XDG_CACHE_HOME=/tmp/pr/.cache target/debug/proserunner docs/
@@ -161,9 +162,10 @@ $ HOME=/tmp/pr XDG_CONFIG_HOME=/tmp/pr/.config XDG_CACHE_HOME=/tmp/pr/.cache tar
   from the types that read each file, and a test fails when they're out
   of date. Rewrite them with
   `PROSERUNNER_WRITE_SCHEMAS=1 cargo test json_schemas`.
-- **Built-in docs:** `proserunner guide` prints `README.md` and `docs/`,
-  built into the binary, so write them to read well in a terminal, and
-  keep `docs/` and `schemas/` in `Cargo.toml`'s `include`.
+- **Built-in docs:** `proserunner guide` prints `README.md` and every
+  page in `docs/` but this one, built into the binary. Write them for
+  people who use proserunner, to read well in a terminal, and keep
+  `docs/` and `schemas/` in `Cargo.toml`'s `include`.
 
 ## Fuzzing
 
@@ -196,9 +198,9 @@ $ target/x86_64-unknown-linux-gnu/release/rules corpus/rules ../defaults -max_to
 byte that indexes `Format::all()` (bits 0–1, then 4–7; bit 2 is quoted
 text and bit 3 code blocks), so a new format shifts the ones after it.
 A panic that a run would catch is a crash here, except in markdown-rs,
-whose panics the MDX scanner falls back on. When a target finds one, add the input as a test beside
-the code it broke, replay the files in `artifacts/` against the fix, and
-delete them.
+whose panics the MDX scanner falls back on. When a target finds one, add
+the input as a test beside the code it broke, replay the files in
+`artifacts/` against the fix, and delete them.
 
 ## Speed
 

@@ -1,9 +1,8 @@
 # File formats
 
-Proserunner reads each format with an established parser, keeps the
-prose, drops the markup, and maps every character back to its source, so
-each issue points at exact source bytes. The rules see each block of
-prose (a paragraph, a heading, a list item, a table cell) as one line:
+Proserunner keeps each format's prose and drops its markup. The rules
+see each block of prose (a paragraph, a heading, a list item, a table
+cell) as one line:
 
 - Every run of whitespace is one space, so a phrase broken across lines
   still matches.
@@ -19,30 +18,26 @@ prose (a paragraph, a heading, a list item, a table cell) as one line:
 - Code is skipped, unless you pass `--code-blocks`. Then each code block
   is a block in the `code` scope.
 
-| Extension | Format | Name | Parser |
-| --- | --- | --- | --- |
-| `.md`, `.markdown` | Markdown | `markdown` | [pulldown-cmark](https://crates.io/crates/pulldown-cmark) |
-| `.mdx` | MDX | `mdx` | [markdown](https://crates.io/crates/markdown) (markdown-rs) |
-| `.org` | Org | `org` | [orgize](https://crates.io/crates/orgize) |
-| `.txt` | Plain text | `text` | none: blank lines separate paragraphs |
-| `.html`, `.htm`, `.xhtml` | HTML | `html` | [html5gum](https://crates.io/crates/html5gum) |
-| `.adoc`, `.asciidoc` | AsciiDoc | `asciidoc` | [asciidoc-parser](https://crates.io/crates/asciidoc-parser) |
-| `.typ` | Typst | `typst` | [typst-syntax](https://crates.io/crates/typst-syntax) |
-| `.rs`, `.py`, … | [Source code](#source-code) | `rust`, `python`, … | [mesquite](https://crates.io/crates/mesquite), and [lispexp](https://crates.io/crates/lispexp) for Clojure |
+| Extension | Format | Name |
+| --- | --- | --- |
+| `.md`, `.markdown` | Markdown | `markdown` |
+| `.mdx` | MDX | `mdx` |
+| `.org` | Org | `org` |
+| `.txt` | Plain text | `text` |
+| `.html`, `.htm`, `.xhtml` | HTML | `html` |
+| `.adoc`, `.asciidoc` | AsciiDoc | `asciidoc` |
+| `.typ` | Typst | `typst` |
+| `.rs`, `.py`, … | [Source code](#source-code) | `rust`, `python`, … |
 
 The name is what `[formats]` in [config](config.md#formats) and
 `--stdin-format` take.
 
-**Nesting:** an Org or AsciiDoc file that nests more than 256 levels deep,
-or that opens more markup than that on one line without closing it, isn't
-checked, since its parser could crash or take minutes. An MDX file that
-does is read as Markdown, with a warning. An AsciiDoc file that nests
-blocks more than 32 levels deep isn't checked either, since its parser
-leaves out what's deeper.
-
-**Time:** a source file whose comments take more than 2 seconds to find
-isn't checked. Only broken code should, such as thousands of brackets
-that never close.
+**Limits:** a file isn't checked when it's an Org or AsciiDoc file that
+nests more than 256 levels deep, or opens more markup than that on one
+line without closing it; an AsciiDoc file that nests blocks more than 32
+levels deep; or a source file whose comments take more than 2 seconds
+to find. An MDX file past the first limit is read as Markdown, with a
+warning.
 
 ## Standard input
 
@@ -83,7 +78,7 @@ Markdown, as `@mdx-js/mdx` reads it, plus ESM, JSX and expressions.
   other JSX attributes, and code blocks.
 
 A file that isn't valid MDX, such as one with an unclosed tag, is read
-as Markdown, with a warning, and so is one that markdown-rs fails on.
+as Markdown, with a warning.
 
 ## Front matter
 
@@ -152,8 +147,8 @@ AsciiDoc as Asciidoctor reads it.
 - **Skipped:** comments, the header's author and revision lines,
   attribute entries, block attribute lines, anchors, indented
   paragraphs, listing, literal, source, passthrough and stem blocks, and
-  block macros. Every branch of
-  `ifdef::` is checked, and nothing is included.
+  block macros. Every branch of `ifdef::` is checked, and nothing is
+  included.
 
 ## Typst
 
@@ -208,16 +203,15 @@ The comments in source code are prose, and nothing else in it is.
   value after `@default`; `#!` lines; the C above Go's `import "C"`; and
   instructions to common tools, with any reason they give, such as
   `//go:generate`, `//nolint`, `// eslint-disable-line`, `// @ts-ignore`
-  and `# noqa`.
-  Python's `>>>` examples are code up to the next blank line, and so is
-  what follows `@example` in JSDoc, unless a fence in it says which part
-  is. A line of `~~~` is a fence, and a
-  longer one is a banner.
+  and `# noqa`. Python's `>>>` examples are code up to the next blank
+  line, and so is what follows `@example` in JSDoc, unless a fence in it
+  says which part is. A line of `~~~` is a fence, and a longer one is a
+  banner.
 - **Python's sections:** what's indented below `Args:`, `Note:` and the
   like, `.. note::` or `:param name:` is prose, and each `name: …` below
   `Args:` is a paragraph. Code there is indented further, after a blank
-  line. Below `Example:` and any other line,
-  indented text after a blank line is code.
+  line. Below `Example:` and any other line, indented text after a blank
+  line is code.
 - **`TODO` and `FIXME`** are errors in prose, but often mean to stay in
   code. To allow them there:
 
