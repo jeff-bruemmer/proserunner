@@ -13,7 +13,12 @@ env:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -42,3 +47,39 @@ jobs:
 
       - name: Package
         run: cargo package --locked
+
+  # The oldest Rust that `rust-version` in Cargo.toml promises.
+  msrv:
+    name: Oldest supported Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.92"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo check --locked
+
+  speed:
+    name: Speed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: hyperfine
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: A whole run on a 2 KB file
+        run: scripts/check-speed
