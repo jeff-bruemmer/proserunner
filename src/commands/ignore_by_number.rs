@@ -86,7 +86,7 @@ impl Run<'_> {
             return Ok(documents);
         }
         let policy = self.workspace.reread_policy(self.ctx)?;
-        let checker = Checker::new(&self.workspace.rules, &policy, self.settings);
+        let checker = Checker::try_new(&self.workspace.rules, &policy, self.settings)?;
         documents
             .into_iter()
             .map(|document| match &document.source.path {
@@ -465,9 +465,7 @@ mod tests {
         let path = ctx.absolute(Path::new(name));
         let text = fs::read_to_string(&path).unwrap();
         let source = Source::new(name, Some(path.clone()), Format::Markdown, text);
-        let checked = Checker::new(&workspace.rules, &workspace.policy, &settings)
-            .check(source)
-            .unwrap();
+        let checked = workspace.checker(&settings).check(source).unwrap();
         let run = Run {
             ctx,
             workspace: &workspace,

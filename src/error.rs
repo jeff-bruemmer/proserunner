@@ -2,6 +2,7 @@
 //! [`Result`] defaults to it.
 
 use std::io;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::result;
 use std::slice;
@@ -88,6 +89,11 @@ pub enum Error {
     #[error("{0}")]
     Usage(String),
 
+    /// A policy given with rules it wasn't made for, whose issues it would
+    /// read as other rules'.
+    #[error("the policy was made for other rules than the ones to check with")]
+    Mismatched,
+
     /// Every mistake one pass found, such as each unknown rule id in a
     /// config, not only the first. Shown one per line; [`Error::each`]
     /// lists them.
@@ -160,6 +166,45 @@ fn unsupported() -> String {
         "unsupported file type (proserunner reads {}, and what config's [formats] maps)",
         english::and_list(&dotted)
     )
+}
+
+/// What's wrong with a value, before anything says where the value is: a
+/// message that an [`Error`] gives an origin, as [`Error::config`] does.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+#[must_use]
+pub struct Mistake(String);
+
+impl Deref for Mistake {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Mistake {
+    fn from(message: String) -> Self {
+        Mistake(message)
+    }
+}
+
+impl From<&str> for Mistake {
+    fn from(message: &str) -> Self {
+        Mistake(message.to_owned())
+    }
+}
+
+impl From<Mistake> for String {
+    fn from(mistake: Mistake) -> Self {
+        mistake.0
+    }
+}
+
+impl PartialEq<&str> for Mistake {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
 }
 
 /// A `Result` whose error is, unless given, an [`Error`].

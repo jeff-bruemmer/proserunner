@@ -10,6 +10,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::error::Mistake;
+
 use super::Block;
 use super::view::{HIDDEN_END, PLACEHOLDER};
 
@@ -19,12 +21,12 @@ pub struct Mask(Vec<Regex>);
 
 impl Mask {
     /// The error names the first pattern that doesn't compile.
-    pub fn try_new(patterns: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Mask, String> {
+    pub fn try_new(patterns: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Mask, Mistake> {
         patterns
             .into_iter()
             .map(|p| {
                 let p = p.as_ref();
-                Regex::new(p).map_err(|e| format!("invalid mask `{p}`: {e}"))
+                Regex::new(p).map_err(|e| format!("invalid mask `{p}`: {e}").into())
             })
             .collect::<Result<_, _>>()
             .map(Mask)
@@ -118,6 +120,11 @@ pub(super) fn hide_one(block: &mut Block, range: Range<usize>, ends_sentence: bo
 mod tests {
     use super::*;
     use crate::scan::{Format, Options, scan};
+
+    #[test]
+    fn the_url_pattern_compiles() {
+        assert!(URL.is_some());
+    }
 
     #[test]
     fn masked_text_keeps_its_length_and_map() {

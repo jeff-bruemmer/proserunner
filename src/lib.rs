@@ -37,7 +37,7 @@
 //! let config = Config::default();
 //! let policy = Policy::try_new(&config, &rules, Ignores::default())?;
 //! let settings = RunSettings::try_new(&config)?;
-//! let checker = Checker::new(&rules, &policy, &settings);
+//! let checker = Checker::try_new(&rules, &policy, &settings)?;
 //!
 //! let text = "We utilize the the tools.\n";
 //! let checked = checker.check(Source::new("notes.md", None, Format::Markdown, text))?;
@@ -65,7 +65,7 @@
 //! ```
 //! use std::fs;
 //!
-//! use proserunner::check::{Checker, RunSettings};
+//! use proserunner::check::RunSettings;
 //! use proserunner::ctx::Ctx;
 //! use proserunner::scan::Format;
 //! use proserunner::source::Source;
@@ -83,7 +83,7 @@
 //!
 //! let workspace = Workspace::load(&ctx, ctx.project(), None, UseIgnores::Yes)?;
 //! let settings = RunSettings::try_new(&workspace.settings.config)?;
-//! let checker = Checker::new(&workspace.rules, &workspace.policy, &settings);
+//! let checker = workspace.checker(&settings);
 //!
 //! let text = "We utilize the the tools.\n";
 //! let path = root.join("a.md");
@@ -129,4 +129,4 @@ pub mod workspace;
 #[cfg(test)]
 mod json_schemas;
 
-pub use error::{Error, Result};
+pub use error::{Error, Mistake, Result};

@@ -43,7 +43,7 @@ whitespace, turns non-prose into placeholders, and maps each byte back
 to the source, and returns a `Scanned`.
 
 **Source code** is scanned with a parser for each language. A language is a
-`Grammar` in `src/scan/code.rs`. Its `Syntax` finds the comments, and the
+`Grammar` in `src/scan/code/mod.rs`. Its `Syntax` finds the comments, and the
 Markdown scanner reads their text. For most languages that's a query for
 `mesquite`, a port of tree-sitter and its grammars to Rust, whose library
 is named `tree_sitter`. Clojure has no such grammar, so
@@ -53,9 +53,10 @@ Block comments are `/* */` in every language that has them. Both parsers
 are young, so `Cargo.toml` pins them: before an update, compare the
 comments that each version finds in a large repository.
 
-**The language server** keeps the text of open documents and no other
-state. Each round of checks loads each project's workspace again, which
-takes a few milliseconds, so there's nothing to invalidate when settings change.
+**The language server** keeps the text of open documents, and the
+actions for the issues it last showed in each, and no other state. Each
+round of checks loads each project's workspace again, which takes a few
+milliseconds, so there's nothing to invalidate when settings change.
 
 **Failures** stay in their document. `scan` catches a panic and reports
 the document as `Problem::Unread`, which `Checker` makes an error, and
@@ -64,7 +65,7 @@ a stack overflow, so the scanners whose parsers recurse without a limit
 (MDX, Org and AsciiDoc) ask `scan::nesting` first. AsciiDoc's parser has a
 limit for blocks, and leaves out what's past it, so its scanner reports
 that too. `mesquite` can take minutes on broken code of any shape, deep or
-not, so `src/scan/code.rs` gives each file a time limit instead. It asks
+not, so `src/scan/code/find.rs` gives each file a time limit instead. It asks
 only between the parser's steps, and one step can be long: thousands of
 `a<` in a row in Java run past the limit.
 
@@ -139,6 +140,8 @@ $ cargo check --manifest-path fuzz/Cargo.toml --bins
 `expect` and `panic!` are denied outside tests. Each black-box test gets
 its own home, config and cache directories. CI runs these checks, and
 `cargo package --locked`, on each pull request and each push to `main`.
+It also builds with the oldest Rust that `Cargo.toml` names, and runs
+`scripts/check-speed`.
 Each week it fuzzes each target for ten minutes, and checks the
 dependencies for known vulnerabilities.
 
@@ -216,7 +219,7 @@ numbers stay comparable.
   its arms in `src/scan/format.rs`. Add a sample to `resources/`, a fuzz
   seed, and the name to `--stdin-format`'s help in `src/cli.rs`.
 - **A programming language:** add its grammar crate, and in
-  `src/scan/code.rs`, a `Grammar`, a variant of `Language` and its entry in
+  `src/scan/code/mod.rs`, a `Grammar`, a variant of `Language` and its entry in
   `LANGUAGES`. Add it to the table in [File formats](formats.md#source-code).
 - **A format of your own**, without changing proserunner: build blocks
   with `scan::ViewBuilder`, and give them to `Checker::check_scanned`. Its
@@ -226,9 +229,10 @@ numbers stay comparable.
   finds; `block`; and `document`), a variant in `checks/check.rs`, and
   its key in `src/rules/rule_file.rs`. Regenerate the schemas and
   document it in [Rules](rules.md).
-- **A config setting:** add it to `ConfigFile` and `Config` in
-  `src/config/mod.rs`; it compiles once `apply` merges it and `render`
-  shows it. Add it to `every_key` in `render`'s tests, regenerate the
-  schemas, and document it in [Configuration](config.md).
+- **A config setting:** add it to `ConfigFile` in `src/config/file.rs`
+  and `Config` in `merged.rs`; it compiles once `apply` in `load.rs`
+  merges it and `render` shows it. Add it to `every_key` in `render`'s
+  tests, regenerate the schemas, and document it in
+  [Configuration](config.md).
 - **An output format:** add a module in `src/format/`, and a variant of
   `Output` with its arms in `src/format/output.rs`.

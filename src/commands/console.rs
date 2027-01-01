@@ -1,6 +1,12 @@
 //! Where a command's output goes: results to standard output, warnings
 //! and status lines to standard error.
 
+#![expect(
+    clippy::print_stderr,
+    reason = "the one module that prints to standard error"
+)]
+
+use std::fmt::Display;
 use std::io::{self, BufWriter, ErrorKind, Write};
 
 use anstream::{AutoStream, ColorChoice};
@@ -36,12 +42,21 @@ fn flushed(
     }
 }
 
-pub(crate) fn warn(message: &str) {
+/// A warning or an error, on standard error, named as proserunner's.
+pub(crate) fn warn(message: impl Display) {
     eprintln!("proserunner: {message}");
 }
 
+/// A status line on standard error, unless `--quiet`.
 pub(crate) fn status(ctx: &Ctx, message: &str) {
     if !ctx.quiet {
         eprintln!("{message}");
     }
+}
+
+/// A question on standard error, with the cursor left after it for the
+/// answer.
+pub(crate) fn prompt(question: &str) {
+    eprint!("{question} ");
+    let _ = io::stderr().flush();
 }

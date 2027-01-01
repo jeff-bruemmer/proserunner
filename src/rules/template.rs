@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::mem;
 
+use crate::error::Mistake;
 use crate::typo;
 
 /// The variables every message can use, in slot order. A check's own
@@ -35,18 +36,19 @@ pub struct Template {
 impl Template {
     /// Parses a message whose placeholders are the common ones (`{match}`,
     /// `{suggestion}`, `{rule}`) and then `vars`.
-    pub fn parse(s: &str, vars: &[&str]) -> Result<Template, String> {
-        Self::parse_in(s, vars, "message")
+    pub fn parse(s: &str, vars: &[&str]) -> Result<Template, Mistake> {
+        Ok(Self::parse_in(s, vars, "message")?)
     }
 
     /// Parses a suggestion, which can use a message's placeholders except
     /// `{suggestion}`.
-    pub fn suggestion(s: &str, vars: &[&str]) -> Result<Template, String> {
+    pub fn suggestion(s: &str, vars: &[&str]) -> Result<Template, Mistake> {
         let t = Self::parse_in(s, vars, "suggestion")?;
         if t.uses_suggestion() {
             return Err(format!(
                 "`{s}`: a suggestion can't use {{suggestion}}, only {{match}}, {{rule}} and a pattern's groups"
-            ));
+            )
+            .into());
         }
         Ok(t)
     }

@@ -77,7 +77,7 @@ fn add(ctx: &Ctx, scope: &ListScope, words: &[String]) -> Result<u8> {
 fn remove(ctx: &Ctx, scope: &ListScope, words: &[String]) -> Result<u8> {
     let (gone, absent) = change_accept(ctx, scope, words, Store::remove_accept)?;
     if !absent.is_empty() {
-        console::warn(&format!(
+        console::warn(format_args!(
             "not in {}: {}",
             list_name(scope),
             english::and_list(&absent)
@@ -267,8 +267,7 @@ fn capitalized(s: &str) -> String {
 }
 
 fn confirm(question: &str) -> Result<bool> {
-    eprint!("{question} [y/N] ");
-    let _ = io::stderr().flush();
+    console::prompt(&format!("{question} [y/N]"));
     let mut answer = String::new();
     io::stdin()
         .read_line(&mut answer)

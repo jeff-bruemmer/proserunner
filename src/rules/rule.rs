@@ -9,6 +9,7 @@ use super::checks::Check;
 use super::rule_file::{Case, Examples, Level};
 use super::rule_set::{self, PieceMatcher, RuleIndex};
 use super::template::Template;
+use crate::error::Mistake;
 use crate::scan::{Block, Scope};
 
 /// Which list an entry came from, which decides how it matches.
@@ -255,7 +256,7 @@ impl Rule {
 
     /// How entry `entry` matches: one form per brace expansion of a word
     /// or a term's spellings, or the pattern's regex.
-    pub fn forms(&self, entry: usize) -> Result<Vec<Form>, String> {
+    pub fn forms(&self, entry: usize) -> Result<Vec<Form>, Mistake> {
         let Some(e) = self.entries.get(entry) else {
             return Ok(Vec::new());
         };
