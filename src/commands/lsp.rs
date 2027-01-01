@@ -3,9 +3,10 @@
 //! back, with fixes for those that have suggestions and an action that
 //! ignores one.
 //!
-//! The server keeps the open documents' text and nothing else. Each round of
-//! checks loads config, rules and ignore lists as a run does, which takes a
-//! few milliseconds, so what it shows is what `proserunner check` would. It
+//! The server keeps the open documents' text, and the actions for the issues
+//! it last showed in each, and nothing else. Each round of checks loads
+//! config, rules and ignore lists as a run does, which takes a few
+//! milliseconds, so what it shows is what `proserunner check` would. It
 //! asks the editor to say when a settings file changes, and then checks
 //! again. While changes keep coming, it reads them before it checks, so
 //! typing fast doesn't queue up checks.
@@ -205,11 +206,36 @@ struct Open {
     /// Its URI as the editor writes it, which may not be a valid one. The
     /// editor may know the document by no other spelling.
     spelled: String,
+    /// What can be done about each issue its last check showed. A request
+    /// for actions comes with each move of the cursor, and the answer
+    /// changes only when a check does.
+    offered: Vec<Offered>,
 }
 
-/// The workspace of each project, or why it didn't load. It lasts for one
-/// round of checks, so a change of settings shows in the next.
-type Loaded = HashMap<Option<PathBuf>, Result<Workspace, String>>;
+/// Where an issue is, and what can be done about it.
+type Offered = (Range, Vec<CodeActionOrCommand>);
+
+/// What a project's documents are checked with.
+struct Project {
+    workspace: Workspace,
+    /// The workspace's config as a run reads documents with it.
+    settings: RunSettings,
+}
+
+impl Project {
+    fn load(ctx: &Ctx, root: Option<PathBuf>, config_file: Option<&Path>) -> Result<Project> {
+        let workspace = Workspace::load(ctx, root, config_file, UseIgnores::Yes)?;
+        let settings = RunSettings::try_new(&workspace.settings.config)?;
+        Ok(Project {
+            workspace,
+            settings,
+        })
+    }
+}
+
+/// Each project, or why it didn't load. It lasts for one round of checks,
+/// so a change of settings shows in the next.
+type Loaded = HashMap<Option<PathBuf>, Result<Project, String>>;
 
 struct Server<'run> {
     ctx: &'run Ctx,
@@ -294,7 +320,12 @@ impl Server<'_> {
                 if let Some(p) = self.understand::<note::DidOpenTextDocument>(params)? {
                     let document = p.text_document;
                     let key = document.uri.to_string();
-                    self.open.insert(key.clone(), Open { document, spelled });
+                    let open = Open {
+                        document,
+                        spelled,
+                        offered: Vec::new(),
+                    };
+                    self.open.insert(key.clone(), open);
                     self.unchecked.insert(key);
                 }
             }
@@ -366,7 +397,11 @@ impl Server<'_> {
                 continue;
             };
             let result = self.check(&mut loaded, &open.document);
+            let offered = offered(&open.document.uri, &result);
             self.publish(open, diagnostics(&result), Some(open.document.version))?;
+            if let Some(open) = self.open.get_mut(&key) {
+                open.offered = offered;
+            }
             if let Ok(Some((workspace, _))) = result {
                 self.tell(workspace)?;
             }
@@ -385,21 +420,21 @@ impl Server<'_> {
             .ctx
             .project_for(path_of(&document.uri).as_deref())
             .map_err(|e| e.to_string())?;
-        let workspace = loaded
+        let project = loaded
             .entry(project)
-            .or_insert_with_key(|project| {
-                Workspace::load(self.ctx, project.clone(), self.config_file, UseIgnores::Yes)
-                    .map_err(|e| e.to_string())
+            .or_insert_with_key(|root| {
+                Project::load(self.ctx, root.clone(), self.config_file).map_err(|e| e.to_string())
             })
             .as_ref()
             .map_err(Clone::clone)?;
         let checked =
-            check(self.ctx, workspace, &self.folders, document).map_err(|e| e.to_string())?;
-        Ok(checked.map(|checked| (workspace, checked)))
+            check(self.ctx, project, &self.folders, document).map_err(|e| e.to_string())?;
+        Ok(checked.map(|checked| (&project.workspace, checked)))
     }
 
     /// The actions for the issues in a range: each suggestion, then
-    /// ignoring the issue.
+    /// ignoring the issue. They're those of the document's last check,
+    /// unless it has changed since, or settings may have.
     fn actions(&self, params: &CodeActionParams) -> Vec<CodeActionOrCommand> {
         let wants_fixes = params.context.only.as_ref().is_none_or(|kinds| {
             kinds
@@ -410,15 +445,18 @@ impl Server<'_> {
         let Some(open) = self.open.get(uri.as_str()).filter(|_| wants_fixes) else {
             return Vec::new();
         };
-        let mut loaded = Loaded::new();
-        let Ok(Some((workspace, checked))) = self.check(&mut loaded, &open.document) else {
-            return Vec::new();
+        let fresh;
+        let offered = if self.unchecked.contains(uri.as_str()) {
+            let mut loaded = Loaded::new();
+            fresh = offered(uri, &self.check(&mut loaded, &open.document));
+            &fresh
+        } else {
+            &open.offered
         };
-        report::build(&workspace.rules, slice::from_ref(&checked.document))
-            .issues
+        offered
             .iter()
-            .filter(|i| overlaps(range(i), params.range))
-            .flat_map(|i| actions(uri, i))
+            .filter(|(range, _)| overlaps(*range, params.range))
+            .flat_map(|(_, actions)| actions.iter().cloned())
             .collect()
     }
 
@@ -587,15 +625,16 @@ fn respond<P: DeserializeOwned, R: Serialize>(
     }
 }
 
-/// Checks `open`, in its `workspace`, as `proserunner check --force-exclude`
+/// Checks `open`, in its `project`, as `proserunner check --force-exclude`
 /// checks its file. `None` for one that's excluded, or that proserunner
 /// doesn't read. `folders` are those open in the editor.
 fn check(
     ctx: &Ctx,
-    workspace: &Workspace,
+    project: &Project,
     folders: &[PathBuf],
     open: &TextDocumentItem,
 ) -> Result<Option<Checked>> {
+    let workspace = &project.workspace;
     let path = path_of(&open.uri);
     let config = &workspace.settings.config;
     let format = path
@@ -605,19 +644,18 @@ fn check(
     let Some(format) = format else {
         return Ok(None);
     };
-    let project = workspace.settings.project.as_deref();
+    let root = workspace.settings.project.as_deref();
     if let Some(path) = &path
         && walk::is_excluded(
             path,
             &config.exclude,
-            outermost(path, project, folders, &ctx.cwd),
+            outermost(path, root, folders, &ctx.cwd),
         )
     {
         return Ok(None);
     }
 
-    let settings = RunSettings::try_new(config)?;
-    let checker = workspace.checker(&settings);
+    let checker = workspace.checker(&project.settings);
     let display = path
         .as_deref()
         .map_or_else(|| open.uri.to_string(), |p| ctx.display(p));
@@ -636,6 +674,19 @@ fn diagnostics(result: &Result<Option<(&Workspace, Checked)>, String>) -> Vec<Di
         Ok(None) => Vec::new(),
         Err(why) => vec![failure(why)],
     }
+}
+
+/// What can be done about each issue that `result`, from
+/// [`Server::check`], shows in the document at `uri`.
+fn offered(uri: &Uri, result: &Result<Option<(&Workspace, Checked)>, String>) -> Vec<Offered> {
+    let Ok(Some((workspace, checked))) = result else {
+        return Vec::new();
+    };
+    report::build(&workspace.rules, slice::from_ref(&checked.document))
+        .issues
+        .iter()
+        .map(|issue| (range(issue), actions(uri, issue)))
+        .collect()
 }
 
 /// Where a walk that reaches `path` starts: the outermost of its `project`
