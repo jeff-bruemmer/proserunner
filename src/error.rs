@@ -88,6 +88,11 @@ pub enum Error {
     #[error("{0}")]
     Usage(String),
 
+    /// A policy given with rules it wasn't made for, whose issues it would
+    /// read as other rules'.
+    #[error("the policy was made for other rules than the ones to check with")]
+    Mismatched,
+
     /// Every mistake one pass found, such as each unknown rule id in a
     /// config, not only the first. Shown one per line; [`Error::each`]
     /// lists them.

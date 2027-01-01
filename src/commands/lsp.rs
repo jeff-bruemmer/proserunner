@@ -35,7 +35,7 @@ use lsp_types::{
     TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit, WorkspaceFolder,
     WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
-use proserunner::check::{Checked, Checker, RunSettings};
+use proserunner::check::{Checked, RunSettings};
 use proserunner::ctx::{self, Ctx};
 use proserunner::fsutil;
 use proserunner::ignores::{self, Entry};
@@ -617,7 +617,7 @@ fn check(
     }
 
     let settings = RunSettings::try_new(config)?;
-    let checker = Checker::new(&workspace.rules, &workspace.policy, &settings);
+    let checker = workspace.checker(&settings);
     let display = path
         .as_deref()
         .map_or_else(|| open.uri.to_string(), |p| ctx.display(p));

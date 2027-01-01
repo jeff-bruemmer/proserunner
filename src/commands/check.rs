@@ -77,7 +77,7 @@ pub(crate) fn check(ctx: &Ctx, args: &CheckArgs, config_file: Option<&Path>) -> 
     }
 
     let reader = reading::Files::new(ctx, &stdin);
-    let checker = Checker::new(&workspace.rules, &workspace.policy, &settings);
+    let checker = workspace.checker(&settings);
     let check = |input: &Input| check_input(&reader, &checker, input);
     let results: Vec<Result<CheckedInput>> = match walk.inputs.as_slice() {
         // Starting the thread pool costs more than checking most files.

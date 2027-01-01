@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::check::{Checker, RunSettings};
 use crate::config::{self, Config, RuleDir, Setting, Sourced};
 use crate::ctx::{Ctx, ListScope};
 use crate::error::{Error, Result};
@@ -265,6 +266,11 @@ impl Workspace {
             warnings,
             ignores,
         })
+    }
+
+    /// A checker with these rules and their policy.
+    pub fn checker<'run>(&'run self, settings: &'run RunSettings) -> Checker<'run> {
+        Checker::paired(&self.rules, &self.policy, settings)
     }
 
     /// The policy with the ignore lists as they are now, for after a

@@ -99,8 +99,28 @@ pub struct Checked {
 }
 
 impl<'run> Checker<'run> {
-    /// A checker; `policy` must be made for `rules`.
-    pub fn new(rules: &'run RuleSet, policy: &'run Policy, settings: &'run RunSettings) -> Self {
+    /// A checker. A `policy` made for other rules than `rules` is an
+    /// [`Error::Mismatched`]: it would read their issues as other rules'.
+    /// [`Workspace::checker`](crate::workspace::Workspace::checker) pairs
+    /// the two itself.
+    pub fn try_new(
+        rules: &'run RuleSet,
+        policy: &'run Policy,
+        settings: &'run RunSettings,
+    ) -> Result<Self> {
+        if policy.is_for(rules) {
+            Ok(Checker::paired(rules, policy, settings))
+        } else {
+            Err(Error::Mismatched)
+        }
+    }
+
+    /// A checker whose `policy` the caller made for `rules`.
+    pub(crate) fn paired(
+        rules: &'run RuleSet,
+        policy: &'run Policy,
+        settings: &'run RunSettings,
+    ) -> Self {
         Checker {
             rules,
             policy,
@@ -161,7 +181,7 @@ impl<'run> Checker<'run> {
     /// let config = Config::default();
     /// let policy = Policy::try_new(&config, &rules, Ignores::default())?;
     /// let settings = RunSettings::try_new(&config)?;
-    /// let checker = Checker::new(&rules, &policy, &settings);
+    /// let checker = Checker::try_new(&rules, &policy, &settings)?;
     ///
     /// let text = "00:01 --> 00:02\nWe utilize it.\nNOTE proserunner-disable\nWe utilize it.\n";
     /// let source = Source::new("a.vtt", None, Format::Text, text);
@@ -288,10 +308,22 @@ mod tests {
         compiled.rules
     }
 
+    #[test]
+    fn a_policy_for_other_rules_is_an_error() {
+        let config = Config::default();
+        let settings = RunSettings::try_new(&config).unwrap();
+        let builtin = RuleSet::compile(rules::builtin()).rules;
+        let policy = Policy::try_new(&config, &builtin, Ignores::default()).unwrap();
+        assert!(Checker::try_new(&builtin, &policy, &settings).is_ok());
+        let others = rules();
+        let mismatched = Checker::try_new(&others, &policy, &settings);
+        assert!(matches!(mismatched, Err(Error::Mismatched)));
+    }
+
     fn check(config: &Config, settings: &RunSettings, source: &str) -> Result<Checked> {
         let rules = rules();
         let policy = Policy::try_new(config, &rules, Ignores::default())?;
-        Checker::new(&rules, &policy, settings).check(Source::new(
+        Checker::try_new(&rules, &policy, settings)?.check(Source::new(
             "doc.md",
             Some("/p/doc.md".into()),
             Format::Markdown,

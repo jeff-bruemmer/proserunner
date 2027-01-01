@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::config::{self, Config, Paths, RuleSettings, Setting, Sourced};
 use crate::english;
@@ -59,8 +60,8 @@ impl Keep {
 #[derive(Debug)]
 struct Ids {
     /// Per rule: its id.
-    ids: Vec<String>,
-    index: HashMap<String, RuleIndex>,
+    ids: Vec<Arc<str>>,
+    index: HashMap<Arc<str>, RuleIndex>,
     prefixes: HashSet<String>,
     /// Rules whose files didn't compile, which were reported then.
     left_out: HashSet<String>,
@@ -83,7 +84,7 @@ impl Ids {
         let Some((prefix, _)) = id.split_once('/') else {
             return Err(self.not_an_id(id));
         };
-        let ids = || self.ids.iter().map(String::as_str);
+        let ids = || self.ids.iter().map(AsRef::as_ref);
         if !self.prefixes.contains(prefix) {
             return match typo::closest_within(id, ids(), 2) {
                 Some(c) => Err(format!(
@@ -101,7 +102,7 @@ impl Ids {
     /// Why `name`, which has no source, isn't an id, with the ids it may
     /// mean: those of the rules with that name, or of the closest name.
     fn not_an_id(&self, name: &str) -> String {
-        let ids = || self.ids.iter().map(String::as_str);
+        let ids = || self.ids.iter().map(AsRef::as_ref);
         // A name a rule has is the closest to itself.
         let named: Vec<String> = typo::closest(name, ids().map(rules::id_name))
             .map(|close| {
@@ -197,13 +198,15 @@ impl Policy {
     /// didn't compile, is skipped. `[rule."source/*"]` sets every rule
     /// from a source, and a rule's own table wins over it.
     pub fn try_new(config: &Config, rules: &RuleSet, ignores: Ignores) -> Result<Policy> {
+        let shared: Vec<Arc<str>> = rules.rules().iter().map(|r| r.id.as_str().into()).collect();
         let ids = Ids {
-            ids: rules.rules().iter().map(|r| r.id.clone()).collect(),
             index: rules
                 .rules()
                 .iter()
-                .map(|r| (r.id.clone(), r.index))
+                .zip(&shared)
+                .map(|(r, id)| (Arc::clone(id), r.index))
                 .collect(),
+            ids: shared,
             prefixes: config
                 .rules
                 .value
@@ -278,6 +281,13 @@ impl Policy {
         })
     }
 
+    /// Whether this policy was made for `rules`: they're the rules it has
+    /// settings for, in the same order.
+    pub fn is_for(&self, rules: &RuleSet) -> bool {
+        let ids = &self.ids.ids;
+        ids.len() == rules.len() && ids.iter().zip(rules.rules()).all(|(id, r)| **id == *r.id)
+    }
+
     /// A rule's level outside any override, or `None` when it's off.
     pub fn level(&self, rule: RuleIndex) -> Option<Level> {
         match self.levels.get(rule.as_usize()).and_then(Option::as_ref) {
@@ -347,7 +357,7 @@ impl Policy {
         }
         // An index from another set has no id, so only an ignore for
         // every rule hides its issue.
-        let id = self.ids.ids.get(r.as_usize()).map_or("", String::as_str);
+        let id = self.ids.ids.get(r.as_usize()).map_or("", AsRef::as_ref);
         ignored
             .iter()
             .find(|g| g.hides(id, &k, line))

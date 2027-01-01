@@ -95,7 +95,7 @@ fuzz_target!(init: contain::quiet_hook(), |data: &[u8]| {
     settings.code_blocks = options.code_blocks;
     // Hidden issues get checked too.
     settings.keep.suppressed = true;
-    let checker = Checker::new(&RULES, &POLICY, &settings);
+    let checker = Checker::try_new(&RULES, &POLICY, &settings).unwrap();
     // A comment that turns off a rule no one has is an error, as it is in
     // a run.
     let Ok(checked) = checker.check(Source::new("fuzz", None, format, source)) else {
