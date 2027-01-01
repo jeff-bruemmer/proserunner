@@ -678,3 +678,15 @@ fn code_span(text: &str, ticks: &str) -> Option<usize> {
         .find(|&(i, end)| !after[..i].ends_with('`') && !after[end..].starts_with('`'))
         .map(|(_, end)| ticks.len() + end)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_patterns_compile() {
+        for pattern in [&TAG, &FIELD, &RST_DIRECTIVE, &ITEM, &MARKUP] {
+            assert!(pattern.is_some());
+        }
+    }
+}

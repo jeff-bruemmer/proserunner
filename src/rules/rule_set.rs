@@ -42,13 +42,20 @@ pub struct RuleIndex(u32);
 
 impl RuleIndex {
     pub(crate) fn new(index: usize) -> Self {
-        RuleIndex(index as u32)
+        RuleIndex(index32(index))
     }
 
     /// For tables of the caller's own, one entry per rule.
     pub const fn as_usize(self) -> usize {
         self.0 as usize
     }
+}
+
+/// `index` as the `u32` that rules, entries, checks and blocks are counted
+/// in. One past what that holds is the largest, which is no one's index, so
+/// it reads as none and never as another's.
+pub(crate) fn index32(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
 }
 
 /// What [`RuleSet::compile`] made of its sources.
@@ -518,7 +525,7 @@ fn compile_rule(source: &RuleSource<'_>, index: RuleIndex) -> Result<(Rule, Part
         for piece in pieces {
             let target = Target {
                 rule: index,
-                entry: EntryRef::Entry(entries.len() as u32),
+                entry: EntryRef::Entry(index32(entries.len())),
                 tag: 0,
                 left: piece.left,
                 right: piece.right,
@@ -537,7 +544,7 @@ fn compile_rule(source: &RuleSource<'_>, index: RuleIndex) -> Result<(Rule, Part
     }
 
     for (i, check) in checks.iter().enumerate() {
-        problems.keep(add_wants(&mut parts, check, index, i as u32));
+        problems.keep(add_wants(&mut parts, check, index, index32(i)));
     }
     let checks: Vec<CompiledCheck> = checks
         .into_iter()
@@ -796,7 +803,7 @@ fn add_wants(parts: &mut Parts, check: &Check, rule: RuleIndex, at: u32) -> Resu
         let target = Target {
             rule,
             entry: EntryRef::Check(at),
-            tag: tag as u32,
+            tag: index32(tag),
             left: piece.left,
             right: piece.right,
             captures: matches!(want, Want::Pattern(_)),

@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use crate::prose;
 use crate::rules::checks::{Candidate, Covered, Doc, Found};
-use crate::rules::{Backtracking, EntryRef, Level, RuleIndex, RuleSet, Target};
+use crate::rules::{self, Backtracking, EntryRef, Level, RuleIndex, RuleSet, Target};
 use crate::scan::{self, Block, Directive, Format, Options, Problem, Scanned};
 
 /// A match a rule reports: where it is, what found it, and how serious it
@@ -120,7 +120,7 @@ pub fn scanned(rules: &RuleSet, source: &str, scanned: Scanned) -> Linted {
     for (i, block) in blocks.iter().enumerate() {
         let mut found = Vec::new();
         let mut matched = Matched {
-            block: i as u32,
+            block: rules::index32(i),
             hits: &mut found,
             candidates: &mut candidates,
             exhausted: &mut linted.exhausted,
@@ -254,8 +254,11 @@ fn block_hits<'block>(
         }
         for (i, c) in rule.checks.iter().enumerate() {
             c.check.block(block, source, &mut found);
-            out.hits
-                .extend(found.drain(..).map(|f| Hit::of_check(index, i as u32, f)));
+            out.hits.extend(
+                found
+                    .drain(..)
+                    .map(|f| Hit::of_check(index, rules::index32(i), f)),
+            );
         }
     }
 }
@@ -289,7 +292,7 @@ fn document_hits(
             .enumerate()
             .filter(|(_, b)| rule.applies_to(b))
             .map(|(i, block)| Covered {
-                index: i as u32,
+                index: rules::index32(i),
                 block,
             })
             .collect();
@@ -297,7 +300,7 @@ fn document_hits(
             if !c.check.is_document() {
                 continue;
             }
-            let key = (index, i as u32);
+            let key = (index, rules::index32(i));
             let start = candidates.partition_point(|c| (c.rule, c.check) < key);
             let end = candidates.partition_point(|c| (c.rule, c.check) <= key);
             let doc = Doc {
@@ -306,9 +309,11 @@ fn document_hits(
             };
             c.check.document(&doc, &mut found);
             for f in found.drain(..) {
-                hits.entry(f.block)
-                    .or_default()
-                    .push(Hit::of_check(index, i as u32, f.found));
+                hits.entry(f.block).or_default().push(Hit::of_check(
+                    index,
+                    rules::index32(i),
+                    f.found,
+                ));
             }
         }
     }

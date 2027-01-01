@@ -278,3 +278,13 @@ pub(super) enum Code<'src> {
     /// After `>>>`, up to a blank line.
     Doctest,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pattern_compiles() {
+        assert!(LIST_MARKERS.is_some());
+    }
+}

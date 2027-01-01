@@ -121,6 +121,11 @@ mod tests {
     use crate::scan::{Format, Options, scan};
 
     #[test]
+    fn the_url_pattern_compiles() {
+        assert!(URL.is_some());
+    }
+
+    #[test]
     fn masked_text_keeps_its_length_and_map() {
         let mask = Mask::try_new([r"\{\{<.*?>\}\}"]).unwrap();
         let source = "See {{< ref \"naïve\" >}} for more.";

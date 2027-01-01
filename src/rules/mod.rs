@@ -19,6 +19,7 @@ pub use rule_file::{
 };
 #[cfg(test)]
 pub(crate) use rule_set::compile_one;
+pub(crate) use rule_set::index32;
 pub(crate) use rule_set::{Backtracking, Target, id_name, id_source};
 pub use rule_set::{Compiled, FindError, RuleIndex, RuleSet};
 pub use rule_source::{RuleSource, load_dir};
