@@ -148,12 +148,7 @@ impl Scanner<'_> {
                 }
             }
             K::FIXED_WIDTH => {
-                let lines: Vec<TextRange> = node
-                    .children_with_tokens()
-                    .filter_map(SyntaxElement::into_token)
-                    .filter(|t| t.kind() == K::TEXT)
-                    .map(|t| t.text_range())
-                    .collect();
+                let lines: Vec<TextRange> = texts(node).map(|t| t.text_range()).collect();
                 self.code(origin, &lines);
             }
             K::KEYWORD => self.keyword(node, origin),
@@ -377,13 +372,7 @@ impl Scanner<'_> {
 /// A block named after an export back end, as `#+BEGIN_LaTeX` was before
 /// `#+BEGIN_EXPORT latex`: not prose.
 fn is_export(block: &SyntaxNode) -> bool {
-    let name = child(block, K::BLOCK_BEGIN).and_then(|begin| {
-        begin
-            .children_with_tokens()
-            .filter_map(SyntaxElement::into_token)
-            .filter(|t| t.kind() == K::TEXT)
-            .nth(1)
-    });
+    let name = child(block, K::BLOCK_BEGIN).and_then(|begin| texts(&begin).nth(1));
     name.is_some_and(|n| {
         let n = n.text().trim().to_ascii_lowercase();
         matches!(

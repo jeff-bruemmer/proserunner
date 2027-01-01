@@ -311,13 +311,19 @@ impl<'report> Numbered<'report> {
 /// that needs only those.
 #[must_use]
 pub fn numbered<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Vec<Numbered<'a>> {
+    number(rules, &in_order(documents))
+}
+
+/// Numbers every issue of `files`, in order, leaving out issues whose rule
+/// isn't in `rules`.
+fn number<'a>(rules: &'a RuleSet, files: &[&'a Document]) -> Vec<Numbered<'a>> {
     let mut out = Vec::new();
-    for group in numbering(rules, documents) {
-        for (number, issue) in group.issues {
+    for &document in files {
+        for issue in &document.issues {
             if let Some(rule) = rules.get(issue.rule) {
                 out.push(Numbered {
-                    number,
-                    document: group.document,
+                    number: out.len() + 1,
+                    document,
                     rule,
                     issue,
                 });
@@ -325,34 +331,6 @@ pub fn numbered<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Vec<Number
         }
     }
     out
-}
-
-/// One document's numbered issues, in source order, with the lines of its
-/// source.
-struct Numbering<'a> {
-    document: &'a Document,
-    issues: Vec<(usize, &'a Issue)>,
-}
-
-/// Numbers every issue a report shows, in file, then source, order,
-/// leaving out issues whose rule isn't in `rules`.
-fn numbering<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Vec<Numbering<'a>> {
-    let mut count = 0;
-    in_order(documents)
-        .into_iter()
-        .map(|document| {
-            let issues = document
-                .issues
-                .iter()
-                .filter(|issue| rules.get(issue.rule).is_some())
-                .map(|issue| {
-                    count += 1;
-                    (count, issue)
-                })
-                .collect();
-            Numbering { document, issues }
-        })
-        .collect()
 }
 
 /// The documents in the order a report numbers their issues: by path as
@@ -366,28 +344,27 @@ fn in_order(documents: &[Document]) -> Vec<&Document> {
 /// Numbers every issue in file, then source, order.
 #[must_use]
 pub fn build<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Report<'a> {
-    let mut files = Vec::new();
-    let mut issues = Vec::new();
+    let files = in_order(documents);
+    let issues = number(rules, &files)
+        .into_iter()
+        .map(|n| Reported {
+            number: n.number,
+            ..reported(n.rule, n.document, n.issue)
+        })
+        .collect();
     let mut suppressed = Vec::new();
-    for group in numbering(rules, documents) {
-        let doc = group.document;
-        for (number, issue) in group.issues {
-            if let Some(mut r) = reported(rules, doc, issue) {
-                r.number = number;
-                issues.push(r);
-            }
-        }
+    for &doc in &files {
         for s in &doc.suppressed {
-            if let Some(mut r) = reported(rules, doc, &s.issue) {
-                let reason = reason(&s.why, doc);
-                r.hidden = Some(Hidden {
-                    why: &s.why,
-                    reason,
+            if let Some(rule) = rules.get(s.issue.rule) {
+                suppressed.push(Reported {
+                    hidden: Some(Hidden {
+                        why: &s.why,
+                        reason: reason(&s.why, doc),
+                    }),
+                    ..reported(rule, doc, &s.issue)
                 });
-                suppressed.push(r);
             }
         }
-        files.push(doc);
     }
     Report {
         files,
@@ -397,10 +374,8 @@ pub fn build<'a>(rules: &'a RuleSet, documents: &'a [Document]) -> Report<'a> {
     }
 }
 
-/// An issue in `doc`, placed and worded, numbered 0 and not hidden; `None`
-/// when its rule isn't in `rules`.
-fn reported<'a>(rules: &'a RuleSet, doc: &'a Document, issue: &'a Issue) -> Option<Reported<'a>> {
-    let rule = rules.get(issue.rule)?;
+/// An issue in `doc`, placed and worded, numbered 0 and not hidden.
+fn reported<'a>(rule: &'a Rule, doc: &'a Document, issue: &'a Issue) -> Reported<'a> {
     let index = doc.index();
     let Position { line, column } = index.position(&doc.source.text, issue.span.start);
     let end = index.position(&doc.source.text, issue.span.end);
@@ -417,7 +392,7 @@ fn reported<'a>(rules: &'a RuleSet, doc: &'a Document, issue: &'a Issue) -> Opti
     } else {
         end.line
     };
-    Some(Reported {
+    Reported {
         number: 0,
         file: &doc.source.display,
         path: doc.source.path.as_deref(),
@@ -436,7 +411,7 @@ fn reported<'a>(rules: &'a RuleSet, doc: &'a Document, issue: &'a Issue) -> Opti
         issue,
         hidden: None,
         document: doc,
-    })
+    }
 }
 
 /// What hid an issue in `doc`, for people.

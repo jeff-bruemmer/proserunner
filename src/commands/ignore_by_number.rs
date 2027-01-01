@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use proserunner::check::{Checker, RunSettings};
 use proserunner::ctx::Ctx;
-use proserunner::ignores::{self, Entry, Ignores};
+use proserunner::ignores::{self, Entry, Ignored};
 use proserunner::report::{Document, Report, Unchecked};
 use proserunner::workspace::{Workspace, Writer};
 use proserunner::{Error, Result, english};
@@ -255,12 +255,14 @@ pub(crate) fn select(
         .into_iter()
         .filter(|s| numbers.iter().any(|r| r.contains(&s.number)));
     for s in picked {
-        let written = written(&s);
-        if current.iter().any(|c| {
-            c.path
-                .as_deref()
-                .is_some_and(|path| written.hides_issue(&c.rule, &ignores::key(&c.matched), path))
-        }) {
+        // The ignore written for `s`, as a run applies it: `s` is still there
+        // if that hides an issue of this run.
+        let written = Ignored::new(&entry(&s, s.file.clone()), String::new());
+        let still_there = s.path.is_some()
+            && current.iter().any(|c| {
+                c.path == s.path && written.hides(&c.rule, &ignores::key(&c.matched), || None)
+            });
+        if still_there {
             chosen.push(s);
         } else if s.path.is_some() && unchecked.iter().any(|u| u.path == s.path) {
             missing.push((s, Missing::Unchecked));
@@ -275,17 +277,6 @@ pub(crate) fn select(
         missing,
         numbered_now,
     })
-}
-
-/// The ignore written for `shown`, as a run applies it: filed under the
-/// file it names, so `shown` is still there if it hides an issue of this
-/// run.
-fn written(shown: &Shown) -> Ignores {
-    let mut written = Ignores::default();
-    if let Some(path) = &shown.path {
-        written.insert_at(path.clone(), entry(shown, shown.file.clone()), "");
-    }
-    written
 }
 
 /// The `[[issue]]` written for `s`, naming its file as `file`.

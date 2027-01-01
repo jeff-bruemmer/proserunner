@@ -294,7 +294,7 @@ impl<'src> Scanner<'src> {
     }
 
     fn end(&mut self, tag: TagEnd) {
-        let block_level = !matches!(
+        let inline = matches!(
             tag,
             TagEnd::Emphasis
                 | TagEnd::Strong
@@ -304,15 +304,12 @@ impl<'src> Scanner<'src> {
                 | TagEnd::Link
                 | TagEnd::Image
         );
-        if !block_level {
+        if inline {
             return;
         }
         self.close();
-        let was_skipped = self.skip > 0;
         self.stack.pop();
-        if was_skipped {
-            self.skip -= 1;
-        }
+        self.skip = self.skip.saturating_sub(1);
     }
 
     /// The open block, opening one if needed.
@@ -338,9 +335,8 @@ impl<'src> Scanner<'src> {
     }
 
     fn close(&mut self) {
-        if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
-            self.blocks.push(block);
-        }
+        self.blocks
+            .extend(self.current.take().and_then(ViewBuilder::finish));
         self.blocks.append(&mut self.alts);
     }
 }

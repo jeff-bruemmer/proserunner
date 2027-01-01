@@ -164,17 +164,10 @@ impl Limit {
 
 #[cfg(test)]
 mod tests {
-    use crate::lint;
-    use crate::rules::{EntryRef, compile_one};
-    use crate::scan::{Format, Options};
+    use crate::rules::{EntryRef, compile_one, found_by};
 
     fn found(limit: &str, source: &str) -> Vec<(String, Vec<String>)> {
-        let set = compile_one(&format!("schema = 1\nlimit = {limit}")).unwrap();
-        lint::document(&set, Format::Markdown, source, Options::default())
-            .issues
-            .into_iter()
-            .map(|i| (i.matched, i.args))
-            .collect()
+        found_by(&format!("schema = 1\nlimit = {limit}"), source)
     }
 
     #[test]

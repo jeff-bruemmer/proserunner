@@ -4,7 +4,7 @@
 
 use super::control;
 use super::view::ViewBuilder;
-use super::{Block, Options, Scanned, Scope};
+use super::{Options, Scanned, Scope};
 
 pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
     let mut blocks = Vec::new();
@@ -13,19 +13,13 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
     let mut in_code = false;
     let mut offset = 0;
 
-    fn finish(view: Option<ViewBuilder>, blocks: &mut Vec<Block>) {
-        if let Some(block) = view.and_then(ViewBuilder::finish) {
-            blocks.push(block);
-        }
-    }
-
     for line in source.split_inclusive('\n') {
         let at = offset;
         offset += line.len();
         let content = line.trim_end_matches(['\n', '\r']);
 
         if is_fence(content) {
-            finish(current.take(), &mut blocks);
+            blocks.extend(current.take().and_then(ViewBuilder::finish));
             in_code = !in_code;
             continue;
         }
@@ -33,11 +27,11 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
             continue;
         }
         if content.trim().is_empty() {
-            finish(current.take(), &mut blocks);
+            blocks.extend(current.take().and_then(ViewBuilder::finish));
             continue;
         }
         if !in_code && let Some(d) = control::parse(content, at + content.len(), |i| at + i) {
-            finish(current.take(), &mut blocks);
+            blocks.extend(current.take().and_then(ViewBuilder::finish));
             directives.push(d);
             continue;
         }
@@ -53,7 +47,7 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
         }
         view.push_source(content, at);
     }
-    finish(current.take(), &mut blocks);
+    blocks.extend(current.take().and_then(ViewBuilder::finish));
     Scanned::new(blocks, directives)
 }
 

@@ -245,7 +245,7 @@ impl Scanner<'_> {
             return;
         }
         if let Some(title) = block.title_content() {
-            self.prose(out, &self.offsets, title.inlines(), Scope::Paragraph, None);
+            self.prose(out, title.inlines(), Scope::Paragraph, None);
         }
         match block {
             adoc::Block::Section(section) => {
@@ -255,14 +255,14 @@ impl Scanner<'_> {
             }
             adoc::Block::Simple(simple) => match simple.style() {
                 SimpleBlockStyle::Paragraph => {
-                    self.prose(out, &self.offsets, simple.content().inlines(), scope, None);
+                    self.prose(out, simple.content().inlines(), scope, None);
                 }
                 _ => self.code(out, block, &simple.content().original()),
             },
             adoc::Block::List(_) => self.children(out, block, Scope::List),
             adoc::Block::ListItem(item) => {
                 if let ListItemMarker::DefinedTerm { term, .. } = item.list_item_marker() {
-                    self.prose(out, &self.offsets, term.inlines(), Scope::List, None);
+                    self.prose(out, term.inlines(), Scope::List, None);
                 }
                 self.children(out, block, Scope::List);
             }
@@ -272,25 +272,13 @@ impl Scanner<'_> {
             },
             adoc::Block::Admonition(admonition) => {
                 if let Some(content) = admonition.content() {
-                    self.prose(
-                        out,
-                        &self.offsets,
-                        content.inlines(),
-                        Scope::Paragraph,
-                        None,
-                    );
+                    self.prose(out, content.inlines(), Scope::Paragraph, None);
                 }
                 self.children(out, block, Scope::Paragraph);
             }
             adoc::Block::Quote(quote) => {
                 if let Some(content) = quote.content() {
-                    self.prose(
-                        out,
-                        &self.offsets,
-                        content.inlines(),
-                        Scope::Blockquote,
-                        None,
-                    );
+                    self.prose(out, content.inlines(), Scope::Blockquote, None);
                 }
                 self.children(out, block, Scope::Blockquote);
             }
@@ -300,7 +288,7 @@ impl Scanner<'_> {
                     match (cell.style(), cell.content()) {
                         (ColumnStyle::Literal | ColumnStyle::Monospace, _) => {}
                         (_, TableCellContent::Simple(content)) => {
-                            self.prose(out, &self.offsets, content.inlines(), Scope::Table, None);
+                            self.prose(out, content.inlines(), Scope::Table, None);
                         }
                         (_, TableCellContent::AsciiDoc(cell)) => {
                             for inner in cell.blocks() {
@@ -361,13 +349,12 @@ impl Scanner<'_> {
             Some(n) if n.span().byte_offset() < TITLE_PREFIX.len() => &nodes[1..],
             _ => nodes,
         };
-        self.prose(
-            out,
-            &Offsets::title(range.start),
-            nodes,
-            Scope::Heading,
-            Some(level),
-        );
+        let scanner = Scanner {
+            source: self.source,
+            options: self.options,
+            offsets: Offsets::title(range.start),
+        };
+        scanner.prose(out, nodes, Scope::Heading, Some(level));
     }
 
     /// Code: checked only on request.
@@ -387,19 +374,12 @@ impl Scanner<'_> {
     }
 
     /// A block of prose from `nodes`, then a paragraph per footnote in it.
-    fn prose(
-        &self,
-        out: &mut Out,
-        offsets: &Offsets,
-        nodes: &[InlineNode<'_>],
-        kind: Scope,
-        level: Option<u8>,
-    ) {
+    fn prose(&self, out: &mut Out, nodes: &[InlineNode<'_>], kind: Scope, level: Option<u8>) {
         let (Some(first), Some(last)) = (nodes.first(), nodes.last()) else {
             return;
         };
-        let start = offsets.range(&first.span()).map(|r| r.start);
-        let end = offsets.range(&last.span()).map(|r| r.end);
+        let start = self.offsets.range(&first.span()).map(|r| r.start);
+        let end = self.offsets.range(&last.span()).map(|r| r.end);
         let (Some(start), Some(end)) = (start, end) else {
             return;
         };
@@ -411,30 +391,25 @@ impl Scanner<'_> {
             footnotes: Vec::new(),
             alts: Vec::new(),
         };
-        self.inlines(offsets, &mut p, nodes);
+        self.inlines(&mut p, nodes);
         out.blocks.extend(p.view.finish());
         out.blocks.append(&mut p.alts);
         for note in p.footnotes {
-            self.prose(out, offsets, note, Scope::Paragraph, None);
+            self.prose(out, note, Scope::Paragraph, None);
         }
     }
 
-    fn inlines<'n, 'src>(
-        &self,
-        offsets: &Offsets,
-        p: &mut Prose<'n, 'src>,
-        nodes: &'n [InlineNode<'src>],
-    ) {
+    fn inlines<'n, 'src>(&self, p: &mut Prose<'n, 'src>, nodes: &'n [InlineNode<'src>]) {
         for node in nodes {
-            let range = offsets.range(&node.span()).filter(|_| p.exact);
+            let range = self.offsets.range(&node.span()).filter(|_| p.exact);
             if let Some(r) = &range {
                 self.gap(p, r.start);
             }
             let at = range.as_ref().map_or(p.cursor, |r| r.start);
             match node {
-                InlineNode::Text { value, location } => self.text(offsets, p, value, location),
+                InlineNode::Text { value, location } => self.text(p, value, location),
                 InlineNode::CharRef { value, location } => {
-                    self.char_ref(offsets, p, value, location, range.clone());
+                    self.char_ref(p, value, location, range.clone());
                 }
                 InlineNode::Styled(styled) => match styled.variant {
                     StyleVariant::Code if p.exact => p.view.placeholder(at),
@@ -459,10 +434,10 @@ impl Scanner<'_> {
                             .as_ref()
                             .map(|r| (r.start..r.start + 2, r.end - 2..r.end));
                         self.rewritten(p, open, ends.clone().map(|e| e.0));
-                        self.inlines(offsets, p, &styled.children);
+                        self.inlines(p, &styled.children);
                         self.rewritten(p, close, ends.map(|e| e.1));
                     }
-                    _ => self.inlines(offsets, p, &styled.children),
+                    _ => self.inlines(p, &styled.children),
                 },
                 InlineNode::Ref(link) => {
                     // A bare URL's text is the URL.
@@ -474,7 +449,7 @@ impl Scanner<'_> {
                         p.view.placeholder(at);
                     } else {
                         p.view.open_link();
-                        self.inlines(offsets, p, &link.children);
+                        self.inlines(p, &link.children);
                         p.view.close_link();
                     }
                 }
@@ -486,7 +461,7 @@ impl Scanner<'_> {
                 }
                 InlineNode::IndexTerm(term) => {
                     if term.visible {
-                        self.inlines(offsets, p, &term.children);
+                        self.inlines(p, &term.children);
                     }
                 }
                 InlineNode::LineBreak { .. } => p.view.space(at),
@@ -494,7 +469,7 @@ impl Scanner<'_> {
                 InlineNode::Image(image) => {
                     p.view.placeholder(at);
                     if !image.is_icon {
-                        let place = offsets.range(&image.location);
+                        let place = self.offsets.range(&image.location);
                         p.alts.extend(place.and_then(|r| self.alt(&image.attrs, r)));
                     }
                 }
@@ -527,7 +502,6 @@ impl Scanner<'_> {
 
     fn char_ref(
         &self,
-        offsets: &Offsets,
         p: &mut Prose<'_, '_>,
         value: &CharRef<'_>,
         location: &Span<'_>,
@@ -554,9 +528,9 @@ impl Scanner<'_> {
                     p.view
                         .push_rewritten(&decoded, at..found.map_or(at, |k| k + entity.len()));
                 }
-                (None, _) => self.text(offsets, p, &typed, location),
+                (None, _) => self.text(p, &typed, location),
             },
-            _ => self.text(offsets, p, &typed, location),
+            _ => self.text(p, &typed, location),
         }
     }
 
@@ -574,8 +548,8 @@ impl Scanner<'_> {
         p.cursor = next;
     }
 
-    fn text(&self, offsets: &Offsets, p: &mut Prose<'_, '_>, value: &str, span: &Span<'_>) {
-        let at = offsets.get(span.byte_offset()).filter(|_| p.exact);
+    fn text(&self, p: &mut Prose<'_, '_>, value: &str, span: &Span<'_>) {
+        let at = self.offsets.get(span.byte_offset()).filter(|_| p.exact);
         if is_attribute(value, span.data()) {
             p.view.placeholder(at.unwrap_or(p.cursor));
             return;

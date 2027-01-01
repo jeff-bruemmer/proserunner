@@ -38,6 +38,23 @@ impl Edn {
         }
     }
 
+    /// The string at `key` of a map.
+    pub fn text(&self, key: &str) -> Option<String> {
+        self.get(key).and_then(Edn::as_str).map(str::to_owned)
+    }
+
+    /// The strings among the items at `key` of a map.
+    pub fn strings(&self, key: &str) -> Option<Vec<String>> {
+        let items = self.get(key).and_then(Edn::items)?;
+        Some(
+            items
+                .iter()
+                .filter_map(Edn::as_str)
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
     /// The items of a vector, list or set.
     pub fn items(&self) -> Option<&[Edn]> {
         match self {

@@ -32,6 +32,13 @@ impl<T> Sourced<T> {
         }
     }
 
+    /// Takes `value`, from the file `origin`, when that file gives one.
+    pub(super) fn replace(&mut self, value: Option<T>, origin: &str) {
+        if let Some(value) = value {
+            *self = Sourced::new(value, origin);
+        }
+    }
+
     pub(super) fn built_in(value: T) -> Self {
         Sourced::new(value, BUILT_IN)
     }

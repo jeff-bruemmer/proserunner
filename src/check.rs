@@ -242,9 +242,6 @@ fn exhausted_warnings(
     document: &Document,
     exhausted: &[Exhausted],
 ) -> Vec<Warning> {
-    if exhausted.is_empty() {
-        return Vec::new();
-    }
     // Each pattern's first block, and how many more.
     let mut patterns: Vec<(&Exhausted, usize)> = Vec::new();
     for e in exhausted {
@@ -261,23 +258,19 @@ fn exhausted_warnings(
             None => patterns.push((e, 0)),
         }
     }
-    let mut warnings = Vec::with_capacity(patterns.len());
-    for (e, more) in patterns {
-        let Some(rule) = rules.get(e.rule) else {
-            continue;
-        };
-        let Some(pattern) = rule.pattern(e.entry, e.tag) else {
-            continue;
-        };
-        warnings.push(Warning {
-            display: document.source.display.clone(),
-            rule: rule.id.clone(),
-            pattern: pattern.into_owned(),
-            position: document.index().position(&document.source.text, e.at),
-            others: more,
-        });
-    }
-    warnings
+    patterns
+        .into_iter()
+        .filter_map(|(e, others)| {
+            let rule = rules.get(e.rule)?;
+            Some(Warning {
+                display: document.source.display.clone(),
+                rule: rule.id.clone(),
+                pattern: rule.pattern(e.entry, e.tag)?.into_owned(),
+                position: document.index().position(&document.source.text, e.at),
+                others,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -235,19 +235,13 @@ fn recase(word: &str, upper: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::lint;
-    use crate::rules::{EntryRef, compile_one};
-    use crate::scan::{Format, Options};
+    use crate::rules::{EntryRef, compile_one, found_by};
 
     fn found(table: &str, source: &str) -> Vec<(String, String)> {
-        let set = compile_one(&format!(
-            "schema = 1\nscope = [\"heading\"]\ncapitalization = {table}"
-        ))
-        .unwrap();
-        lint::document(&set, Format::Markdown, source, Options::default())
-            .issues
+        let rule = format!("schema = 1\nscope = [\"heading\"]\ncapitalization = {table}");
+        found_by(&rule, source)
             .into_iter()
-            .map(|i| (i.matched, i.args[1].clone()))
+            .map(|(matched, args)| (matched, args[1].clone()))
             .collect()
     }
 

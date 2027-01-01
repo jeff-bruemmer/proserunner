@@ -80,24 +80,13 @@ impl Config {
 
         out.push_str("\n[check]\n");
         list(&mut out, "exclude", exclude.written());
-        line(
-            &mut out,
-            "quoted-text",
-            &quoted_text.value.to_string(),
-            &quoted_text.origin,
-        );
-        line(
-            &mut out,
-            "code-blocks",
-            &code_blocks.value.to_string(),
-            &code_blocks.origin,
-        );
-        line(
-            &mut out,
-            "comments",
-            &comments.value.to_string(),
-            &comments.origin,
-        );
+        for (key, on) in [
+            ("quoted-text", quoted_text),
+            ("code-blocks", code_blocks),
+            ("comments", comments),
+        ] {
+            line(&mut out, key, &on.value.to_string(), &on.origin);
+        }
         line(
             &mut out,
             "front-matter",

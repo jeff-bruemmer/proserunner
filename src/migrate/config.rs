@@ -54,24 +54,15 @@ impl Plan {
 }
 
 /// What goes into one migrated `config.toml`.
+#[derive(Default)]
 struct Settings {
-    inherit: bool,
+    /// Whether the project left out the global ignores.
+    isolated: bool,
     /// TOML values for `rules`.
     sources: Vec<String>,
     prefixes: Vec<String>,
     /// Rule ids that 0.8 left out of `:files`.
     off: Vec<String>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings {
-            inherit: true,
-            sources: Vec::new(),
-            prefixes: Vec::new(),
-            off: Vec::new(),
-        }
-    }
 }
 
 /// What to tell people when the user config directory, or the project at
@@ -212,10 +203,10 @@ fn plan_user(ctx: &Ctx, dir: &Path, plan: &mut Plan) -> Result<()> {
             .ok_or_else(|| invalid(ctx, &edn_config, ":checks must be a vector"))?;
         let mut settings = Settings::default();
         for entry in entries {
-            let directory = text(entry, "directory").ok_or_else(|| {
+            let directory = entry.text("directory").ok_or_else(|| {
                 invalid(ctx, &edn_config, "every :checks entry needs a :directory")
             })?;
-            let files = list(entry, "files");
+            let files = entry.strings("files");
             if directory == DEFAULT_SOURCE {
                 add_default(&mut settings, files.as_deref(), plan);
             } else {
@@ -295,10 +286,10 @@ fn plan_project(ctx: &Ctx, root: &Path, plan: &mut Plan) -> Result<()> {
                 )),
             },
             Edn::Map(_) => {
-                let directory = text(entry, "directory").ok_or_else(|| {
+                let directory = entry.text("directory").ok_or_else(|| {
                     invalid(ctx, &edn_config, "every :checks map needs a :directory")
                 })?;
-                let files = list(entry, "files");
+                let files = entry.strings("files");
                 let (written, path) = if directory == "checks" {
                     (project_checks.as_str(), dir.join("checks"))
                 } else {
@@ -320,8 +311,8 @@ fn plan_project(ctx: &Ctx, root: &Path, plan: &mut Plan) -> Result<()> {
         Some(Edn::Keyword(v)) => Some(v.as_str()),
         _ => None,
     };
-    settings.inherit =
-        keyword("ignore-mode") != Some("replace") && keyword("config-mode") != Some("project-only");
+    settings.isolated =
+        keyword("ignore-mode") == Some("replace") || keyword("config-mode") == Some("project-only");
 
     let (accept, issues) =
         ignores_of(&data, &plan.names).map_err(|m| invalid(ctx, &edn_config, &m))?;
@@ -382,10 +373,7 @@ fn add_dir(
         ));
         return Ok(());
     }
-    let name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = fsutil::lossy(dir.file_name());
     let mut prefix = name.clone();
     if prefix.is_empty() || prefix == DEFAULT_SOURCE || settings.prefixes.contains(&prefix) {
         // `custom/style` and `style` would both be `style`.
@@ -413,10 +401,7 @@ fn add_dir(
     settings.prefixes.push(prefix.clone());
 
     for path in fsutil::files_with_extension(dir, "edn")? {
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let stem = fsutil::lossy(path.file_stem());
         let text = fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
         let id = format!("{prefix}/{stem}");
         if let Some(n) = edn::parse(&text)
@@ -468,15 +453,16 @@ fn ignores_of(
         .collect::<Result<_, _>>()?;
     let mut issues = Vec::new();
     for e in contextual {
-        let (Some(file), Some(matched)) = (text(e, "file"), text(e, "specimen")) else {
+        let (Some(file), Some(matched)) = (e.text("file"), e.text("specimen")) else {
             return Err("every :ignore-issues entry needs :file and :specimen".into());
         };
         let line = match e.get("line-num").or_else(|| e.get("line")) {
             Some(Edn::Int(n)) if *n > 0 => Some(*n as usize),
             _ => None,
         };
-        let rule = text(e, "check")
-            .or_else(|| text(e, "name"))
+        let rule = e
+            .text("check")
+            .or_else(|| e.text("name"))
             .and_then(|n| names.get(&name_key(&n)).cloned());
         issues.push(Entry {
             file,
@@ -490,7 +476,7 @@ fn ignores_of(
 
 fn render_config(from: &str, s: &Settings) -> String {
     let mut out = format!("# Migrated from proserunner 0.8's {from}.\nschema = 1\n");
-    if !s.inherit {
+    if s.isolated {
         out.push_str("# The 0.8 project didn't use the global ignores.\ninherit = false\n");
     }
     // An empty list would replace the rules of the layers below with none.
@@ -572,20 +558,6 @@ fn invalid(ctx: &Ctx, path: &Path, message: &str) -> Error {
     ))
 }
 
-fn text(edn: &Edn, key: &str) -> Option<String> {
-    edn.get(key).and_then(Edn::as_str).map(str::to_owned)
-}
-
-fn list(edn: &Edn, key: &str) -> Option<Vec<String>> {
-    edn.get(key).and_then(Edn::items).map(|items| {
-        items
-            .iter()
-            .filter_map(Edn::as_str)
-            .map(str::to_owned)
-            .collect()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::slice;
@@ -655,7 +627,7 @@ mod tests {
     #[test]
     fn rendered_files_parse() {
         let settings = Settings {
-            inherit: false,
+            isolated: true,
             sources: vec![
                 settings::quote("default"),
                 "{ path = \"x\", prefix = \"y\" }".into(),

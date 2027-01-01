@@ -40,10 +40,7 @@ pub fn load_dir(dir: &Path, label: &str) -> Result<Vec<RuleSource<'static>>> {
         .into_iter()
         .map(|path| {
             let text = fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
-            let stem = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            let stem = fsutil::lossy(path.file_stem());
             Ok(RuleSource {
                 id: format!("{label}/{stem}"),
                 origin: path.display().to_string(),

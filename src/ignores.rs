@@ -447,18 +447,11 @@ impl Ignores {
     ) {
         for entry in entries {
             let path = resolve(ctx, scope, &entry.file);
-            self.insert_at(path, entry, origin);
+            self.issues
+                .entry(path)
+                .or_default()
+                .push(Ignored::new(&entry, origin.to_owned()));
         }
-    }
-
-    /// Adds `entry`, filed under `path`, the absolute path it applies to,
-    /// from the list shown as `origin`.
-    #[doc(hidden)]
-    pub fn insert_at(&mut self, path: PathBuf, entry: Entry, origin: &str) {
-        self.issues
-            .entry(path)
-            .or_default()
-            .push(Ignored::new(&entry, origin.to_owned()));
     }
 
     /// Whether any ignore for `path` hides a match of `rule` with key `key`

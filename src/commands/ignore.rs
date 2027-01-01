@@ -11,29 +11,23 @@ use proserunner::workspace::{self, Writer};
 use proserunner::{Error, Result};
 
 use super::{EXIT_ISSUES, EXIT_OK, console, setup};
-use crate::cli::IgnoreCommand;
+use crate::cli::{IgnoreCommand, ScopeArgs};
 
 pub(crate) fn ignore_command(
     ctx: &Ctx,
     command: IgnoreCommand,
     config_file: Option<&Path>,
 ) -> Result<u8> {
-    let project = ctx.project();
+    let target = |scope: ScopeArgs, writer| {
+        setup::settings(ctx, ctx.project(), config_file)?.target(scope.choice(), writer)
+    };
     match command {
-        IgnoreCommand::Add { words, scope: args } => {
-            let settings = setup::settings(ctx, project, config_file)?;
-            let scope = settings.target(args.choice(), Writer::Add)?;
-            add(ctx, &scope, &words)
-        }
+        IgnoreCommand::Add { words, scope } => add(ctx, &target(scope, Writer::Add)?, &words),
         IgnoreCommand::Remove { words, scope } => {
-            let settings = setup::settings(ctx, project, config_file)?;
-            remove(
-                ctx,
-                &settings.target(scope.choice(), Writer::Remove)?,
-                &words,
-            )
+            remove(ctx, &target(scope, Writer::Remove)?, &words)
         }
         IgnoreCommand::List { scope } => {
+            let project = ctx.project();
             let scopes = if scope.given() {
                 setup::hint_at_08_settings(ctx, project.as_deref());
                 vec![workspace::chosen_scope(project.as_deref(), scope.choice())?]
@@ -42,18 +36,9 @@ pub(crate) fn ignore_command(
             };
             list(ctx, &scopes)
         }
-        IgnoreCommand::Clear { force, scope } => {
-            let settings = setup::settings(ctx, project, config_file)?;
-            clear(ctx, &settings.target(scope.choice(), Writer::Clear)?, force)
-        }
-        IgnoreCommand::Audit { scope } => {
-            let settings = setup::settings(ctx, project, config_file)?;
-            audit(ctx, &settings.target(scope.choice(), Writer::Audit)?)
-        }
-        IgnoreCommand::Clean { scope } => {
-            let settings = setup::settings(ctx, project, config_file)?;
-            clean(ctx, &settings.target(scope.choice(), Writer::Clean)?)
-        }
+        IgnoreCommand::Clear { force, scope } => clear(ctx, &target(scope, Writer::Clear)?, force),
+        IgnoreCommand::Audit { scope } => audit(ctx, &target(scope, Writer::Audit)?),
+        IgnoreCommand::Clean { scope } => clean(ctx, &target(scope, Writer::Clean)?),
     }
 }
 
@@ -137,7 +122,7 @@ fn clear(ctx: &Ctx, scope: &ListScope, force: bool) -> Result<u8> {
     if n == 0 {
         console::status(
             ctx,
-            &format!("{} is already empty.", capitalized(&list_name(scope))),
+            &format!("The {} ignore list is already empty.", scope.name()),
         );
         return Ok(EXIT_OK);
     }
@@ -255,14 +240,6 @@ fn entry_line(e: &Entry) -> String {
     match &e.rule {
         Some(rule) => format!("{}: \"{}\" ({rule})", e.place(), e.matched),
         None => format!("{}: \"{}\"", e.place(), e.matched),
-    }
-}
-
-fn capitalized(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
     }
 }
 

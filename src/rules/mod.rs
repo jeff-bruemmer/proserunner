@@ -17,10 +17,10 @@ pub use rule_file::{
     AcronymsTable, CapitalizationTable, Case, Entry, Examples, Except, Fix, Formula, Level,
     LimitTable, MetricPer, MetricTable, Per, RuleFile, SCHEMA, Style, Term, Unit,
 };
-#[cfg(test)]
-pub(crate) use rule_set::compile_one;
 pub(crate) use rule_set::index32;
 pub(crate) use rule_set::{Backtracking, Target, id_name, id_source};
 pub use rule_set::{Compiled, FindError, RuleIndex, RuleSet};
+#[cfg(test)]
+pub(crate) use rule_set::{compile_one, found_by};
 pub use rule_source::{RuleSource, load_dir};
 pub use template::Template;

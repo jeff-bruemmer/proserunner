@@ -160,7 +160,6 @@ fn block_hits<'block>(
 ) {
     let text = block.text.as_str();
     let m = &rules.matcher;
-    let at = block.source_offset(0);
 
     let mut push = |t: &Target, start: usize, end: usize, args: Vec<String>| {
         if !bounded(text, start, end, t) {
@@ -215,7 +214,6 @@ fn block_hits<'block>(
             push(t, found.start(), found.end(), Vec::new());
         }
     }
-    let mut exhausted = Vec::new();
     for Backtracking { member, filter } in &m.fancy {
         let (t, regex) = (&member.target, &member.regex);
         if !covers(t) || filter.as_ref().is_some_and(|f| !f.is_match(text)) {
@@ -231,18 +229,17 @@ fn block_hits<'block>(
                     push(t, whole.start(), whole.end(), args);
                 }
                 Err(_) => {
-                    exhausted.push(Exhausted {
+                    out.exhausted.push(Exhausted {
                         rule: t.rule,
                         entry: t.entry,
                         tag: t.tag,
-                        at,
+                        at: block.source_offset(0),
                     });
                     break;
                 }
             }
         }
     }
-    out.exhausted.append(&mut exhausted);
 
     let mut found = Vec::new();
     for &index in &m.checked {
@@ -329,16 +326,13 @@ fn resolve(rules: &RuleSet, block: &Block, source: &str, mut hits: Vec<Hit>, out
     hits.retain(|h| h.end > h.start);
     hits.sort_by_key(|h| (h.rule, group(h.entry), h.start, Reverse(h.end), h.entry));
 
-    let mut last: Option<(RuleIndex, Option<u32>, usize)> = None;
+    let mut last: Option<((RuleIndex, Option<u32>), usize)> = None;
     for h in hits {
         let at = (h.rule, group(h.entry));
-        if let Some((rule, group, end)) = last
-            && (rule, group) == at
-            && h.start < end
-        {
+        if last.is_some_and(|(key, end)| key == at && h.start < end) {
             continue;
         }
-        last = Some((at.0, at.1, h.end));
+        last = Some((at, h.end));
 
         let Some(rule) = rules.get(h.rule) else {
             continue;
@@ -405,17 +399,11 @@ fn bounded(text: &str, start: usize, end: usize, t: &Target) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
     use super::*;
     use crate::rules::RuleSource;
 
     fn rules(files: &[(&str, &str)]) -> RuleSet {
-        let sources = files.iter().map(|(id, text)| RuleSource {
-            id: (*id).into(),
-            origin: (*id).into(),
-            text: Cow::Owned((*text).into()),
-        });
+        let sources = files.iter().map(|(id, text)| RuleSource::new(*id, *text));
         let compiled = RuleSet::compile(sources);
         assert!(compiled.errors.is_empty(), "{:?}", compiled.errors);
         compiled.rules
@@ -519,11 +507,10 @@ mod tests {
 
     #[test]
     fn patterns_match_without_a_set() {
-        let source = RuleSource {
-            id: "t/p".into(),
-            origin: "t/p".into(),
-            text: Cow::Borrowed("schema = 1\nmessage = \"m\"\npatterns = ['\\d+%', 'x+']"),
-        };
+        let source = RuleSource::new(
+            "t/p",
+            "schema = 1\nmessage = \"m\"\npatterns = ['\\d+%', 'x+']",
+        );
         let compiled = RuleSet::compile_with([source], 1);
         assert!(compiled.errors.is_empty(), "{:?}", compiled.errors);
         let set = compiled.rules;

@@ -144,16 +144,12 @@ impl Acronyms {
 
 #[cfg(test)]
 mod tests {
-    use crate::lint;
-    use crate::rules::{EntryRef, compile_one};
-    use crate::scan::{Format, Options};
+    use crate::rules::{EntryRef, compile_one, found_by};
 
     fn found(rule: &str, source: &str) -> Vec<(String, String)> {
-        let set = compile_one(rule).unwrap();
-        lint::document(&set, Format::Markdown, source, Options::default())
-            .issues
+        found_by(rule, source)
             .into_iter()
-            .map(|i| (i.matched, i.args[0].clone()))
+            .map(|(matched, args)| (matched, args[0].clone()))
             .collect()
     }
 

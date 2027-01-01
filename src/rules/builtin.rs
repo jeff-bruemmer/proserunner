@@ -1,7 +1,5 @@
 //! The built-in rules, embedded from `defaults/` by `build.rs`.
 
-use std::borrow::Cow;
-
 use super::RuleSource;
 
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
@@ -21,14 +19,9 @@ pub struct BuiltinFile {
 
 /// The built-in rules, in name order.
 pub fn builtin() -> impl Iterator<Item = RuleSource<'static>> {
-    BUILTIN.iter().map(|file| {
-        let id = format!("{DEFAULT_SOURCE}/{}", file.stem);
-        RuleSource {
-            origin: id.clone(),
-            id,
-            text: Cow::Borrowed(file.text),
-        }
-    })
+    BUILTIN
+        .iter()
+        .map(|file| RuleSource::new(format!("{DEFAULT_SOURCE}/{}", file.stem), file.text))
 }
 
 /// The raw text of every built-in rule, for `rules export`.

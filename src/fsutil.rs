@@ -1,6 +1,7 @@
 //! Listing settings directories, and writing settings files safely: whole
 //! or not at all, and one writer at a time. Also paths as URIs.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -18,6 +19,12 @@ pub fn files_with_extension(dir: &Path, ext: &str) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+/// A path's name or stem as text, or "" when it has none.
+pub(crate) fn lossy(part: Option<&OsStr>) -> String {
+    part.map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Writes `contents` to `path` through a temporary file in the same
 /// directory, so a crash or a full disk never leaves half a file. The file
 /// keeps its permissions, and a symlink stays one: the file it points to
@@ -29,10 +36,7 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     let permissions = fs::metadata(&target).ok().map(|m| m.permissions());
     let dir = target.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = lossy(target.file_name());
     let tmp = dir.join(format!(".{name}.{}.tmp", process::id()));
 
     let written = File::create(&tmp)

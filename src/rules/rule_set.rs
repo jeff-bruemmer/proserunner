@@ -20,6 +20,7 @@ use super::rule::{CompiledCheck, CompiledEntry, EntryKind, EntryRef, Exception, 
 use super::rule_file::{self, Case, Entry, Except, Level, RuleFile, SCHEMA, Term};
 use super::rule_source::RuleSource;
 use super::template::{COMMON, Template};
+use crate::english;
 use crate::error::Error;
 use crate::prose;
 use crate::scan::Scope;
@@ -432,12 +433,7 @@ fn suggestion_template(s: &str, vars: &[&str]) -> Result<Template, String> {
 
 /// A display name from a file stem: `needless-variants` → `Needless variants`.
 fn name_from_stem(stem: &str) -> String {
-    let spaced = stem.replace(['-', '_'], " ");
-    let mut chars = spaced.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => spaced,
-    }
+    english::capitalized(&stem.replace(['-', '_'], " "))
 }
 
 /// One rule, and what it adds to the shared matcher, or every problem
@@ -928,11 +924,7 @@ fn pattern_piece(pattern: &str, case: Case) -> Result<Piece, String> {
 /// A rule file's text as the rule `test/rule`.
 #[cfg(test)]
 fn source(text: &str) -> RuleSource<'_> {
-    RuleSource {
-        id: "test/rule".into(),
-        origin: "test/rule".into(),
-        text: Cow::Borrowed(text),
-    }
+    RuleSource::new("test/rule", text)
 }
 
 /// Compiles one rule file's text, or says why it didn't load.
@@ -943,6 +935,21 @@ pub(crate) fn compile_one(text: &str) -> Result<RuleSet, String> {
         Some(e) => Err(e.to_string()),
         None => Ok(compiled.rules),
     }
+}
+
+/// Each match of the rule file `rule` in the Markdown `source`, with its
+/// arguments.
+#[cfg(test)]
+pub(crate) fn found_by(rule: &str, source: &str) -> Vec<(String, Vec<String>)> {
+    use crate::lint;
+    use crate::scan::{Format, Options};
+
+    let set = compile_one(rule).unwrap();
+    lint::document(&set, Format::Markdown, source, Options::default())
+        .issues
+        .into_iter()
+        .map(|i| (i.matched, i.args))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1104,12 +1111,11 @@ mod tests {
     fn patterns_too_large_to_filter_together_still_load() {
         let sources = [("test/few", "['a\\d']"), ("test/many", "['b\\d', 'c\\d']")]
             .into_iter()
-            .map(|(id, patterns)| RuleSource {
-                id: id.into(),
-                origin: id.into(),
-                text: Cow::Owned(format!(
-                    "schema = 1\nmessage = \"m\"\npatterns = {patterns}"
-                )),
+            .map(|(id, patterns)| {
+                RuleSource::new(
+                    id,
+                    format!("schema = 1\nmessage = \"m\"\npatterns = {patterns}"),
+                )
             });
         let Compiled {
             rules: set,
@@ -1235,11 +1241,7 @@ mod tests {
     fn rules_are_found_by_id_or_name() {
         let sources = ["default/hedging", "default/jargon", "project/jargon"]
             .into_iter()
-            .map(|id| RuleSource {
-                id: id.into(),
-                origin: id.into(),
-                text: Cow::Borrowed("schema = 1\nmessage = \"m\"\nwords = [\"a\"]"),
-            });
+            .map(|id| RuleSource::new(id, "schema = 1\nmessage = \"m\"\nwords = [\"a\"]"));
         let set = RuleSet::compile(sources).rules;
         let index = |query| set.find(query).map(|r| r.index.as_usize());
         assert_eq!(index("default/jargon"), Ok(1));

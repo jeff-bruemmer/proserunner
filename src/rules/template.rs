@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::mem;
 
+use crate::english;
 use crate::error::Mistake;
 use crate::typo;
 
@@ -187,11 +188,7 @@ fn unknown(name: &str, names: &[&str], what: &str) -> String {
         return format!("unknown placeholder `{{{name}}}` in {what} (did you mean `{{{near}}}`?)");
     }
     let braced: Vec<String> = names.iter().map(|n| format!("{{{n}}}")).collect();
-    let list = match braced.split_last() {
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-        None => String::new(),
-    };
+    let list = english::or_list(&braced);
     format!(
         "unknown placeholder `{{{name}}}` in {what} (use {list}; write {{{{ for a literal brace)"
     )

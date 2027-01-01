@@ -575,9 +575,8 @@ impl Scanner<'_> {
     }
 
     fn finish(&mut self) {
-        if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
-            self.blocks.push(block);
-        }
+        self.blocks
+            .extend(self.current.take().and_then(ViewBuilder::finish));
         // An image's alt text is text of the link that the image is in.
         self.blocks.append(&mut self.alts);
         block::drop_split_links(&mut self.blocks, mem::take(&mut self.ended_links));

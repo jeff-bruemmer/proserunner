@@ -55,6 +55,15 @@ pub fn or_list(items: &[String]) -> String {
     joined(items, "or")
 }
 
+/// `s` with its first letter upper case, and the rest as it was.
+pub(crate) fn capitalized(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 fn joined(items: &[String], word: &str) -> String {
     match items {
         [] => String::new(),

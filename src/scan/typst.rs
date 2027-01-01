@@ -46,10 +46,9 @@ pub(super) fn scan(source: &str, options: Options<'_>) -> Scanned {
 enum Call {
     /// Its content is inline prose: `#emph[…]`.
     Inline,
-    /// A block of this scope, and level if it's a heading.
+    /// Each content argument is a block of this scope, such as a table's
+    /// cells, and level if it's a heading.
     Block(Scope, Option<u8>),
-    /// Each content argument is a block of this scope: a table's cells.
-    Cells(Scope),
     /// Space: `#h(1em)`, `#linebreak()`.
     Space,
     /// A placeholder, and a paragraph of its own for its content.
@@ -72,10 +71,11 @@ fn call(path: &str) -> Call {
         "heading" => Call::Block(Scope::Heading, Some(1)),
         "title" => Call::Block(Scope::Heading, Some(0)),
         "par" | "block" | "align" | "pad" | "columns" | "place" | "rect" | "square" | "circle"
-        | "ellipse" | "stack" | "move" | "rotate" | "scale" => Call::Block(Scope::Paragraph, None),
-        "list" | "enum" | "terms" => Call::Cells(Scope::List),
-        "table" => Call::Cells(Scope::Table),
-        "grid" => Call::Cells(Scope::Paragraph),
+        | "ellipse" | "stack" | "move" | "rotate" | "scale" | "grid" => {
+            Call::Block(Scope::Paragraph, None)
+        }
+        "list" | "enum" | "terms" => Call::Block(Scope::List, None),
+        "table" => Call::Block(Scope::Table, None),
         "h" | "v" | "linebreak" | "parbreak" | "pagebreak" | "colbreak" => Call::Space,
         "footnote" => Call::Footnote,
         "quote" => Call::Quote,
@@ -234,12 +234,6 @@ impl<'a> Scanner<'_, 'a> {
                 }
                 self.resume(kind, level);
             }
-            Call::Cells(cells) => {
-                for c in &content {
-                    self.flow(c, cells, None);
-                }
-                self.resume(kind, level);
-            }
             Call::Space => self.space(node.offset()),
             Call::Footnote => {
                 self.view(kind, level).placeholder(node.offset());
@@ -348,9 +342,8 @@ impl<'a> Scanner<'_, 'a> {
 
     /// Ends the open block, and reads the footnotes in it.
     fn close(&mut self) {
-        if let Some(block) = self.current.take().and_then(ViewBuilder::finish) {
-            self.blocks.push(block);
-        }
+        self.blocks
+            .extend(self.current.take().and_then(ViewBuilder::finish));
         block::drop_split_links(&mut self.blocks, mem::take(&mut self.ended_links));
         self.blocks.append(&mut self.alts);
         // A footnote isn't text of a link around it.

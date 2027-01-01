@@ -14,6 +14,7 @@ use regex_syntax::hir::literal::{ExtractKind, Extractor};
 use regex_syntax::hir::{Hir, HirKind, Look};
 
 use super::edn::{self, Edn};
+use crate::english;
 use crate::error::{Error, Result};
 use crate::fsutil;
 use crate::prose;
@@ -102,12 +103,8 @@ fn literal(text: &str) -> String {
 /// What 0.8 did to messages before showing them: a capital first letter
 /// and a final period.
 fn sentence(message: &str) -> String {
-    let mut chars = message.trim().chars();
-    let mut s: String = match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => return String::new(),
-    };
-    if !s.ends_with(['.', '!', '?']) {
+    let mut s = english::capitalized(message.trim());
+    if !s.is_empty() && !s.ends_with(['.', '!', '?']) {
         s.push('.');
     }
     s
@@ -131,33 +128,16 @@ struct WrittenEntry {
     message: Option<String>,
 }
 
-fn strings(edn: &Edn, key: &str) -> Vec<String> {
-    edn.get(key)
-        .and_then(Edn::items)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Edn::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn text(edn: &Edn, key: &str) -> Option<String> {
-    edn.get(key).and_then(Edn::as_str).map(str::to_owned)
-}
-
 impl TryFrom<&Edn> for Rule {
     type Error = String;
 
     fn try_from(check: &Edn) -> Result<Rule, String> {
-        let kind = text(check, "kind").ok_or("the check has no :kind")?;
-        let name = text(check, "name").ok_or("the check has no :name")?;
+        let kind = check.text("kind").ok_or("the check has no :kind")?;
+        let name = check.text("name").ok_or("the check has no :name")?;
         let mut rule = Rule {
             name: display_name(&name),
-            message: text(check, "message").map(|m| sentence(&m)),
-            explain: text(check, "explanation"),
+            message: check.text("message").map(|m| sentence(&m)),
+            explain: check.text("explanation"),
             sensitive: matches!(kind.as_str(), "case" | "case-recommender" | "regex"),
             words: Vec::new(),
             patterns: Vec::new(),
@@ -166,8 +146,8 @@ impl TryFrom<&Edn> for Rule {
 
         match kind.as_str() {
             "existence" | "case" => {
-                for specimen in strings(check, "specimens") {
-                    rule.add(&specimen, Vec::new(), None);
+                for specimen in check.strings("specimens").unwrap_or_default() {
+                    rule.add(&specimen, Vec::new());
                 }
             }
             "recommender" | "case-recommender" => {
@@ -178,7 +158,7 @@ impl TryFrom<&Edn> for Rule {
                     .and_then(Edn::items)
                     .unwrap_or(&[]);
                 for r in recommendations {
-                    let (Some(avoid), Some(prefer)) = (text(r, "avoid"), text(r, "prefer")) else {
+                    let (Some(avoid), Some(prefer)) = (r.text("avoid"), r.text("prefer")) else {
                         return Err("a recommendation needs :avoid and :prefer".into());
                     };
                     let suggest: Vec<String> = prefer
@@ -186,14 +166,14 @@ impl TryFrom<&Edn> for Rule {
                         .map(|s| s.trim().to_owned())
                         .filter(|s| !s.is_empty())
                         .collect();
-                    rule.add(&avoid, suggest, None);
+                    rule.add(&avoid, suggest);
                 }
             }
             "regex" => {
                 let expressions = check.get("expressions").and_then(Edn::items).unwrap_or(&[]);
                 for e in expressions {
-                    let re = text(e, "re").ok_or("an expression needs :re")?;
-                    let message = text(e, "message").map(|m| sentence(&m));
+                    let re = e.text("re").ok_or("an expression needs :re")?;
+                    let message = e.text("message").map(|m| sentence(&m));
                     rule.patterns.push(WrittenEntry {
                         pattern: re,
                         suggest: Vec::new(),
@@ -210,7 +190,7 @@ impl TryFrom<&Edn> for Rule {
 
 impl Rule {
     /// Adds a specimen, merging suggestions for a word already present.
-    fn add(&mut self, specimen: &str, suggest: Vec<String>, message: Option<String>) {
+    fn add(&mut self, specimen: &str, suggest: Vec<String>) {
         match convert_specimen(specimen) {
             Specimen::Words(words) => {
                 for word in words {
@@ -225,7 +205,7 @@ impl Rule {
                         self.words.push(WrittenEntry {
                             pattern: word,
                             suggest: suggest.clone(),
-                            message: message.clone(),
+                            message: None,
                         });
                     }
                 }
@@ -235,7 +215,7 @@ impl Rule {
                     self.patterns.push(WrittenEntry {
                         pattern: p,
                         suggest,
-                        message,
+                        message: None,
                     });
                 }
             }
@@ -341,10 +321,7 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<Vec<String>> {
     fs::create_dir_all(dst).map_err(|e| Error::io(dst, e))?;
     let mut written = Vec::new();
     for (path, toml) in converted {
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let stem = fsutil::lossy(path.file_stem());
         let out = dst.join(format!("{stem}.toml"));
         if out.exists() {
             return Err(Error::Migrate(format!(
@@ -360,18 +337,11 @@ pub fn convert_dir(src: &Path, dst: &Path) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
     use super::*;
     use crate::rules::{RuleSet, RuleSource};
 
     fn compiles(toml: &str) {
-        let errors = RuleSet::compile([RuleSource {
-            id: "t/x".into(),
-            origin: "t/x".into(),
-            text: Cow::Borrowed(toml),
-        }])
-        .errors;
+        let errors = RuleSet::compile([RuleSource::new("t/x", toml)]).errors;
         assert!(errors.is_empty(), "{errors:?}\n{toml}");
     }
 

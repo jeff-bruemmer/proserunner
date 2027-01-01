@@ -87,7 +87,7 @@ impl Writer {
     /// Why `scope` can't be written, naming this writer.
     fn refusal(self, settings: &Settings, scope: &ListScope) -> String {
         let list = list_name(scope);
-        if matches!(self, Writer::Issues | Writer::All) {
+        if !self.names_scope() {
             return format!(
                 "{}: config sets `inherit = false`, which leaves {list} out of this run, so ignores there would never apply",
                 self.label()

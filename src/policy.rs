@@ -512,8 +512,6 @@ fn origin(settings: &RuleSettings) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
     use super::*;
     use crate::config;
     use crate::ctx::Ctx;
@@ -537,11 +535,7 @@ mod tests {
             ),
         ]
         .into_iter()
-        .map(|(id, text)| RuleSource {
-            id: id.into(),
-            origin: id.into(),
-            text: Cow::Borrowed(text),
-        });
+        .map(|(id, text)| RuleSource::new(id, text));
         let compiled = RuleSet::compile(sources);
         assert!(compiled.errors.is_empty(), "{:?}", compiled.errors);
         compiled.rules
@@ -597,13 +591,10 @@ mod tests {
 
     #[test]
     fn config_levels_replace_entry_levels() {
-        let sources = vec![RuleSource {
-            id: "default/jargon".into(),
-            origin: "default/jargon".into(),
-            text: Cow::Borrowed(
-                "schema = 1\nmessage = \"m\"\nwords = [\"synergy\", { match = \"leverage\", level = \"error\" }]",
-            ),
-        }];
+        let sources = vec![RuleSource::new(
+            "default/jargon",
+            "schema = 1\nmessage = \"m\"\nwords = [\"synergy\", { match = \"leverage\", level = \"error\" }]",
+        )];
         let compiled = RuleSet::compile(sources);
         assert!(compiled.errors.is_empty(), "{:?}", compiled.errors);
         let rules = compiled.rules;

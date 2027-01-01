@@ -5,8 +5,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use regex::Regex;
-
 use super::file::{
     self, CheckTable, ConfigFile, FormatPattern, OverrideTable, RuleTable, SourceSpec,
 };
@@ -15,9 +13,10 @@ use super::{FILE, Paths};
 use crate::ctx::{Ctx, PROJECT_DIR};
 use crate::english;
 use crate::error::{Error, Result};
+use crate::fsutil;
 use crate::prose;
 use crate::rules::DEFAULT_SOURCE;
-use crate::scan::Format;
+use crate::scan::{Format, Mask};
 use crate::settings::{self, Problems};
 use crate::typo;
 
@@ -279,17 +278,14 @@ fn apply(
             *rules_group = Some(group);
         }
     }
-    if let Some(level) = fail_on {
-        config.fail_on = Sourced::new(level, origin);
-    }
+    config.fail_on.replace(fail_on, origin);
     if let Some(accept) = problems.keep(accepted(&accept)) {
         for a in accept {
             add_new(&mut config.accept, a, origin);
         }
     }
     for m in mask {
-        let valid = Regex::new(&m).map_err(|e| format!("invalid mask `{m}`: {e}"));
-        if problems.keep(valid).is_some() {
+        if problems.keep(Mask::try_new([&m])).is_some() {
             add_new(&mut config.mask, m, origin);
         }
     }
@@ -301,15 +297,9 @@ fn apply(
     if let Some(exclude) = problems.keep(Paths::try_new(ctx, &base, within, exclude)) {
         problems.keep(config.exclude.extend(exclude));
     }
-    if let Some(v) = quoted_text {
-        config.quoted_text = Sourced::new(v, origin);
-    }
-    if let Some(v) = code_blocks {
-        config.code_blocks = Sourced::new(v, origin);
-    }
-    if let Some(v) = comments {
-        config.comments = Sourced::new(v, origin);
-    }
+    config.quoted_text.replace(quoted_text, origin);
+    config.code_blocks.replace(code_blocks, origin);
+    config.comments.replace(comments, origin);
     if let Some(keys) = front_matter {
         let mistakes: Vec<String> = keys
             .iter()
@@ -323,9 +313,7 @@ fn apply(
             problems.add(m);
         }
     }
-    if let Some(v) = output {
-        config.output = Sourced::new(v, origin);
-    }
+    config.output.replace(output, origin);
     // Rows and overrides apply in order, the last that matches winning, so
     // a config applied again adds them again, above what's between.
     for FormatPattern {
@@ -449,10 +437,7 @@ fn rule_dir(ctx: &Ctx, base: &Path, spec: &SourceSpec) -> Result<RuleDir, String
     let resolved = ctx.resolve(base, path);
     let prefix = match prefix {
         Some(p) => p.clone(),
-        None => resolved
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        None => fsutil::lossy(resolved.file_name()),
     };
     if prefix.is_empty() || prefix.contains('/') {
         return Err(format!(

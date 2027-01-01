@@ -1,6 +1,7 @@
 //! What to write in place of an issue's match: its suggestions, as they
 //! read in the source. Pure.
 
+use crate::english;
 use crate::lint::Issue;
 use crate::prose;
 use crate::rules::{EntryKind, Rule};
@@ -45,12 +46,10 @@ fn preserve_case(matched: &str, replacement: &str) -> String {
         return replacement.to_uppercase();
     }
     let starts_upper = matched.chars().next().is_some_and(char::is_uppercase);
-    let mut chars = replacement.chars();
-    match chars.next() {
-        Some(first) if starts_upper && first.is_lowercase() => {
-            first.to_uppercase().chain(chars).collect()
-        }
-        _ => replacement.to_owned(),
+    if starts_upper && replacement.starts_with(char::is_lowercase) {
+        english::capitalized(replacement)
+    } else {
+        replacement.to_owned()
     }
 }
 

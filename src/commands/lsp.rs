@@ -682,7 +682,8 @@ fn shown(
                 .map(|issue| {
                     let diagnostic = diagnostic(issue);
                     let actions = actions(uri, issue, &diagnostic);
-                    (diagnostic, (range(issue), actions))
+                    let range = diagnostic.range;
+                    (diagnostic, (range, actions))
                 })
                 .unzip();
             let diagnostics = caveats(checked).into_iter().chain(issues).collect();

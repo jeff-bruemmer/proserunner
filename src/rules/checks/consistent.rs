@@ -173,18 +173,7 @@ impl Consistent {
 
 #[cfg(test)]
 mod tests {
-    use crate::lint;
-    use crate::rules::{EntryRef, compile_one};
-    use crate::scan::{Format, Options};
-
-    fn found(rule: &str, source: &str) -> Vec<(String, Vec<String>)> {
-        let set = compile_one(rule).unwrap();
-        lint::document(&set, Format::Markdown, source, Options::default())
-            .issues
-            .into_iter()
-            .map(|i| (i.matched, i.args))
-            .collect()
-    }
+    use crate::rules::{EntryRef, compile_one, found_by};
 
     const RULE: &str = r#"schema = 1
         consistent = [["advisor{,s}", "adviser{,s}"], ["toward", "towards"]]"#;
@@ -192,7 +181,7 @@ mod tests {
     #[test]
     fn the_first_form_used_wins() {
         assert_eq!(
-            found(
+            found_by(
                 RULE,
                 "# Advisers\n\nAn advisor met two advisors, toward noon.\n\nTowards dusk, the adviser left."
             ),
@@ -202,7 +191,7 @@ mod tests {
                 ("Towards".into(), vec!["toward".into()]),
             ]
         );
-        assert!(found(RULE, "An advisor and an advisor.").is_empty());
+        assert!(found_by(RULE, "An advisor and an advisor.").is_empty());
     }
 
     #[test]
@@ -212,15 +201,15 @@ mod tests {
             r#""Actions", "GitHub Actions""#,
         ] {
             let rule = format!("schema = 1\nconsistent = [[{forms}]]");
-            assert!(found(&rule, "We use GitHub Actions. GitHub Actions is fine.").is_empty());
+            assert!(found_by(&rule, "We use GitHub Actions. GitHub Actions is fine.").is_empty());
             assert_eq!(
-                found(&rule, "We use GitHub Actions. Actions is fine."),
+                found_by(&rule, "We use GitHub Actions. Actions is fine."),
                 [("Actions".into(), vec!["GitHub Actions".into()])]
             );
         }
         // Forms that start together.
         let rule = "schema = 1\nconsistent = [[\"web\", \"web site\"]]";
-        assert!(found(rule, "A web site, then a web site.").is_empty());
+        assert!(found_by(rule, "A web site, then a web site.").is_empty());
     }
 
     #[test]
@@ -239,7 +228,7 @@ mod tests {
         // so "advisor" comes first.
         let rule = format!("{RULE}\nexcept = [\"adviser\"]\nscope = [\"paragraph\"]");
         assert_eq!(
-            found(
+            found_by(
                 &rule,
                 "# Adviser\n\nThe adviser met an advisor, then advisers."
             ),
@@ -261,7 +250,7 @@ mod tests {
             case = "sensitive"
             consistent = [["Email", "email"]]"#;
         assert_eq!(
-            found(ok, "Email me. Or email."),
+            found_by(ok, "Email me. Or email."),
             [("email".into(), vec!["Email".into()])]
         );
         assert!(e(r#"[["a", " "]]"#).contains("`consistent`: ` `: words can't be empty"));
