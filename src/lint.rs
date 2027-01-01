@@ -300,7 +300,8 @@ fn document_hits(
             if !c.check.is_document() {
                 continue;
             }
-            let key = (index, rules::index32(i));
+            let check = rules::index32(i);
+            let key = (index, check);
             let start = candidates.partition_point(|c| (c.rule, c.check) < key);
             let end = candidates.partition_point(|c| (c.rule, c.check) <= key);
             let doc = Doc {
@@ -309,11 +310,9 @@ fn document_hits(
             };
             c.check.document(&doc, &mut found);
             for f in found.drain(..) {
-                hits.entry(f.block).or_default().push(Hit::of_check(
-                    index,
-                    rules::index32(i),
-                    f.found,
-                ));
+                hits.entry(f.block)
+                    .or_default()
+                    .push(Hit::of_check(index, check, f.found));
             }
         }
     }

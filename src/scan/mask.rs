@@ -25,7 +25,7 @@ impl Mask {
             .into_iter()
             .map(|p| {
                 let p = p.as_ref();
-                Regex::new(p).map_err(|e| Mistake::new(format!("invalid mask `{p}`: {e}")))
+                Regex::new(p).map_err(|e| format!("invalid mask `{p}`: {e}").into())
             })
             .collect::<Result<_, _>>()
             .map(Mask)

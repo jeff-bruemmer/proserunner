@@ -55,7 +55,7 @@ schema = 1
 const LIST: store::Kind = store::Kind {
     name: FILE,
     new: NEW_FILE,
-    check: |text| parse(text).map(drop).map_err(String::from),
+    check: |text| parse(text).map(drop),
 };
 
 /// A proserunner ignore list, written by `proserunner ignore` and

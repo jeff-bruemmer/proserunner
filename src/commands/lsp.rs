@@ -294,9 +294,9 @@ impl Server<'_> {
             request::CodeActionRequest::METHOD => {
                 let spelled = spelled(&params);
                 respond(id, params, |p: CodeActionParams| {
-                    let actions = serde_json::to_value(self.actions(&p));
+                    let actions = self.actions(&p).map_err(|e| e.to_string())?;
                     let uri = p.text_document.uri.as_str();
-                    actions
+                    serde_json::to_value(actions)
                         .map(|actions| respelled(actions, uri, &spelled))
                         .map_err(|e| e.to_string())
                 })
@@ -392,19 +392,26 @@ impl Server<'_> {
     fn check_changed(&mut self) -> Result<()> {
         let mut loaded = Loaded::new();
         for key in mem::take(&mut self.unchecked) {
-            // It can have closed since it changed.
-            let Some(open) = self.open.get(&key) else {
-                continue;
-            };
-            let result = self.check(&mut loaded, &open.document);
-            let offered = offered(&open.document.uri, &result);
-            self.publish(open, diagnostics(&result), Some(open.document.version))?;
-            if let Some(open) = self.open.get_mut(&key) {
-                open.offered = offered;
-            }
-            if let Ok(Some((workspace, _))) = result {
-                self.tell(workspace)?;
-            }
+            self.check_one(&mut loaded, &key)?;
+        }
+        Ok(())
+    }
+
+    /// Checks the open document at `key`, shows what's in it, and keeps
+    /// what can be done about it.
+    fn check_one(&mut self, loaded: &mut Loaded, key: &str) -> Result<()> {
+        // It can have closed since it changed.
+        let Some(open) = self.open.get(key) else {
+            return Ok(());
+        };
+        let result = self.check(loaded, &open.document);
+        let (diagnostics, offered) = shown(&open.document.uri, &result);
+        self.publish(open, diagnostics, Some(open.document.version))?;
+        if let Some(open) = self.open.get_mut(key) {
+            open.offered = offered;
+        }
+        if let Ok(Some((workspace, _))) = result {
+            self.tell(workspace)?;
         }
         Ok(())
     }
@@ -434,30 +441,27 @@ impl Server<'_> {
 
     /// The actions for the issues in a range: each suggestion, then
     /// ignoring the issue. They're those of the document's last check,
-    /// unless it has changed since, or settings may have.
-    fn actions(&self, params: &CodeActionParams) -> Vec<CodeActionOrCommand> {
+    /// which runs first if the document has changed since, or settings
+    /// may have.
+    fn actions(&mut self, params: &CodeActionParams) -> Result<Vec<CodeActionOrCommand>> {
         let wants_fixes = params.context.only.as_ref().is_none_or(|kinds| {
             kinds
                 .iter()
                 .any(|k| *k == CodeActionKind::QUICKFIX || *k == CodeActionKind::EMPTY)
         });
-        let uri = &params.text_document.uri;
-        let Some(open) = self.open.get(uri.as_str()).filter(|_| wants_fixes) else {
-            return Vec::new();
-        };
-        let fresh;
-        let offered = if self.unchecked.contains(uri.as_str()) {
-            let mut loaded = Loaded::new();
-            fresh = offered(uri, &self.check(&mut loaded, &open.document));
-            &fresh
-        } else {
-            &open.offered
-        };
-        offered
+        let key = params.text_document.uri.as_str();
+        if !wants_fixes {
+            return Ok(Vec::new());
+        }
+        if self.unchecked.remove(key) {
+            self.check_one(&mut Loaded::new(), key)?;
+        }
+        let offered = self.open.get(key).map_or(&[][..], |open| &open.offered);
+        Ok(offered
             .iter()
             .filter(|(range, _)| overlaps(*range, params.range))
             .flat_map(|(_, actions)| actions.iter().cloned())
-            .collect()
+            .collect())
     }
 
     fn execute(&mut self, params: ExecuteCommandParams) -> Result<(), String> {
@@ -663,30 +667,30 @@ fn check(
     checker.check(source).map(Some)
 }
 
-/// The diagnostics that `result`, from [`Server::check`], shows.
-fn diagnostics(result: &Result<Option<(&Workspace, Checked)>, String>) -> Vec<Diagnostic> {
+/// The diagnostics that `result`, from [`Server::check`], shows in the
+/// document at `uri`, and what can be done about each issue.
+fn shown(
+    uri: &Uri,
+    result: &Result<Option<(&Workspace, Checked)>, String>,
+) -> (Vec<Diagnostic>, Vec<Offered>) {
     match result {
         Ok(Some((workspace, checked))) => {
             let report = report::build(&workspace.rules, slice::from_ref(&checked.document));
-            let issues = report.issues.iter().map(diagnostic);
-            caveats(checked).into_iter().chain(issues).collect()
+            let (issues, offered): (Vec<Diagnostic>, Vec<Offered>) = report
+                .issues
+                .iter()
+                .map(|issue| {
+                    let diagnostic = diagnostic(issue);
+                    let actions = actions(uri, issue, &diagnostic);
+                    (diagnostic, (range(issue), actions))
+                })
+                .unzip();
+            let diagnostics = caveats(checked).into_iter().chain(issues).collect();
+            (diagnostics, offered)
         }
-        Ok(None) => Vec::new(),
-        Err(why) => vec![failure(why)],
+        Ok(None) => (Vec::new(), Vec::new()),
+        Err(why) => (vec![failure(why)], Vec::new()),
     }
-}
-
-/// What can be done about each issue that `result`, from
-/// [`Server::check`], shows in the document at `uri`.
-fn offered(uri: &Uri, result: &Result<Option<(&Workspace, Checked)>, String>) -> Vec<Offered> {
-    let Ok(Some((workspace, checked))) = result else {
-        return Vec::new();
-    };
-    report::build(&workspace.rules, slice::from_ref(&checked.document))
-        .issues
-        .iter()
-        .map(|issue| (range(issue), actions(uri, issue)))
-        .collect()
 }
 
 /// Where a walk that reaches `path` starts: the outermost of its `project`
@@ -769,8 +773,7 @@ fn remark(line: usize, severity: DiagnosticSeverity, message: String) -> Diagnos
 /// What can be done about `issue`, in the document at `uri`: a replacement
 /// for each suggestion, best first, then ignoring it, unless the document
 /// has no file, which no ignore can name.
-fn actions(uri: &Uri, issue: &Reported<'_>) -> Vec<CodeActionOrCommand> {
-    let diagnostic = diagnostic(issue);
+fn actions(uri: &Uri, issue: &Reported<'_>, diagnostic: &Diagnostic) -> Vec<CodeActionOrCommand> {
     let action = |title: String| CodeAction {
         title,
         kind: Some(CodeActionKind::QUICKFIX),

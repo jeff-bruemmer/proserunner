@@ -1,8 +1,6 @@
 //! The one error type: every failure a run reports is an [`Error`], and
 //! [`Result`] defaults to it.
 
-use std::error;
-use std::fmt::{self, Display, Formatter};
 use std::io;
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -172,29 +170,10 @@ fn unsupported() -> String {
 
 /// What's wrong with a value, before anything says where the value is: a
 /// message that an [`Error`] gives an origin, as [`Error::config`] does.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
 #[must_use]
 pub struct Mistake(String);
-
-impl Mistake {
-    /// A mistake that `message` describes.
-    pub fn new(message: impl Into<String>) -> Self {
-        Mistake(message.into())
-    }
-
-    /// What's wrong.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Display for Mistake {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl error::Error for Mistake {}
 
 impl Deref for Mistake {
     type Target = str;
@@ -219,12 +198,6 @@ impl From<&str> for Mistake {
 impl From<Mistake> for String {
     fn from(mistake: Mistake) -> Self {
         mistake.0
-    }
-}
-
-impl PartialEq<str> for Mistake {
-    fn eq(&self, other: &str) -> bool {
-        self.0 == other
     }
 }
 

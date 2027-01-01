@@ -14,7 +14,7 @@ use crate::error::{Error, Result};
 use crate::ignores::{self, Ignored, Ignores};
 use crate::lint::{Exhausted, Issue, Linted};
 use crate::report::LineIndex;
-use crate::rules::{self, Level, RuleIndex, RuleSet};
+use crate::rules::{self, FindError, Level, RuleIndex, RuleSet};
 use crate::scan::{Control, ControlError};
 use crate::typo;
 
@@ -93,10 +93,11 @@ impl Ids {
                 None => Ok(None),
             };
         }
-        let hint = typo::closest(id, ids())
-            .map(|c| format!(" (did you mean `{c}`?)"))
-            .unwrap_or_default();
-        Err(format!("no rule has the id `{id}`{hint}"))
+        let no_rule = FindError::NoRule {
+            query: id.to_owned(),
+            closest: typo::closest(id, ids()).map(str::to_owned),
+        };
+        Err(no_rule.to_string())
     }
 
     /// Why `name`, which has no source, isn't an id, with the ids it may
@@ -131,9 +132,11 @@ impl Ids {
             return Ok(());
         }
         match typo::closest_within(source, self.prefixes.iter().map(String::as_str), 2) {
-            Some(c) => Err(format!(
-                "no rules come from `{source}` (did you mean `{c}/*`?)"
-            )),
+            Some(c) => Err(FindError::NoSource {
+                name: source.to_owned(),
+                closest: Some(c.to_owned()),
+            }
+            .to_string()),
             None => Ok(()),
         }
     }

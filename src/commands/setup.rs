@@ -39,7 +39,7 @@ pub(crate) fn workspace(
     hint_at_08_settings(ctx, project.as_deref());
     let workspace = Workspace::load(ctx, project, config_file, ignores)?;
     for w in &workspace.warnings {
-        console::warn(&w.to_string());
+        console::warn(w);
     }
     Ok(workspace)
 }

@@ -42,7 +42,7 @@ impl<'src> Piece<'src> {
 
     /// The fence that starts a code block after the markers of a list item,
     /// and how far the item's text is indented.
-    pub(super) fn item_fence(self) -> Option<(&'src str, usize)> {
+    fn item_fence(self) -> Option<(&'src str, usize)> {
         let markers = LIST_MARKERS.as_ref()?.find(self.text)?;
         let fence = text::fence(&self.text[markers.end()..])?;
         Some((fence, markers.end()))

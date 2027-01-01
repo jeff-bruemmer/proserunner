@@ -45,9 +45,6 @@ pub const SCHEMA: u32 = 1;
 /// `.proserunner/`.
 pub const FILE: &str = "config.toml";
 
-/// The origin of a value no layer set.
-const BUILT_IN: &str = "built-in default";
-
 #[cfg(test)]
 mod tests {
     use std::fs;

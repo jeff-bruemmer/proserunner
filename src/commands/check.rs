@@ -176,11 +176,11 @@ fn check_all(
             Ok(CheckedInput::Checked(checked)) => {
                 let display = &checked.document.source.display;
                 if let Some(why) = checked.problem.as_ref().and_then(read_as) {
-                    console::warn(&format!("{display}: {why}"));
+                    console::warn(format_args!("{display}: {why}"));
                 }
                 for w in &checked.warnings {
                     let Position { line, column, .. } = w.position;
-                    console::warn(&format!("{display}:{line}:{column}: {}", gave_up(w)));
+                    console::warn(format_args!("{display}:{line}:{column}: {}", gave_up(w)));
                 }
                 documents.push(checked.document);
             }
@@ -255,7 +255,7 @@ fn only_rules(rules: &RuleSet, queries: &[String]) -> Result<Option<HashSet<Rule
 /// so when they didn't.
 fn broken_rules(workspace: &Workspace) -> bool {
     if workspace.broken_rules > 0 {
-        console::warn(&format!(
+        console::warn(format_args!(
             "{} didn't load (see above)",
             english::count(workspace.broken_rules, "rule file")
         ));

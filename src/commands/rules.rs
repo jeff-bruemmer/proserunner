@@ -7,7 +7,7 @@ use proserunner::config::{self, Setting};
 use proserunner::ctx::Ctx;
 use proserunner::english;
 use proserunner::explain::{self, List};
-use proserunner::rules::{self, DEFAULT_SOURCE, RuleSet};
+use proserunner::rules::{self, DEFAULT_SOURCE, FindError, RuleSet};
 use proserunner::workspace::{self, UseIgnores, Wins};
 use proserunner::{Error, Result, examples};
 
@@ -16,10 +16,7 @@ use crate::cli::{RulesCommand, ScopeArgs};
 
 pub(crate) fn explain_command(ctx: &Ctx, query: &str, config_file: Option<&Path>) -> Result<u8> {
     let workspace = setup::workspace(ctx, ctx.project(), config_file, UseIgnores::No)?;
-    let rule = workspace
-        .rules
-        .find(query)
-        .map_err(|e| Error::Usage(e.to_string()))?;
+    let rule = workspace.rules.find(query).map_err(usage)?;
     let read = workspace.settings.ignore_lists(ctx)?;
     let lists: Vec<List<'_>> = read
         .iter()
@@ -66,7 +63,7 @@ pub(crate) fn rules_command(
                 }
                 let loaded = workspace::compile(sources)?;
                 for w in &loaded.warnings {
-                    console::warn(&w.to_string());
+                    console::warn(w);
                 }
                 (loaded.rules, loaded.broken)
             };
@@ -118,17 +115,17 @@ fn set(
         console::status(ctx, &format!("{id} is already {level} in {path}."));
     }
     match change.wins {
-        Wins::Other(set) => console::warn(&format!(
+        Wins::Other(set) => console::warn(format_args!(
             "{} sets {id} to {}, and wins over {path}",
             set.origin, set.value
         )),
-        Wins::LeftOut => console::warn(&format!(
+        Wins::LeftOut => console::warn(format_args!(
             "config here sets `inherit = false`, which leaves {path} out"
         )),
         _ => {}
     }
     for (rule, own) in &change.own_levels {
-        console::warn(&format!(
+        console::warn(format_args!(
             "{} sets {rule} to {}, and its own level wins over {id}",
             own.origin, own.value
         ));
@@ -143,13 +140,18 @@ fn rule_key(rules: &RuleSet, query: &str) -> Result<String> {
         Some(source) => rules.find_source(source).map(|_| query.to_owned()),
         None => rules.find(query).map(|rule| rule.id.clone()),
     };
-    key.map_err(|e| Error::Usage(e.to_string()))
+    key.map_err(usage)
+}
+
+/// A query that finds no rule, as a mistake in the command line.
+fn usage(e: FindError) -> Error {
+    Error::Usage(e.to_string())
 }
 
 /// `rules export`: copies built-in rules into `dir`, overwriting none,
 /// and says how to use them without each issue reported twice.
 fn export(ctx: &Ctx, dir: &Path, names: &[String]) -> Result<u8> {
-    let files = chosen_builtins(names).map_err(Error::Usage)?;
+    let files = chosen_builtins(names).map_err(usage)?;
     for file in &files {
         let path = dir.join(format!("{}.toml", file.stem));
         if path.exists() {
@@ -211,7 +213,7 @@ fn settings_path(shown: &str) -> String {
 
 /// The built-in rule files `names` choose, by name or id, or all of them
 /// when there are none. An unknown name is an error with the closest.
-fn chosen_builtins(names: &[String]) -> Result<Vec<&'static rules::BuiltinFile>, String> {
+fn chosen_builtins(names: &[String]) -> Result<Vec<&'static rules::BuiltinFile>, FindError> {
     let files = rules::builtin_files();
     if names.is_empty() {
         return Ok(files.iter().collect());
@@ -219,7 +221,7 @@ fn chosen_builtins(names: &[String]) -> Result<Vec<&'static rules::BuiltinFile>,
     let builtin = RuleSet::compile(rules::builtin()).rules;
     let mut chosen: Vec<&rules::BuiltinFile> = Vec::new();
     for name in names {
-        let rule = builtin.find(name).map_err(|e| e.to_string())?;
+        let rule = builtin.find(name)?;
         let file = files
             .iter()
             .find(|f| rule.id == format!("{DEFAULT_SOURCE}/{}", f.stem));

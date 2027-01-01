@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use crate::ctx::{Ctx, ListScope};
-use crate::error::{Error, Result};
+use crate::error::{Error, Mistake, Result};
 use crate::fsutil;
 use crate::migrate;
 
@@ -21,9 +21,9 @@ pub(crate) struct Kind {
     pub name: &'static str,
     /// What a new one starts as.
     pub new: &'static str,
-    /// Whether a run could read this text. The error is a message for
+    /// Whether a run could read this text. The mistake is a message for
     /// [`Error::config`].
-    pub check: fn(&str) -> Result<(), String>,
+    pub check: fn(&str) -> Result<(), Mistake>,
 }
 
 impl Kind {

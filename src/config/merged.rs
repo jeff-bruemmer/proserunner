@@ -5,11 +5,14 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::{BUILT_IN, Paths, Setting};
+use super::{Paths, Setting};
 use crate::ctx::ListScope;
 use crate::format::Output;
 use crate::rules::{self, DEFAULT_SOURCE, Level};
 use crate::scan::{self, Format};
+
+/// The origin of a value no layer set.
+const BUILT_IN: &str = "built-in default";
 
 /// A merged value and the file that set it.
 #[derive(Debug, Clone)]

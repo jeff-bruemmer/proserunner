@@ -20,7 +20,7 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             for one in e.each() {
-                commands::warn(&one.to_string());
+                commands::warn(one);
             }
             ExitCode::from(EXIT_ERROR)
         }
